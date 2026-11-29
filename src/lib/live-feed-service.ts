@@ -42,6 +42,8 @@ export interface LiveFeedService {
   licenseKey?: string;
   disabled?: boolean;
   isCustom?: boolean;
+  isDynamic?: boolean;
+  sourceHub?: string;
 }
 
 /** What the rest of the app imports */
@@ -71,6 +73,7 @@ export interface CatalogHealthStats {
 export interface LiveCatalogSummary {
   totalChannels: number;
   builtInCount: number;
+  dynamicScrapedCount: number;
   customCount: number;
   remoteOverrideCount: number;
   hiddenCount: number;
@@ -590,12 +593,23 @@ function ensureCatalogIndexes(): void {
   }
 
   const remote = loadCachedRemoteOverrides();
+  const dynamic = getDynamicScrapedChannels();
   const custom = getCustomLiveChannels();
 
   const map = new Map<string, LiveFeedService>();
+  const seenUrls = new Set<string>();
+  // 1. Hardcoded verified channels always keep top priority
   for (const s of liveFeedServices) {
     map.set(s.channelId, s);
+    seenUrls.add(s.url);
   }
+  // 2. Dynamically scraped 24-hour FAST & public broadcast channels
+  for (const d of dynamic) {
+    if (seenUrls.has(d.url) || map.has(d.channelId)) continue;
+    seenUrls.add(d.url);
+    map.set(d.channelId, d);
+  }
+  // 3. Remote admin Gist overrides
   for (const r of remote) {
     if (r.disabled) {
       map.delete(r.channelId);
@@ -1619,7 +1633,7 @@ function toLiveChannel(
     ...s,
     streamUrl: s.url,
     title: s.name,
-    category: getChannelCategory(s.name),
+    category: s.isDynamic ? inferDynamicChannelGenre(s.name, s.groupTitle) : getChannelCategory(s.name),
     isDrm: isDrmProtectedChannel(s),
     isFavorite: favSet.has(s.channelId),
     isHidden: isLiveChannelHidden(s.channelId),
@@ -1701,6 +1715,7 @@ export async function fetchAllChannels(options?: {
   const favSet = new Set(getFavoriteChannelIds());
 
   void syncRemoteChannelOverrides(false);
+  void syncDynamicLiveChannels(false);
 
   let channels = getMergedLiveServices()
     .filter((s) => {
@@ -1970,6 +1985,7 @@ export function getLiveCatalogSummary(): LiveCatalogSummary {
   return {
     totalChannels: merged.length,
     builtInCount: liveFeedServices.length,
+    dynamicScrapedCount: getDynamicScrapedChannels().length,
     customCount: getCustomLiveChannels().length,
     remoteOverrideCount: loadCachedRemoteOverrides().length,
     hiddenCount: getHiddenLiveChannelIds().length,
@@ -1992,7 +2008,10 @@ export async function refreshLiveHealth(options?: {
   }
   persistReliabilityMap();
 
-  await syncRemoteChannelOverrides(true);
+  await Promise.all([
+    syncRemoteChannelOverrides(true),
+    syncDynamicLiveChannels(true),
+  ]);
   const favSet = new Set(getFavoriteChannelIds());
   const allChannels = getMergedLiveServices()
     .filter((s) => !isLiveChannelHidden(s.channelId))
@@ -2021,4 +2040,595 @@ export function clearLiveHealthCache(): void {
     localStorage.removeItem(RELIABILITY_CACHE_KEY);
   }
   dispatchLiveEvent(LIVE_HEALTH_UPDATED_EVENT);
+}
+// ============================================================
+// 9. 24-HOUR DYNAMIC MULTI-SOURCE LIVE TV SCRAPER (FAST + FTA)
+// ============================================================
+
+export interface DynamicLiveSourceSpec {
+  id: string;
+  label: string;
+  url: string;
+  defaultGroup: string;
+  maxChannelsLowRam: number;
+  maxChannelsHighRam: number;
+  priority: number;
+}
+
+export interface DynamicScrapeStatus {
+  channelCount: number;
+  lastScrapedAt: number;
+  nextRefreshAt: number;
+  isScraping: boolean;
+  sourcesLoaded: number;
+  totalSources: number;
+}
+
+const DYNAMIC_SCRAPE_TTL_MS = 24 * 60 * 60 * 1000; // Auto-scrape every 24 hours
+const DYNAMIC_IDB_NAME = "rabtv_dynamic_live_db_v1";
+const DYNAMIC_IDB_STORE = "scraped_channels";
+const DYNAMIC_META_KEY = "rabtv_dynamic_live_meta_v1";
+const DYNAMIC_FALLBACK_LS_KEY = "rabtv_dynamic_live_fallback_v1";
+
+/**
+ * Verified public FAST & Free-to-Air M3U sources refreshed daily upstream
+ * (Pluto TV, Plex Live TV, Samsung TV Plus, Tubi TV, Roku Live TV, Free-TV/IPTV,
+ * and iptv-org country + category playlists).
+ */
+export const DYNAMIC_LIVE_TV_SOURCES: DynamicLiveSourceSpec[] = [
+  // FAST Platforms (Canada & US — updated daily via GitHub Actions)
+  {
+    id: "pluto-ca",
+    label: "Pluto TV Canada",
+    url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plutotv_ca.m3u",
+    defaultGroup: "Pluto TV",
+    maxChannelsLowRam: 45,
+    maxChannelsHighRam: 220,
+    priority: 1,
+  },
+  {
+    id: "pluto-us",
+    label: "Pluto TV US",
+    url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plutotv_us.m3u",
+    defaultGroup: "Pluto TV",
+    maxChannelsLowRam: 55,
+    maxChannelsHighRam: 280,
+    priority: 1,
+  },
+  {
+    id: "plex-ca",
+    label: "Plex TV Canada",
+    url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plex_ca.m3u",
+    defaultGroup: "Plex TV",
+    maxChannelsLowRam: 40,
+    maxChannelsHighRam: 220,
+    priority: 1,
+  },
+  {
+    id: "plex-us",
+    label: "Plex TV US",
+    url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plex_us.m3u",
+    defaultGroup: "Plex TV",
+    maxChannelsLowRam: 50,
+    maxChannelsHighRam: 260,
+    priority: 2,
+  },
+  {
+    id: "samsung-ca",
+    label: "Samsung TV Plus CA",
+    url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/samsungtvplus_ca.m3u",
+    defaultGroup: "Samsung TV Plus",
+    maxChannelsLowRam: 35,
+    maxChannelsHighRam: 180,
+    priority: 1,
+  },
+  {
+    id: "samsung-us",
+    label: "Samsung TV Plus US",
+    url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/samsungtvplus_us.m3u",
+    defaultGroup: "Samsung TV Plus",
+    maxChannelsLowRam: 45,
+    maxChannelsHighRam: 240,
+    priority: 2,
+  },
+  {
+    id: "tubi-all",
+    label: "Tubi Live TV",
+    url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/tubi_all.m3u",
+    defaultGroup: "Tubi TV",
+    maxChannelsLowRam: 40,
+    maxChannelsHighRam: 220,
+    priority: 2,
+  },
+  {
+    id: "roku-all",
+    label: "Roku Live TV",
+    url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/roku_all.m3u",
+    defaultGroup: "Roku TV",
+    maxChannelsLowRam: 35,
+    maxChannelsHighRam: 200,
+    priority: 2,
+  },
+  // Curated Public Broadcasters (Free-TV/IPTV + iptv-org)
+  {
+    id: "freetv-global",
+    label: "Free-TV Curated",
+    url: "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8",
+    defaultGroup: "World TV",
+    maxChannelsLowRam: 35,
+    maxChannelsHighRam: 180,
+    priority: 1,
+  },
+  {
+    id: "iptv-ca",
+    label: "Canada Broadcast",
+    url: "https://iptv-org.github.io/iptv/countries/ca.m3u",
+    defaultGroup: "Canada",
+    maxChannelsLowRam: 30,
+    maxChannelsHighRam: 120,
+    priority: 1,
+  },
+  {
+    id: "iptv-us",
+    label: "USA Broadcast",
+    url: "https://iptv-org.github.io/iptv/countries/us.m3u",
+    defaultGroup: "USA",
+    maxChannelsLowRam: 35,
+    maxChannelsHighRam: 200,
+    priority: 2,
+  },
+  {
+    id: "iptv-uk",
+    label: "UK Broadcast",
+    url: "https://iptv-org.github.io/iptv/countries/uk.m3u",
+    defaultGroup: "UK",
+    maxChannelsLowRam: 25,
+    maxChannelsHighRam: 110,
+    priority: 2,
+  },
+  {
+    id: "iptv-movies",
+    label: "iptv-org Movies",
+    url: "https://iptv-org.github.io/iptv/categories/movies.m3u",
+    defaultGroup: "Movies",
+    maxChannelsLowRam: 25,
+    maxChannelsHighRam: 120,
+    priority: 2,
+  },
+  {
+    id: "iptv-sports",
+    label: "iptv-org Sports",
+    url: "https://iptv-org.github.io/iptv/categories/sports.m3u",
+    defaultGroup: "Sports",
+    maxChannelsLowRam: 25,
+    maxChannelsHighRam: 120,
+    priority: 1,
+  },
+  {
+    id: "iptv-news",
+    label: "iptv-org News",
+    url: "https://iptv-org.github.io/iptv/categories/news.m3u",
+    defaultGroup: "News",
+    maxChannelsLowRam: 20,
+    maxChannelsHighRam: 90,
+    priority: 2,
+  },
+  {
+    id: "iptv-entertainment",
+    label: "iptv-org Entertainment",
+    url: "https://iptv-org.github.io/iptv/categories/entertainment.m3u",
+    defaultGroup: "Entertainment",
+    maxChannelsLowRam: 20,
+    maxChannelsHighRam: 100,
+    priority: 2,
+  },
+  {
+    id: "iptv-kids",
+    label: "iptv-org Kids",
+    url: "https://iptv-org.github.io/iptv/categories/kids.m3u",
+    defaultGroup: "Kids & Family",
+    maxChannelsLowRam: 20,
+    maxChannelsHighRam: 80,
+    priority: 2,
+  },
+  {
+    id: "iptv-docs",
+    label: "iptv-org Documentary",
+    url: "https://iptv-org.github.io/iptv/categories/documentary.m3u",
+    defaultGroup: "Documentary",
+    maxChannelsLowRam: 15,
+    maxChannelsHighRam: 75,
+    priority: 3,
+  },
+  {
+    id: "iptv-comedy",
+    label: "iptv-org Comedy",
+    url: "https://iptv-org.github.io/iptv/categories/comedy.m3u",
+    defaultGroup: "Comedy",
+    maxChannelsLowRam: 15,
+    maxChannelsHighRam: 75,
+    priority: 3,
+  },
+  {
+    id: "iptv-music",
+    label: "iptv-org Music",
+    url: "https://iptv-org.github.io/iptv/categories/music.m3u",
+    defaultGroup: "Music",
+    maxChannelsLowRam: 15,
+    maxChannelsHighRam: 80,
+    priority: 3,
+  },
+  {
+    id: "iptv-classic",
+    label: "iptv-org Classic TV",
+    url: "https://iptv-org.github.io/iptv/categories/classic.m3u",
+    defaultGroup: "Classic TV",
+    maxChannelsLowRam: 15,
+    maxChannelsHighRam: 75,
+    priority: 3,
+  },
+];
+
+let dynamicScrapedMem: LiveFeedService[] = [];
+let dynamicMetaMem: { lastScrapedAt: number; sourcesLoaded: number } = {
+  lastScrapedAt: 0,
+  sourcesLoaded: 0,
+};
+let dynamicHydratedFromIdb = false;
+let dynamicScrapeInFlight: Promise<LiveFeedService[]> | null = null;
+
+function openDynamicLiveIdb(): Promise<IDBDatabase | null> {
+  if (typeof window === "undefined" || !("indexedDB" in window)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(DYNAMIC_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(DYNAMIC_IDB_STORE)) {
+          db.createObjectStore(DYNAMIC_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readDynamicChannelsFromIdb(): Promise<LiveFeedService[] | null> {
+  const db = await openDynamicLiveIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(DYNAMIC_IDB_STORE, "readonly");
+      const store = tx.objectStore(DYNAMIC_IDB_STORE);
+      const getReq = store.get("channels");
+      getReq.onsuccess = () => {
+        db.close();
+        resolve(Array.isArray(getReq.result) ? (getReq.result as LiveFeedService[]) : null);
+      };
+      getReq.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+async function writeDynamicChannelsToIdb(channels: LiveFeedService[]): Promise<boolean> {
+  const db = await openDynamicLiveIdb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(DYNAMIC_IDB_STORE, "readwrite");
+      const store = tx.objectStore(DYNAMIC_IDB_STORE);
+      store.put(channels, "channels");
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+function loadDynamicMeta(): { lastScrapedAt: number; sourcesLoaded: number } {
+  if (dynamicMetaMem.lastScrapedAt > 0) return dynamicMetaMem;
+  if (typeof window === "undefined") return dynamicMetaMem;
+  try {
+    const raw = localStorage.getItem(DYNAMIC_META_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        dynamicMetaMem = {
+          lastScrapedAt: Number(parsed.lastScrapedAt) || 0,
+          sourcesLoaded: Number(parsed.sourcesLoaded) || 0,
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return dynamicMetaMem;
+}
+
+export function getDynamicScrapedChannels(): LiveFeedService[] {
+  return dynamicScrapedMem;
+}
+
+export function getDynamicScrapeStatus(): DynamicScrapeStatus {
+  const meta = loadDynamicMeta();
+  return {
+    channelCount: dynamicScrapedMem.length,
+    lastScrapedAt: meta.lastScrapedAt,
+    nextRefreshAt: meta.lastScrapedAt ? meta.lastScrapedAt + DYNAMIC_SCRAPE_TTL_MS : 0,
+    isScraping: Boolean(dynamicScrapeInFlight),
+    sourcesLoaded: meta.sourcesLoaded,
+    totalSources: DYNAMIC_LIVE_TV_SOURCES.length,
+  };
+}
+
+/**
+ * Classifies scraped FAST & broadcast channels into clean, uniform guide genres.
+ */
+export function inferDynamicChannelGenre(name: string, groupTitle?: string): string {
+  const hay = `${name || ""} ${groupTitle || ""}`.toLowerCase();
+  if (/(sport|espn|nfl|nba|nhl|mlb|soccer|fifa|golf|racing|fight|ufc|mma|boxing|wwe|tennis|cricket|rugby|motor|nascar|f1|redbull)/.test(hay)) {
+    return "Sports";
+  }
+  if (/(news|cnn|bbc|cbc|abc news|nbc news|cbs news|fox news|sky news|bloomberg|cnbc|al jazeera|euronews|france 24|dw |weather|parliament|reuters|cheddar|scripps)/.test(hay)) {
+    return "News";
+  }
+  if (/(movie|cinema|film|flick|thriller|horror|sci-fi|scifi|western|action|romcom|hallmark|gravitas|miramax|paramount movie|shout)/.test(hay)) {
+    return "Movies";
+  }
+  if (/(kid|child|cartoon|anime|nick|toon|baby|junior|family|disney|pbs kids|pokemon|lego|spongebob)/.test(hay)) {
+    return "Kids & Family";
+  }
+  if (/(comedy|laugh|stand-up|standup|funny|sitcom|failarmy|just for laughs|rifftrax|mst3k|seinfeld)/.test(hay)) {
+    return "Comedy";
+  }
+  if (/(crime|forensic|murder|detective|court|judge|cops|police|mystery|paranormal|ghost|unsolved|cold case|48 hours|csi|ncis)/.test(hay)) {
+    return "Crime & Mystery";
+  }
+  if (/(doc|history|science|nature|wildlife|animal|planet|nasa|space|discovery|smithsonian|biography|national geographic|earth|travel)/.test(hay)) {
+    return "Documentary";
+  }
+  if (/(music|mtv|vevo|concert|radio|chill|pop|rock|hip-hop|hiphop|country|jazz|classical|hits|karaoke|juice)/.test(hay)) {
+    return "Music";
+  }
+  if (/(classic|retro|vintage|nostalgia|western|80s|90s|70s|carol burnett|i love lucy|johnny carson|bob ross)/.test(hay)) {
+    return "Classic TV";
+  }
+  if (/(food|cook|kitchen|baking|chef|home|garden|hgtv|diy|house|real estate|lifestyle|fashion|pet|vet)/.test(hay)) {
+    return "Lifestyle & Food";
+  }
+  if (/(game|gaming|esport|ign|twitch|poker|chess|anime|retro game)/.test(hay)) {
+    return "Gaming & Anime";
+  }
+  return "Entertainment";
+}
+
+function parseDynamicSourceM3u(
+  rawText: string,
+  source: DynamicLiveSourceSpec,
+  cap: number
+): LiveFeedService[] {
+  const safeText = String(rawText || "").slice(0, 750 * 1024);
+  const lines = safeText.split(/\r?\n/);
+  const out: LiveFeedService[] = [];
+  const seenLocalUrls = new Set<string>();
+  let pending: { name: string; logo?: string; group: string; num?: number } | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    if (line.startsWith("#EXTINF:")) {
+      const logoMatch = line.match(/tvg-logo="([^"]+)"/i);
+      const groupMatch = line.match(/group-title="([^"]+)"/i);
+      const numMatch = line.match(/tvg-chno="(\d+)"/i);
+      const commaIdx = line.lastIndexOf(",");
+      const rawTitle = commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : "";
+      const cleanName = sanitizeChannelText(
+        rawTitle.replace(/\s*\((?:1080p|720p|480p|geo-blocked|not 24\/7)\)\s*/gi, ""),
+        52
+      );
+      if (!cleanName || cleanName.toLowerCase().includes("7flix")) {
+        pending = null;
+        continue;
+      }
+      pending = {
+        name: cleanName,
+        logo:
+          logoMatch?.[1] && isSafeStreamUrl(logoMatch[1])
+            ? logoMatch[1].trim()
+            : undefined,
+        group:
+          sanitizeChannelText(groupMatch?.[1] || source.defaultGroup, 30) ||
+          source.defaultGroup,
+        num: numMatch?.[1] ? parseInt(numMatch[1], 10) : undefined,
+      };
+    } else if (!line.startsWith("#") && pending) {
+      const lowerUrl = line.toLowerCase();
+      if (
+        !seenLocalUrls.has(line) &&
+        line.startsWith("https://") &&
+        (lowerUrl.includes(".m3u8") || lowerUrl.includes("/hls/") || lowerUrl.includes("playlist")) &&
+        isSafeStreamUrl(line)
+      ) {
+        seenLocalUrls.add(line);
+        const slug = pending.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "")
+          .slice(0, 20);
+        out.push(
+          defineChannel(
+            `dyn-${source.id}-${slug || out.length}-${out.length}`,
+            pending.name,
+            source.defaultGroup,
+            line,
+            pending.logo,
+            pending.num,
+            {
+              isDynamic: true,
+              sourceHub: source.label,
+            }
+          )
+        );
+      }
+      pending = null;
+      if (out.length >= cap) break;
+    }
+  }
+
+  return out;
+}
+
+async function fetchOneDynamicSource(
+  source: DynamicLiveSourceSpec,
+  isLowRam: boolean
+): Promise<LiveFeedService[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9500);
+  try {
+    const res = await fetch(source.url, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const text = await res.text();
+    const cap = isLowRam ? source.maxChannelsLowRam : source.maxChannelsHighRam;
+    return parseDynamicSourceM3u(text, source, cap);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Hydrates cached 24-hour scraped channels from IndexedDB instantly, and if >24 hours
+ * old (or forced), scrapes all active public FAST & FTA playlists concurrently in the
+ * background and merges them into the Live TV guide.
+ */
+export async function syncDynamicLiveChannels(
+  force = false
+): Promise<LiveFeedService[]> {
+  if (typeof window === "undefined") return [];
+
+  // 1. Hydrate from IndexedDB once per boot for instant zero-network startup
+  if (!dynamicHydratedFromIdb) {
+    dynamicHydratedFromIdb = true;
+    const fromIdb = await readDynamicChannelsFromIdb();
+    if (fromIdb && fromIdb.length > 0) {
+      dynamicScrapedMem = fromIdb;
+      invalidateCatalogCache();
+      dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
+    } else {
+      try {
+        const fbRaw = localStorage.getItem(DYNAMIC_FALLBACK_LS_KEY);
+        if (fbRaw) {
+          const parsed = JSON.parse(fbRaw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            dynamicScrapedMem = parsed as LiveFeedService[];
+            invalidateCatalogCache();
+            dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const meta = loadDynamicMeta();
+  const isFresh =
+    meta.lastScrapedAt > 0 &&
+    Date.now() - meta.lastScrapedAt < DYNAMIC_SCRAPE_TTL_MS &&
+    dynamicScrapedMem.length > 0;
+
+  if (!force && isFresh) {
+    return dynamicScrapedMem;
+  }
+
+  if (dynamicScrapeInFlight && !force) {
+    return dynamicScrapeInFlight;
+  }
+
+  const task = (async (): Promise<LiveFeedService[]> => {
+    const isLowRam = getHardwareLimits().effectiveMode === "low";
+    const totalCap = isLowRam ? 450 : 2200;
+
+    // On 1-2GB sticks, prioritize priority 1 & 2 FAST/CA/US feeds to stay fast & light
+    const activeSources = isLowRam
+      ? DYNAMIC_LIVE_TV_SOURCES.filter((s) => s.priority <= 2)
+      : DYNAMIC_LIVE_TV_SOURCES;
+
+    const results = await Promise.allSettled(
+      activeSources.map((src) => fetchOneDynamicSource(src, isLowRam))
+    );
+
+    const hardcodedUrls = new Set(liveFeedServices.map((s) => s.url));
+    const hardcodedNames = new Set(
+      liveFeedServices.map((s) => normalizeChannelBaseName(s.name))
+    );
+    const seenUrls = new Set<string>(hardcodedUrls);
+    const seenNames = new Set<string>(hardcodedNames);
+    const collected: LiveFeedService[] = [];
+    let sourcesLoaded = 0;
+
+    for (const r of results) {
+      if (r.status !== "fulfilled" || r.value.length === 0) continue;
+      sourcesLoaded++;
+      for (const ch of r.value) {
+        if (collected.length >= totalCap) break;
+        if (seenUrls.has(ch.url)) continue;
+        const normName = normalizeChannelBaseName(ch.name);
+        if (normName && seenNames.has(normName)) continue;
+        seenUrls.add(ch.url);
+        if (normName) seenNames.add(normName);
+        collected.push(ch);
+      }
+      if (collected.length >= totalCap) break;
+    }
+
+    if (collected.length > 0) {
+      dynamicScrapedMem = collected;
+      dynamicMetaMem = {
+        lastScrapedAt: Date.now(),
+        sourcesLoaded,
+      };
+      safeWriteStorage(DYNAMIC_META_KEY, dynamicMetaMem);
+      const idbOk = await writeDynamicChannelsToIdb(collected);
+      if (!idbOk) {
+        // Store a smaller fallback subset in localStorage only if IDB unavailable
+        safeWriteStorage(DYNAMIC_FALLBACK_LS_KEY, collected.slice(0, 220));
+      }
+      invalidateCatalogCache();
+      dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
+    }
+
+    return dynamicScrapedMem;
+  })();
+
+  dynamicScrapeInFlight = task;
+  try {
+    return await task;
+  } finally {
+    dynamicScrapeInFlight = null;
+  }
 }
