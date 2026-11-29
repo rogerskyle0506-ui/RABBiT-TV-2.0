@@ -38,6 +38,7 @@ import {
   STREAM_STATUS_UPDATED_EVENT,
   type StreamStatusMap,
 } from "@/lib/stream-status";
+import { usePlaybackKeepAlive } from "@/lib/playback-keepalive";
 import {
   StreamStatusOverlay,
   StreamStatusActionBar,
@@ -190,6 +191,7 @@ export function LiveSportsArena({
   const [iframeReloadKey, setIframeReloadKey] = useState<number>(0);
   const [statusMap, setStatusMap] = useState<StreamStatusMap>({});
   const playerFrameWrapRef = useRef<HTMLDivElement>(null);
+  const sportsIframeRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
     const syncTheme = () => {
@@ -322,6 +324,13 @@ export function LiveSportsArena({
   }, [publicChannels, sport, search]);
 
   const activeStream = streams[selectedStreamIdx] || null;
+
+  // Keep screensaver suppressed while a live sports stream iframe is open (fullscreen or not)
+  usePlaybackKeepAlive({
+    active: Boolean(activeMatch && activeStream && !loadingStreams),
+    source: "sports-iframe",
+    iframeRef: sportsIframeRef,
+  });
   const liveCount = useMemo(
     () => matches.filter((m) => m.isLive).length,
     [matches]
@@ -801,6 +810,7 @@ export function LiveSportsArena({
                     </div>
                   ) : activeStream ? (
                     <iframe
+                      ref={sportsIframeRef}
                       key={`${activeStream.uid}-${iframeReloadKey}`}
                       src={activeStream.embedUrl}
                       title={`${activeMatch.title} - ${activeStream.label}`}
