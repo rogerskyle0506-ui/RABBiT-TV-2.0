@@ -19,10 +19,23 @@ import {
   exportChannelsAsM3u,
   getChannelReliabilityScore,
   isChannelQuarantined,
+  syncDynamicLiveChannels,
+  getDynamicScrapeStatus,
+  inferDynamicChannelGenre,
   LIVE_CATALOG_UPDATED_EVENT,
   type LiveChannel,
   type LiveFeedService,
+  type DynamicScrapeStatus,
 } from '../lib/live-feed-service';
+import {
+  buildStreamStatusKey,
+  fetchStreamStatusMap,
+  getCachedStreamStatus,
+  STREAM_STATUS_UPDATED_EVENT,
+  type StreamStatusMap,
+  type StreamStatusRecord,
+} from '@/lib/stream-status';
+import { StreamStatusPill } from '@/components/StreamStatusOverlay';
 import {
   AppTheme,
   PosterShape,
@@ -951,6 +964,7 @@ function StatusBadge({
 const ChannelCard = memo(function ChannelCard({
   channel,
   status,
+  communityStatus,
   isPinned,
   onTogglePin,
   onHideChannel,
@@ -963,6 +977,7 @@ const ChannelCard = memo(function ChannelCard({
 }: {
   channel: LiveChannel;
   status: ExtendedHealthStatus;
+  communityStatus?: StreamStatusRecord | null;
   isPinned: boolean;
   onTogglePin: (channelId: string, channelTitle: string) => void;
   onHideChannel: (channelId: string, channelTitle: string) => void;
@@ -1003,8 +1018,9 @@ const ChannelCard = memo(function ChannelCard({
       <div className="rabtv-ltv-card-9slice" aria-hidden="true" />
       {/* Clean Unclipped Top Bar: Live Status Left + Pin & Hide Actions Right */}
       <div className="relative flex items-center justify-between gap-1.5 mb-2 z-20 min-w-0">
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex items-center gap-1 min-w-0 flex-wrap">
           <StatusBadge status={status} tokens={tokens} />
+          <StreamStatusPill record={communityStatus} />
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -1537,10 +1553,34 @@ function LiveTvComponent() {
   const [categories, setCategories] = useState<string[]>(['All']);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
 
-  const genreOptions = useMemo(
-    () => ['All Genres', ...Object.keys(channelCategories)],
-    []
+  const [dynamicStatus, setDynamicStatus] = useState<DynamicScrapeStatus>(() =>
+    getDynamicScrapeStatus()
   );
+  const [streamStatusMap, setStreamStatusMap] = useState<StreamStatusMap>({});
+
+  const genreOptions = useMemo(() => {
+    const base = Object.keys(channelCategories);
+    const dynamicExtras = [
+      'Movies',
+      'Sports',
+      'News',
+      'Entertainment',
+      'Kids & Family',
+      'Comedy',
+      'Crime & Mystery',
+      'Documentary',
+      'Music',
+      'Classic TV',
+      'Lifestyle & Food',
+      'Gaming & Anime',
+      'Pluto TV',
+      'Plex TV',
+      'Samsung TV Plus',
+      'Tubi TV',
+      'Roku TV',
+    ];
+    return Array.from(new Set(['All Genres', ...base, ...dynamicExtras]));
+  }, []);
   const [selectedGenre, setSelectedGenre] = useState<string>('All Genres');
   const [statusFilter, setStatusFilter] = useState<HealthFilterOption>('all');
   const [sortBy, setSortBy] = useState<LiveSortOption>('status');
@@ -1649,11 +1689,26 @@ function LiveTvComponent() {
   useEffect(() => {
     const onCatalogChange = () => {
       setHiddenCount(getHiddenLiveChannelIds().length);
+      setDynamicStatus(getDynamicScrapeStatus());
       setCatalogRevision((r) => r + 1);
     };
+    const onStreamStatusChange = () => {
+      void fetchStreamStatusMap(false).then((m) => setStreamStatusMap({ ...m }));
+    };
+
     window.addEventListener(LIVE_CATALOG_UPDATED_EVENT, onCatalogChange);
-    return () =>
+    window.addEventListener(STREAM_STATUS_UPDATED_EVENT, onStreamStatusChange);
+
+    // Auto-scrape dynamic FAST/FTA channels once every 24 hours + hydrate community statuses
+    void syncDynamicLiveChannels(false).then(() => {
+      setDynamicStatus(getDynamicScrapeStatus());
+    });
+    void fetchStreamStatusMap(false).then((m) => setStreamStatusMap({ ...m }));
+
+    return () => {
       window.removeEventListener(LIVE_CATALOG_UPDATED_EVENT, onCatalogChange);
+      window.removeEventListener(STREAM_STATUS_UPDATED_EVENT, onStreamStatusChange);
+    };
   }, []);
 
   // Deduplicate categories so "All" never appears twice
@@ -1939,7 +1994,22 @@ function LiveTvComponent() {
     if (selectedGenre !== 'All Genres') {
       const allowedNames = channelCategories[selectedGenre] || [];
       const allowedSet = new Set(allowedNames.map(normalizeMatchText));
-      list = list.filter((c) => allowedSet.has(normalizeMatchText(c.title)));
+      const targetLower = selectedGenre.toLowerCase();
+      list = list.filter((c) => {
+        if (allowedSet.size > 0 && allowedSet.has(normalizeMatchText(c.title))) {
+          return true;
+        }
+        if ((c.groupTitle || '').toLowerCase() === targetLower) {
+          return true;
+        }
+        if ((c.category || '').toLowerCase() === targetLower) {
+          return true;
+        }
+        if (c.isDynamic) {
+          return inferDynamicChannelGenre(c.title, c.groupTitle).toLowerCase() === targetLower;
+        }
+        return false;
+      });
     }
 
     if (searchQuery.trim()) {
@@ -2188,6 +2258,23 @@ function LiveTvComponent() {
             >
               🕒 {guideClock}
             </span>
+
+            <button
+              type="button"
+              onClick={async () => {
+                showLiveToast('📡 Scraping fresh 24h Live TV sources (Pluto, Plex, Samsung, Tubi, Roku, FTA)...');
+                setDynamicStatus((s) => ({ ...s, isScraping: true }));
+                const scraped = await syncDynamicLiveChannels(true);
+                setDynamicStatus(getDynamicScrapeStatus());
+                showLiveToast(`✓ Guide updated! ${scraped.length} live dynamic channels synced.`);
+              }}
+              className={`rounded-full border px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap cursor-pointer transition ${tokens.btnSecondary}`}
+              title="Auto-scrapes Pluto TV, Plex, Samsung TV Plus, Tubi, Roku, Free-TV & iptv-org every 24h — tap to rescrape now"
+            >
+              {dynamicStatus.isScraping
+                ? '📡 Scraping 24h Feeds...'
+                : `📡 +${dynamicStatus.channelCount} Auto-Feeds (24h)`}
+            </button>
 
             {hiddenCount > 0 && (
               <button
@@ -2630,6 +2717,10 @@ function LiveTvComponent() {
                     key={`pinned-${key}`}
                     channel={channel}
                     status={resolveChannelStatus(channel)}
+                    communityStatus={
+                      streamStatusMap[buildStreamStatusKey({ mediaKind: 'livetv', id: key })] ||
+                      getCachedStreamStatus(buildStreamStatusKey({ mediaKind: 'livetv', id: key }))
+                    }
                     isPinned={true}
                     onTogglePin={handleTogglePin}
                     onHideChannel={handleHideChannel}
@@ -2713,6 +2804,10 @@ function LiveTvComponent() {
                       key={key}
                       channel={channel}
                       status={resolveChannelStatus(channel)}
+                      communityStatus={
+                        streamStatusMap[buildStreamStatusKey({ mediaKind: 'livetv', id: key })] ||
+                        getCachedStreamStatus(buildStreamStatusKey({ mediaKind: 'livetv', id: key }))
+                      }
                       isPinned={favoriteIdSet.has(key)}
                       onTogglePin={handleTogglePin}
                       onHideChannel={handleHideChannel}
