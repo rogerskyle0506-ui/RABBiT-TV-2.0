@@ -1,6 +1,6 @@
 // patches/index.tsx
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, memo } from "react";
+import { useEffect, useMemo, useRef, useState, memo } from "react";
 import type { MediaItem } from "@/lib/tmdb-scraper";
 import { scrapeCategoryContent } from "@/lib/tmdb-scraper";
 import {
@@ -54,7 +54,259 @@ const providerCategories = [
   "Netflix",
   "Prime",
   "Disney+",
+] as const;
+
+const IMG_IDX_PILL_TRACK =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-track-background.jpg";
+const IMG_IDX_PILL_ACTIVE =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg";
+const IMG_IDX_PILL_INACTIVE =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg";
+
+const PROVIDER_LOGO_CONFIG: {
+  id: (typeof providerCategories)[number];
+  label: string;
+  title: string;
+  logoUrl: string;
+  isTriple?: boolean;
+}[] = [
+  {
+    id: "All (Default)",
+    label: "All Streams",
+    title: "All On-Demand Sources (Netflix, Prime Video, Disney+ & Full Catalog)",
+    logoUrl:
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/AllDefault.jpg",
+    isTriple: true,
+  },
+  {
+    id: "Netflix",
+    label: "Netflix",
+    title: "Filter catalog to Netflix",
+    logoUrl:
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/netflix-.png",
+  },
+  {
+    id: "Prime",
+    label: "Prime Video",
+    title: "Filter catalog to Prime Video",
+    logoUrl:
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/Prime.png",
+  },
+  {
+    id: "Disney+",
+    label: "Disney+",
+    title: "Filter catalog to Disney+",
+    logoUrl:
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/disney-plus-logo-white.png",
+  },
 ];
+
+const PROVIDER_BAR_STYLES = `
+  :root, html[data-theme="violet"] { --rabtv-idx-plate-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02); }
+  html[data-theme="red"] { --rabtv-idx-plate-filter: hue-rotate(0deg) saturate(1.08) brightness(1.0); }
+  html[data-theme="midnight"] { --rabtv-idx-plate-filter: hue-rotate(-132deg) saturate(1.14) brightness(1.04); }
+  html[data-theme="emerald"] { --rabtv-idx-plate-filter: hue-rotate(154deg) saturate(1.10) brightness(1.02); }
+  html[data-theme="amber"] { --rabtv-idx-plate-filter: hue-rotate(28deg) saturate(1.14) brightness(1.04); }
+  html[data-theme="cyan"] { --rabtv-idx-plate-filter: hue-rotate(-154deg) saturate(1.12) brightness(1.04); }
+
+  .rabtv-idx-prov-track {
+    position: relative;
+    overflow: hidden;
+    background-color: rgba(12, 10, 9, 0.88);
+    contain: layout paint;
+  }
+  .rabtv-idx-prov-track-bg {
+    position: absolute;
+    inset: 0;
+    background-size: 100% 100%;
+    opacity: 0.78;
+    filter: var(--rabtv-idx-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rabtv-idx-prov-scroll {
+    -webkit-mask-image: linear-gradient(to right, transparent 0%, black 22px, black calc(100% - 22px), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0%, black 22px, black calc(100% - 22px), transparent 100%);
+  }
+  .rabtv-idx-prov-wrap {
+    position: relative;
+    overflow: hidden;
+    background-color: #0c0a09;
+    contain: layout paint;
+    transition: transform 220ms ease, opacity 220ms ease, box-shadow 220ms ease;
+  }
+  .rabtv-idx-prov-wrap-bg {
+    position: absolute;
+    inset: 0;
+    background-size: 100% 100%;
+    filter: var(--rabtv-idx-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+`;
+
+/**
+ * Centered Provider Logo Switcher:
+ * - Renders All Streams (triple logo), Netflix, Prime Video, and Disney+ in
+ *   their own separate armored logo wrappers.
+ * - Automatically glides the currently selected source to the exact CENTER of
+ *   the bar on tap, arrow step, or viewport resize.
+ */
+const ProviderLogoBar = memo(function ProviderLogoBar({
+  activeProvider,
+  onSelectProvider,
+  appTheme,
+}: {
+  activeProvider: string;
+  onSelectProvider: (provider: string) => void;
+  appTheme: AppTheme;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const activeIdx = Math.max(
+    0,
+    PROVIDER_LOGO_CONFIG.findIndex((p) => p.id === activeProvider)
+  );
+
+  const centerSelected = (instant = false) => {
+    const container = scrollRef.current;
+    const activeBtn = btnRefs.current[PROVIDER_LOGO_CONFIG[activeIdx].id];
+    if (!container || !activeBtn) return;
+    const targetLeft =
+      activeBtn.offsetLeft + activeBtn.offsetWidth / 2 - container.clientWidth / 2;
+    container.scrollTo({
+      left: Math.max(0, targetLeft),
+      behavior: instant ? "auto" : "smooth",
+    });
+  };
+
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => centerSelected(false));
+    const onResize = () => centerSelected(true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [activeIdx]);
+
+  const stepProvider = (delta: number) => {
+    const nextIdx =
+      (activeIdx + delta + PROVIDER_LOGO_CONFIG.length) %
+      PROVIDER_LOGO_CONFIG.length;
+    onSelectProvider(PROVIDER_LOGO_CONFIG[nextIdx].id);
+  };
+
+  const activeRingClass =
+    appTheme === "red"
+      ? "ring-2 ring-red-400/90 shadow-[0_0_20px_rgba(239,68,68,0.5)]"
+      : appTheme === "midnight"
+        ? "ring-2 ring-sky-400/90 shadow-[0_0_20px_rgba(56,189,248,0.5)]"
+        : appTheme === "emerald"
+          ? "ring-2 ring-emerald-400/90 shadow-[0_0_20px_rgba(52,211,153,0.5)]"
+          : appTheme === "amber"
+            ? "ring-2 ring-amber-400/90 shadow-[0_0_20px_rgba(251,191,36,0.5)]"
+            : appTheme === "cyan"
+              ? "ring-2 ring-cyan-400/90 shadow-[0_0_20px_rgba(34,211,238,0.5)]"
+              : "ring-2 ring-violet-400/90 shadow-[0_0_20px_rgba(139,92,246,0.5)]";
+
+  return (
+    <div className="rabtv-idx-prov-track w-full max-w-3xl rounded-2xl border border-white/12 px-2 py-2 flex items-center gap-1.5 shadow-xl">
+      <style>{PROVIDER_BAR_STYLES}</style>
+      <div
+        className="rabtv-idx-prov-track-bg"
+        aria-hidden="true"
+        style={{ backgroundImage: `url(${IMG_IDX_PILL_TRACK})` }}
+      />
+
+      {/* Previous Source Arrow */}
+      <button
+        type="button"
+        onClick={() => stepProvider(-1)}
+        aria-label="Previous streaming source"
+        className="relative z-10 h-9 w-8 shrink-0 rounded-xl bg-black/80 hover:bg-black border border-white/15 text-xs font-black text-white flex items-center justify-center cursor-pointer transition active:scale-95"
+      >
+        ‹
+      </button>
+
+      {/* Auto-Centered Horizontal Logo Strip */}
+      <div
+        ref={scrollRef}
+        className="rabtv-idx-prov-scroll relative z-10 flex-1 min-w-0 flex items-center gap-2.5 sm:gap-3 overflow-x-auto scrollbar-none py-1 px-1"
+      >
+        {/* Symmetric side spacers ensure even the 1st & last icon snap to exact center */}
+        <div className="shrink-0 w-[34%] sm:w-[38%]" aria-hidden="true" />
+
+        {PROVIDER_LOGO_CONFIG.map((prov) => {
+          const isActive = prov.id === PROVIDER_LOGO_CONFIG[activeIdx].id;
+          return (
+            <button
+              key={prov.id}
+              ref={(el) => {
+                btnRefs.current[prov.id] = el;
+              }}
+              type="button"
+              onClick={() => onSelectProvider(prov.id)}
+              title={prov.title}
+              aria-label={prov.label}
+              aria-pressed={isActive}
+              className={`rabtv-idx-prov-wrap shrink-0 flex items-center justify-center rounded-xl p-1.5 sm:p-2 cursor-pointer focus:outline-none ${
+                prov.isTriple
+                  ? "w-32 sm:w-40 h-12 sm:h-14"
+                  : "w-24 sm:w-32 h-12 sm:h-14"
+              } ${
+                isActive
+                  ? `scale-105 opacity-100 ${activeRingClass}`
+                  : "scale-95 opacity-75 hover:opacity-100 border border-white/15"
+              }`}
+            >
+              <span
+                className="rabtv-idx-prov-wrap-bg"
+                aria-hidden="true"
+                style={{
+                  backgroundImage: `url(${
+                    isActive ? IMG_IDX_PILL_ACTIVE : IMG_IDX_PILL_INACTIVE
+                  })`,
+                  opacity: isActive ? 0.98 : 0.85,
+                }}
+              />
+              <span
+                className={`relative z-10 w-full h-full rounded-lg overflow-hidden flex items-center justify-center ${
+                  prov.isTriple ? "bg-black/80" : "bg-black/65 px-2.5 py-1"
+                }`}
+              >
+                <img
+                  src={prov.logoUrl}
+                  alt={prov.label}
+                  loading="eager"
+                  decoding="async"
+                  className={
+                    prov.isTriple
+                      ? "w-full h-full object-cover object-center"
+                      : "max-h-full max-w-full w-auto h-auto object-contain drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
+                  }
+                />
+              </span>
+            </button>
+          );
+        })}
+
+        <div className="shrink-0 w-[34%] sm:w-[38%]" aria-hidden="true" />
+      </div>
+
+      {/* Next Source Arrow */}
+      <button
+        type="button"
+        onClick={() => stepProvider(1)}
+        aria-label="Next streaming source"
+        className="relative z-10 h-9 w-8 shrink-0 rounded-xl bg-black/80 hover:bg-black border border-white/15 text-xs font-black text-white flex items-center justify-center cursor-pointer transition active:scale-95"
+      >
+        ›
+      </button>
+    </div>
+  );
+});
 
 const MY_LIST_STORAGE_KEY = "rabtv_my_list";
 const FAVORITES_STORAGE_KEY = "rabtv_favorites";
@@ -272,7 +524,10 @@ function Home() {
   // Independent provider filter state (using separate storage key to prevent global feed conflicts)
   const [providerFilter, setProviderFilter] = useState<string>(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("rabtv_provider_filter") || "All (Default)";
+      const saved = localStorage.getItem("rabtv_provider_filter") || "All (Default)";
+      if ((providerCategories as readonly string[]).includes(saved)) {
+        return saved;
+      }
     }
     return "All (Default)";
   });
@@ -521,7 +776,8 @@ function Home() {
       const activeGlobalFeed =
         globalFeedOverride && globalFeedOverride !== "All (Default)" ? globalFeedOverride : undefined;
       
-      // If provider filter is active, use it as subFeed; otherwise use global region/language feed
+      // Triple-source ("All (Default)") selects ALL on-demand media across every source,
+      // letting Active Tab, Genre, and Global Region/Language filters narrow results further.
       const effectiveSubFeed =
         providerFilter && providerFilter !== "All (Default)" ? providerFilter : activeGlobalFeed;
 
@@ -1325,15 +1581,11 @@ function Home() {
               </div>
 
               <div className="flex justify-center w-full">
-                <div className="w-full max-w-3xl flex justify-center">
-                  <ScrollPillBar
-                    options={providerCategories.map((prov) => ({ id: prov, label: prov }))}
-                    activeId={providerFilter}
-                    onSelect={(id) => handleProviderSelect(id)}
-                    appTheme={appTheme}
-                    getPrimaryBgColor={getPrimaryBgColor}
-                  />
-                </div>
+                <ProviderLogoBar
+                  activeProvider={providerFilter}
+                  onSelectProvider={handleProviderSelect}
+                  appTheme={appTheme}
+                />
               </div>
             </section>
           )}
