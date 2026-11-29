@@ -12,7 +12,7 @@ export const ACTIVATION_CHAT_UPDATED_EVENT = "rabtv_activation_chat_updated";
 export const OPEN_ADMIN_UNIFIED_INBOX_EVENT = "rabtv_open_admin_unified_inbox";
 export const OPEN_TRIAL_UPGRADE_CHAT_EVENT = "rabtv_open_trial_upgrade_chat";
 
-export type AdminInboxTab = "chats" | "bugs" | "referrals";
+export type AdminInboxTab = "chats" | "trials" | "bugs" | "referrals";
 export type ChatThreadSource = "activation" | "trial_upgrade";
 
 export interface ActivationChatMessage {
