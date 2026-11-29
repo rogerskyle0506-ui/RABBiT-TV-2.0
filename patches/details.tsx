@@ -30,6 +30,15 @@ import {
 } from "@/lib/watch-history";
 import { AppWallpaper } from "@/components/AppWallpaper";
 import { TitleCommunitySection } from "@/components/TitleCommunitySection";
+import {
+  buildStreamStatusKey,
+  reportStreamDown,
+} from "@/lib/stream-status";
+import {
+  CoverArtStatusTint,
+  DetailsTopStatusBanner,
+  StreamStatusActionBar,
+} from "@/components/StreamStatusOverlay";
 import { bgAudio } from "@/lib/background-audio";
 import {
   getCustomShelves,
@@ -1721,10 +1730,16 @@ export function DetailsPage() {
   const handleReportBroken = () => {
     if (!mediaId) return;
     const result = reportBrokenLink(String(mediaId));
-    triggerFeedback(result.message);
-    window.setTimeout(() => {
-      window.location.href = "/";
-    }, 1500);
+    const statusKey = buildStreamStatusKey({
+      mediaKind: inferredMediaType,
+      id: mediaId,
+    });
+    void reportStreamDown({
+      mediaKey: statusKey,
+      mediaKind: inferredMediaType,
+      title: mediaDetails?.title || mediaDetails?.name || "Title",
+    });
+    triggerFeedback(`${result.message} — Marked red for all viewers (12h check-back).`);
   };
 
   const triggerFeedback = (msg: string) => {
@@ -2024,6 +2039,17 @@ export function DetailsPage() {
         </div>
 
         <div className="mx-auto flex flex-col items-center gap-5 sm:gap-6">
+          {/* Top-of-Media Community Stream Status Banner (RED if currently broken, ORANGE if previously had issues) */}
+          <DetailsTopStatusBanner
+            mediaKey={buildStreamStatusKey({
+              mediaKind: inferredMediaType,
+              id: mediaId,
+            })}
+            mediaKind={inferredMediaType}
+            title={title}
+            isBrokenFallback={isTitleBroken(String(mediaId)) || isTitleBroken(prefixedId)}
+          />
+
           {/* 3D Spin / Flip Cover Art -> Trailer Reveal (Proportional across all viewports) */}
           <div
             data-tour="card-flip"
@@ -2050,6 +2076,14 @@ export function DetailsPage() {
                   alt={title}
                   decoding="async"
                   className="h-full w-full object-cover"
+                />
+                <CoverArtStatusTint
+                  mediaKey={buildStreamStatusKey({
+                    mediaKind: inferredMediaType,
+                    id: mediaId,
+                  })}
+                  isBrokenFallback={isTitleBroken(String(mediaId)) || isTitleBroken(prefixedId)}
+                  showPill={true}
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent pointer-events-none" />
                 {mediaStatusBadge}
@@ -2600,6 +2634,17 @@ export function DetailsPage() {
                 Manage ▸
               </span>
             </button>
+
+            <div className="w-full pt-1">
+              <StreamStatusActionBar
+                mediaKey={buildStreamStatusKey({
+                  mediaKind: inferredMediaType,
+                  id: mediaId,
+                })}
+                mediaKind={inferredMediaType}
+                title={title}
+              />
+            </div>
 
             {actionFeedback && (
               <p
