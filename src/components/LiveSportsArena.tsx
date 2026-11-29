@@ -23,6 +23,9 @@ import {
   fetchLiveSportsMatches,
   fetchStreamsForMatch,
   fetchPublicSportsChannels,
+  recordSportWatch,
+  recordSportsFromTitle,
+  normalizeSportCategoryId,
   type LiveSportCategoryId,
   type LiveSportMatch,
   type ResolvedSportStream,
@@ -132,6 +135,8 @@ const ARENA_STYLES = `
 export interface LiveSportsArenaProps {
   appTheme?: AppTheme;
   initialSport?: LiveSportCategoryId;
+  /** Optional match ID passed from Homepage Carousel / Live Sport Alert to auto-open the multi-server player */
+  autoOpenMatchId?: string;
   /** Optional handler to play a 24/7 public M3U8 sports channel inside RABBiT TV's native live-player */
   onPlayM3u8Channel?: (channel: PublicSportsM3uChannel) => void;
 }
@@ -148,6 +153,7 @@ function formatKickoff(dateMs: number, clockFmt: "12h" | "24h"): string {
 export function LiveSportsArena({
   appTheme: propTheme,
   initialSport = "all",
+  autoOpenMatchId,
   onPlayM3u8Channel,
 }: LiveSportsArenaProps) {
   const [appTheme, setAppTheme] = useState<AppTheme>(() => propTheme || getSavedTheme());
@@ -220,7 +226,21 @@ export function LiveSportsArena({
     }
   }, [mode, publicChannels.length, loadPublicChannels]);
 
+  const autoOpenedIdRef = useRef<string>("");
+
+  useEffect(() => {
+    if (initialSport) {
+      setSport(initialSport);
+    }
+  }, [initialSport]);
+
   const handleOpenMatch = useCallback(async (match: LiveSportMatch) => {
+    const detectedSport = normalizeSportCategoryId(match.category);
+    if (detectedSport !== "all") {
+      recordSportWatch(detectedSport, 3, match.title);
+    } else {
+      recordSportsFromTitle(match.title, 3);
+    }
     setActiveMatch(match);
     setStreams([]);
     setSelectedStreamIdx(0);
@@ -233,6 +253,17 @@ export function LiveSportsArena({
       setLoadingStreams(false);
     }
   }, []);
+
+  // Auto-open a specific live game when deep-linked from Homepage Alert or Hero Carousel
+  useEffect(() => {
+    if (!autoOpenMatchId || autoOpenedIdRef.current === autoOpenMatchId) return;
+    if (matches.length === 0) return;
+    const found = matches.find((m) => m.id === autoOpenMatchId);
+    if (found) {
+      autoOpenedIdRef.current = autoOpenMatchId;
+      void handleOpenMatch(found);
+    }
+  }, [autoOpenMatchId, matches, handleOpenMatch]);
 
   useEffect(() => {
     if (!activeMatch) return;
@@ -562,6 +593,11 @@ export function LiveSportsArena({
               key={ch.id}
               type="button"
               onClick={() => {
+                if (ch.sportTag !== "all") {
+                  recordSportWatch(ch.sportTag, 2, ch.name);
+                } else {
+                  recordSportsFromTitle(ch.name, 2);
+                }
                 if (onPlayM3u8Channel) {
                   onPlayM3u8Channel(ch);
                 } else {
