@@ -22,6 +22,13 @@ import {
   syncDynamicLiveChannels,
   getDynamicScrapeStatus,
   inferDynamicChannelGenre,
+  LIVE_TV_LANGUAGES,
+  LIVE_LANGUAGES_UPDATED_EVENT,
+  getSelectedLiveLanguages,
+  setSelectedLiveLanguages,
+  resetSelectedLiveLanguages,
+  channelMatchesSelectedLanguages,
+  syncDynamicLanguagesFromIptvOrg,
   LIVE_CATALOG_UPDATED_EVENT,
   type LiveChannel,
   type LiveFeedService,
@@ -133,9 +140,9 @@ const LIVETV_VIEWPORT_STYLES = `
   /* Broadcast Program Room Control Deck */
   .rabtv-ltv-deck {
     position: relative;
-    overflow: hidden;
+    overflow: visible;
     box-sizing: border-box;
-    padding: clamp(22px, 5%, 34px) clamp(20px, 5.5%, 38px) !important;
+    padding: clamp(24px, 5.5%, 36px) clamp(22px, 6%, 40px) !important;
     background-color: rgba(12, 10, 9, 0.90);
   }
   .rabtv-ltv-deck-9slice {
@@ -1506,6 +1513,208 @@ const CustomChannelManagerModal = memo(function CustomChannelManagerModal({
   );
 });
 
+
+/**
+ * Scrollable Multi-Language Selector for Live TV:
+ * - Offers every major & regional world language (80+ languages)
+ * - Supports single-language OR multilingual multi-select (e.g. French + Spanish)
+ * - Respects & syncs with the user's global language setting
+ * - Includes a 1-tap Reset button back to All Languages
+ */
+const LiveLanguageDropdown = memo(function LiveLanguageDropdown({
+  selectedLanguages,
+  onChangeLanguages,
+  onResetLanguages,
+  tokens,
+  isSyncingLangs,
+}: {
+  selectedLanguages: string[];
+  onChangeLanguages: (codes: string[]) => void;
+  onResetLanguages: () => void;
+  tokens: LiveTvThemeTokens;
+  isSyncingLangs: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [langFilter, setLangFilter] = useState('');
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onOutside = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onOutside);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [open]);
+
+  const filteredLanguages = useMemo(() => {
+    const q = langFilter.trim().toLowerCase();
+    if (!q) return LIVE_TV_LANGUAGES;
+    return LIVE_TV_LANGUAGES.filter(
+      (l) =>
+        l.label.toLowerCase().includes(q) ||
+        (l.nativeLabel || '').toLowerCase().includes(q) ||
+        l.code.toLowerCase().includes(q)
+    );
+  }, [langFilter]);
+
+  const selectedSet = useMemo(() => new Set(selectedLanguages), [selectedLanguages]);
+
+  const summaryLabel = useMemo(() => {
+    if (selectedLanguages.length === 0) return '🌐 All Languages';
+    const labels = selectedLanguages
+      .map((code) => LIVE_TV_LANGUAGES.find((l) => l.code === code)?.label || code.toUpperCase());
+    if (labels.length === 1) return `🌐 ${labels[0]}`;
+    if (labels.length === 2) return `🌐 ${labels[0]} + ${labels[1]}`;
+    return `🌐 ${labels[0]} +${labels.length - 1} more`;
+  }, [selectedLanguages]);
+
+  const toggleLanguage = (code: string) => {
+    if (selectedSet.has(code)) {
+      onChangeLanguages(selectedLanguages.filter((c) => c !== code));
+    } else {
+      onChangeLanguages([...selectedLanguages, code]);
+    }
+  };
+
+  return (
+    <div ref={wrapRef} className="relative w-full sm:w-auto sm:min-w-[190px]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-label="Filter Live TV by Language"
+        className="rabtv-ltv-dd-shell w-full h-10 rounded-xl flex items-center justify-between cursor-pointer text-left"
+      >
+        <div
+          className="rabtv-ltv-dd-bg"
+          aria-hidden="true"
+          style={{ backgroundImage: `url(${IMG_DROPDOWN_TRIGGER})` }}
+        />
+        <span className="relative z-10 pl-6 pr-12 text-xs font-extrabold text-white truncate drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+          {isSyncingLangs ? '🌐 Loading Feeds...' : summaryLabel}
+        </span>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-[83.8%] top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 text-xs font-black text-cyan-300"
+        >
+          {open ? '▴' : '▾'}
+        </span>
+      </button>
+
+      {open && (
+        <div
+          className={`rabtv-vidsrc-protected absolute left-0 right-0 sm:right-auto sm:w-72 mt-2 z-50 rounded-2xl border-2 bg-zinc-950/98 backdrop-blur-xl shadow-[0_18px_48px_rgba(0,0,0,0.95)] p-3 space-y-2.5 ${tokens.dividerBorder}`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-black uppercase tracking-wider text-white">
+              🌐 Languages (Multi-Select)
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onResetLanguages();
+                setLangFilter('');
+                if (searchRef.current) searchRef.current.value = '';
+              }}
+              className="rounded-lg bg-red-950/85 hover:bg-red-700 border border-red-400/50 px-2.5 py-1 text-[10px] font-extrabold text-red-100 cursor-pointer shrink-0"
+            >
+              ↺ Reset All
+            </button>
+          </div>
+
+          <p className="text-[10px] text-zinc-400 leading-snug">
+            Pick 1 language or check multiple for multilingual channels. Reset shows all languages.
+          </p>
+
+          <input
+            ref={searchRef}
+            type="search"
+            dir="ltr"
+            autoComplete="off"
+            spellCheck={false}
+            defaultValue=""
+            onInput={(e) => setLangFilter((e.target as HTMLInputElement).value)}
+            placeholder="Search 80+ languages..."
+            style={{ direction: 'ltr', unicodeBidi: 'plaintext', textAlign: 'left' }}
+            className={`w-full h-8 rounded-xl border px-3 text-xs font-bold focus:outline-none ${tokens.inputClass}`}
+          />
+
+          <div className="max-h-60 overflow-y-auto space-y-1 pr-1">
+            <button
+              type="button"
+              onClick={() => {
+                onResetLanguages();
+                setOpen(false);
+              }}
+              className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-extrabold cursor-pointer transition ${
+                selectedLanguages.length === 0
+                  ? `${tokens.btnActive} border-transparent`
+                  : 'bg-black/65 border-white/10 text-zinc-200 hover:bg-white/10'
+              }`}
+            >
+              <span>🌍 All Languages (Unfiltered)</span>
+              {selectedLanguages.length === 0 && <span>✓</span>}
+            </button>
+
+            {filteredLanguages.map((lang) => {
+              const checked = selectedSet.has(lang.code);
+              return (
+                <button
+                  key={lang.code}
+                  type="button"
+                  onClick={() => toggleLanguage(lang.code)}
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-left text-xs font-bold cursor-pointer transition ${
+                    checked
+                      ? `${tokens.btnPinned}`
+                      : 'bg-black/55 border-white/10 text-zinc-200 hover:bg-white/10'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <span className="block truncate text-white">{lang.label}</span>
+                    {lang.nativeLabel && lang.nativeLabel !== lang.label && (
+                      <span className="block text-[10px] text-zinc-400 truncate">
+                        {lang.nativeLabel}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`h-4 w-4 shrink-0 rounded border flex items-center justify-center text-[10px] font-black ${
+                      checked
+                        ? 'bg-emerald-500 border-emerald-300 text-black'
+                        : 'border-white/30 bg-black/60 text-transparent'
+                    }`}
+                  >
+                    ✓
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setOpen(false)}
+            className={`w-full py-2 rounded-xl text-xs font-extrabold cursor-pointer ${tokens.btnActive}`}
+          >
+            Done {selectedLanguages.length > 0 ? `(${selectedLanguages.length} Selected)` : '(All)'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
 function LiveTvComponent() {
   const navigate = useNavigate();
   const routeSearch = Route.useSearch();
@@ -1582,6 +1791,10 @@ function LiveTvComponent() {
     return Array.from(new Set(['All Genres', ...base, ...dynamicExtras]));
   }, []);
   const [selectedGenre, setSelectedGenre] = useState<string>('All Genres');
+  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(() =>
+    getSelectedLiveLanguages()
+  );
+  const [syncingLangFeeds, setSyncingLangFeeds] = useState<boolean>(false);
   const [statusFilter, setStatusFilter] = useState<HealthFilterOption>('all');
   const [sortBy, setSortBy] = useState<LiveSortOption>('status');
   const [density, setDensity] = useState<LiveDensityOption>('comfort');
@@ -1696,8 +1909,13 @@ function LiveTvComponent() {
       void fetchStreamStatusMap(false).then((m) => setStreamStatusMap({ ...m }));
     };
 
+    const onLanguagesChange = () => {
+      setSelectedLanguages(getSelectedLiveLanguages());
+    };
+
     window.addEventListener(LIVE_CATALOG_UPDATED_EVENT, onCatalogChange);
     window.addEventListener(STREAM_STATUS_UPDATED_EVENT, onStreamStatusChange);
+    window.addEventListener(LIVE_LANGUAGES_UPDATED_EVENT, onLanguagesChange);
 
     // Auto-scrape dynamic FAST/FTA channels once every 24 hours + hydrate community statuses
     void syncDynamicLiveChannels(false).then(() => {
@@ -1708,6 +1926,7 @@ function LiveTvComponent() {
     return () => {
       window.removeEventListener(LIVE_CATALOG_UPDATED_EVENT, onCatalogChange);
       window.removeEventListener(STREAM_STATUS_UPDATED_EVENT, onStreamStatusChange);
+      window.removeEventListener(LIVE_LANGUAGES_UPDATED_EVENT, onLanguagesChange);
     };
   }, []);
 
@@ -1923,7 +2142,19 @@ function LiveTvComponent() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [selectedCategory, selectedGenre, statusFilter, searchQuery, pinnedOnly, sortBy]);
+  }, [selectedCategory, selectedGenre, selectedLanguages, statusFilter, searchQuery, pinnedOnly, sortBy]);
+
+  useEffect(() => {
+    if (selectedLanguages.length === 0) return;
+    let active = true;
+    setSyncingLangFeeds(true);
+    void syncDynamicLanguagesFromIptvOrg(selectedLanguages, false).finally(() => {
+      if (active) setSyncingLangFeeds(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedLanguages]);
 
   const handleRefreshHealth = async () => {
     try {
@@ -2013,6 +2244,12 @@ function LiveTvComponent() {
   const genreAndSearchFiltered = useMemo(() => {
     let list = ageSafeChannels;
 
+    if (selectedLanguages.length > 0) {
+      list = list.filter((c) =>
+        channelMatchesSelectedLanguages(c, selectedLanguages)
+      );
+    }
+
     if (pinnedOnly) {
       list = list.filter((c) => favoriteIdSet.has(getChannelKey(c)));
     }
@@ -2048,7 +2285,7 @@ function LiveTvComponent() {
     }
 
     return list;
-  }, [ageSafeChannels, pinnedOnly, favoriteIdSet, selectedGenre, searchQuery]);
+  }, [ageSafeChannels, selectedLanguages, pinnedOnly, favoriteIdSet, selectedGenre, searchQuery]);
 
   const statusCounts = useMemo(() => {
     const counts = {
@@ -2206,6 +2443,7 @@ function LiveTvComponent() {
   const hasActiveFilters =
     selectedCategory !== 'All' ||
     selectedGenre !== 'All Genres' ||
+    selectedLanguages.length > 0 ||
     statusFilter !== 'all' ||
     pinnedOnly ||
     searchQuery.trim() !== '';
@@ -2213,11 +2451,22 @@ function LiveTvComponent() {
   const resetAllFilters = () => {
     setSelectedCategory('All');
     setSelectedGenre('All Genres');
+    setSelectedLanguages(resetSelectedLiveLanguages());
     setStatusFilter('all');
     setPinnedOnly(false);
     setSearchQuery('');
     setSearchResetNonce((n) => n + 1);
   };
+
+  const handleLanguagesChange = useCallback((codes: string[]) => {
+    const saved = setSelectedLiveLanguages(codes);
+    setSelectedLanguages(saved);
+  }, []);
+
+  const handleResetLanguages = useCallback(() => {
+    setSelectedLanguages(resetSelectedLiveLanguages());
+    showLiveToast('🌍 Language filter reset — showing all languages.');
+  }, [showLiveToast]);
 
   return (
     <main
@@ -2336,17 +2585,19 @@ function LiveTvComponent() {
 
         {/* Broadcast Program Room Control Deck */}
         <div
-          className={`rabtv-ltv-deck w-full max-w-full box-border overflow-hidden rounded-3xl border ${
+          className={`rabtv-ltv-deck w-full max-w-full box-border rounded-3xl border ${
             isLowRam ? '' : 'backdrop-blur-md'
           } space-y-4 sm:space-y-5 ${tokens.surfacePanel}`}
         >
-          <div className="rabtv-ltv-deck-9slice" aria-hidden="true" />
-          <div
-            className="rabtv-ltv-deck-bg"
-            aria-hidden="true"
-            style={{ backgroundImage: `url(${IMG_LIVETV_CONTROL_DECK})` }}
-          />
-          <div className="rabtv-ltv-deck-scrim" aria-hidden="true" />
+          <div className="pointer-events-none absolute inset-0 rounded-3xl overflow-hidden z-0">
+            <div className="rabtv-ltv-deck-9slice" aria-hidden="true" />
+            <div
+              className="rabtv-ltv-deck-bg"
+              aria-hidden="true"
+              style={{ backgroundImage: `url(${IMG_LIVETV_CONTROL_DECK})` }}
+            />
+            <div className="rabtv-ltv-deck-scrim" aria-hidden="true" />
+          </div>
           {/* Crisp Broadcast Program Room Showcase (Punk Rabbit & Raccoon at Mixing Console) */}
           <div className="relative z-10 rabtv-ltv-studio-stage border border-white/10 shadow-xl">
             <img
@@ -2355,15 +2606,15 @@ function LiveTvComponent() {
               decoding="async"
             />
             <div
-              className="absolute inset-0 bg-gradient-to-t from-[#0c0a09]/85 via-transparent to-[#0c0a09]/35 pointer-events-none"
+              className="absolute inset-0 bg-gradient-to-b from-[#0c0a09]/85 via-[#0c0a09]/25 to-[#0c0a09]/80 pointer-events-none"
               aria-hidden="true"
             />
-            <div className="absolute top-3 left-3.5 right-3.5 flex flex-wrap items-center justify-between gap-2">
-              <div>
+            <div className="absolute top-3 left-4 right-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="max-w-full">
                 <h1 className="text-lg sm:text-2xl md:text-3xl font-black tracking-tight text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]">
                   Live TV & Sports
                 </h1>
-                <p className="text-[11px] sm:text-xs font-bold text-zinc-200/90 drop-shadow">
+                <p className="text-[11px] sm:text-xs font-bold text-zinc-200/95 drop-shadow">
                   Broadcast control room • Unified genres & instant failover
                 </p>
               </div>
@@ -2376,11 +2627,11 @@ function LiveTvComponent() {
           </div>
 
           {/* Primary Mode Switcher: Live TV Channels vs. Multi-Mirror Live Sports Games */}
-          <div className="relative z-10 grid grid-cols-2 gap-2">
+          <div className="relative z-10 grid grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => setActiveMode('channels')}
-              className="rabtv-ltv-btn py-2.5 px-3 rounded-2xl text-xs sm:text-sm font-black text-white cursor-pointer"
+              className="rabtv-ltv-btn py-3 px-5 sm:px-6 rounded-2xl text-[11px] sm:text-xs font-black leading-snug text-white cursor-pointer flex items-center justify-center text-center"
             >
               <span
                 className="rabtv-ltv-btn-bg"
@@ -2392,13 +2643,13 @@ function LiveTvComponent() {
               />
               <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
               <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                📺 Live TV Channels ({ageSafeChannels.length})
+                📺 Live TV Channels ({genreAndSearchFiltered.length})
               </span>
             </button>
             <button
               type="button"
               onClick={() => setActiveMode('sports')}
-              className="rabtv-ltv-btn py-2.5 px-3 rounded-2xl text-xs sm:text-sm font-black text-white cursor-pointer"
+              className="rabtv-ltv-btn py-3 px-5 sm:px-6 rounded-2xl text-[11px] sm:text-xs font-black leading-snug text-white cursor-pointer flex items-center justify-center text-center"
             >
               <span
                 className="rabtv-ltv-btn-bg"
@@ -2417,82 +2668,72 @@ function LiveTvComponent() {
 
           {activeMode === 'channels' && (
           <>
-          {/* Responsive Armored Search / Sort / Density / Add / Refresh Toolbar */}
+          {/* Responsive Armored Search / Language / Sort / Density / Add / Refresh Toolbar */}
           <div
-            className={`relative z-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b pb-4 ${tokens.dividerBorder}`}
+            className={`relative z-30 flex flex-col gap-2.5 border-b pb-4 ${tokens.dividerBorder}`}
           >
-
-
-            {/* Portrait & Landscape Safe Toolbar */}
-            <div className="flex flex-col sm:flex-row sm:flex-wrap lg:flex-nowrap items-stretch sm:items-center gap-2 w-full lg:w-auto min-w-0">
+            {/* Row 1: Search + Multi-Language Dropdown + Sort */}
+            <div className="flex flex-col sm:flex-row sm:flex-wrap lg:flex-nowrap items-stretch sm:items-center gap-2.5 w-full min-w-0">
               <LiveSearchInput
                 tokens={tokens}
                 resetSignal={searchResetNonce}
                 onQueryChange={setSearchQuery}
               />
 
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
-                <div className="rabtv-ltv-dd-shell w-full sm:w-auto sm:min-w-[164px] h-10 rounded-xl flex items-center">
-                  <div
-                    className="rabtv-ltv-dd-bg"
-                    aria-hidden="true"
-                    style={{ backgroundImage: `url(${IMG_DROPDOWN_TRIGGER})` }}
-                  />
-                  <select
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as LiveSortOption)}
-                    aria-label="Sort Live Channels"
-                    className="relative z-10 w-full h-full bg-transparent pl-4 pr-10 text-xs font-extrabold text-white appearance-none focus:outline-none cursor-pointer"
-                  >
-                    <option value="status" className={tokens.optionBg}>
-                      Sort: Live First
-                    </option>
-                    <option value="reliability" className={tokens.optionBg}>
-                      Sort: Most Reliable
-                    </option>
-                    <option value="channelNumber" className={tokens.optionBg}>
-                      Sort: Channel #
-                    </option>
-                    <option value="az" className={tokens.optionBg}>
-                      Sort: A–Z
-                    </option>
-                  </select>
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-[83.8%] top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 text-xs font-black text-cyan-300"
-                  >
-                    ▾
-                  </span>
-                </div>
+              <LiveLanguageDropdown
+                selectedLanguages={selectedLanguages}
+                onChangeLanguages={handleLanguagesChange}
+                onResetLanguages={handleResetLanguages}
+                tokens={tokens}
+                isSyncingLangs={syncingLangFeeds}
+              />
 
-                {!largeButtons && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDensity((d) =>
-                        d === 'comfort' ? 'compact' : 'comfort'
-                      )
-                    }
-                    className="rabtv-ltv-btn h-10 px-3.5 rounded-xl text-xs font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer"
-                    title="Switch Card Layout Density"
-                  >
-                    <span
-                      className="rabtv-ltv-btn-bg"
-                      aria-hidden="true"
-                      style={{ backgroundImage: `url(${IMG_BTN_IDLE})` }}
-                    />
-                    <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
-                    <span className="relative z-10">
-                      {density === 'comfort' ? '▦ Compact' : '▢ Comfort'}
-                    </span>
-                  </button>
-                )}
+              <div className="rabtv-ltv-dd-shell w-full sm:w-auto sm:min-w-[176px] h-10 rounded-xl flex items-center shrink-0">
+                <div
+                  className="rabtv-ltv-dd-bg"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_DROPDOWN_TRIGGER})` }}
+                />
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as LiveSortOption)}
+                  aria-label="Sort Live Channels"
+                  className="relative z-10 w-full h-full bg-transparent pl-6 sm:pl-7 pr-12 text-xs font-extrabold text-white appearance-none focus:outline-none cursor-pointer"
+                >
+                  <option value="status" className={tokens.optionBg}>
+                    Sort: Live First
+                  </option>
+                  <option value="reliability" className={tokens.optionBg}>
+                    Sort: Most Reliable
+                  </option>
+                  <option value="channelNumber" className={tokens.optionBg}>
+                    Sort: Channel #
+                  </option>
+                  <option value="az" className={tokens.optionBg}>
+                    Sort: A–Z
+                  </option>
+                </select>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-[83.8%] top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 text-xs font-black text-cyan-300"
+                >
+                  ▾
+                </span>
+              </div>
+            </div>
 
+            {/* Row 2: Compact / Add M3U / Language Reset / Refresh */}
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 w-full min-w-0">
+              {!largeButtons && (
                 <button
                   type="button"
-                  onClick={() => setCustomModalOpen(true)}
-                  className="rabtv-ltv-btn h-10 px-3.5 rounded-xl text-xs font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Add Custom Stream or Import/Export M3U Playlist"
+                  onClick={() =>
+                    setDensity((d) =>
+                      d === 'comfort' ? 'compact' : 'comfort'
+                    )
+                  }
+                  className="rabtv-ltv-btn h-10 px-5 rounded-xl text-xs font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Switch Card Layout Density"
                 >
                   <span
                     className="rabtv-ltv-btn-bg"
@@ -2500,33 +2741,67 @@ function LiveTvComponent() {
                     style={{ backgroundImage: `url(${IMG_BTN_IDLE})` }}
                   />
                   <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
-                  <span className="relative z-10">+ Add / M3U</span>
+                  <span className="relative z-10">
+                    {density === 'comfort' ? '▦ Compact' : '▢ Comfort'}
+                  </span>
                 </button>
+              )}
 
+              <button
+                type="button"
+                onClick={() => setCustomModalOpen(true)}
+                className="rabtv-ltv-btn h-10 px-5 rounded-xl text-xs font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                title="Add Custom Stream or Import/Export M3U Playlist"
+              >
+                <span
+                  className="rabtv-ltv-btn-bg"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_BTN_IDLE})` }}
+                />
+                <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
+                <span className="relative z-10">+ Add / M3U</span>
+              </button>
+
+              {selectedLanguages.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => void handleRefreshHealth()}
-                  disabled={probing}
-                  className="rabtv-ltv-btn w-full sm:w-auto h-10 px-4 rounded-xl text-xs font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 flex items-center justify-center"
+                  onClick={handleResetLanguages}
+                  className="rabtv-ltv-btn h-10 px-5 rounded-xl text-xs font-extrabold text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Reset language filter back to All Languages"
                 >
                   <span
                     className="rabtv-ltv-btn-bg"
                     aria-hidden="true"
-                    style={{ backgroundImage: `url(${IMG_BTN_PLAY})` }}
+                    style={{ backgroundImage: `url(${IMG_BTN_IDLE})` }}
                   />
                   <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
-                  <span className="relative z-10 inline-flex items-center gap-1.5">
-                    <span className={probing ? 'animate-spin inline-block' : ''}>
-                      ↻
-                    </span>
-                    <span>
-                      {probing
-                        ? `Scan (${probeProgress.done}/${probeProgress.total})`
-                        : 'Refresh'}
-                    </span>
-                  </span>
+                  <span className="relative z-10">↺ All Languages</span>
                 </button>
-              </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleRefreshHealth()}
+                disabled={probing}
+                className="rabtv-ltv-btn w-full sm:w-auto h-10 px-6 rounded-xl text-xs font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 flex items-center justify-center"
+              >
+                <span
+                  className="rabtv-ltv-btn-bg"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_BTN_PLAY})` }}
+                />
+                <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  <span className={probing ? 'animate-spin inline-block' : ''}>
+                    ↻
+                  </span>
+                  <span>
+                    {probing
+                      ? `Scan (${probeProgress.done}/${probeProgress.total})`
+                      : 'Refresh'}
+                  </span>
+                </span>
+              </button>
             </div>
           </div>
 
@@ -2595,7 +2870,7 @@ function LiveTvComponent() {
                     key={st.id}
                     type="button"
                     onClick={() => handleStatusSelect(st.id)}
-                    className="rabtv-ltv-btn flex items-center justify-between gap-1.5 px-3 sm:px-4 py-2.5 rounded-xl text-[11px] sm:text-xs font-extrabold text-white cursor-pointer min-w-0"
+                    className="rabtv-ltv-btn flex items-center justify-between gap-2 px-4 sm:px-5 py-2.5 rounded-xl text-[11px] sm:text-xs font-extrabold text-white cursor-pointer min-w-0"
                   >
                     <span
                       className="rabtv-ltv-btn-bg"
