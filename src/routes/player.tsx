@@ -42,6 +42,16 @@ import {
 import { isInMyList, toggleMyList } from "@/lib/storage";
 import { AppWallpaper } from "@/components/AppWallpaper";
 import { PlayerAdInspectorGate } from "@/components/PlayerAdInspector";
+import {
+  buildStreamStatusKey,
+  reportStreamDown,
+} from "@/lib/stream-status";
+import {
+  StreamStatusOverlay,
+  StreamStatusActionBar,
+  useIsFullscreen,
+} from "@/components/StreamStatusOverlay";
+import { usePlaybackKeepAlive } from "@/lib/playback-keepalive";
 import { bgAudio } from "@/lib/background-audio";
 import { initAdBlockerGlobalInterceptors } from "@/lib/adblocker";
 import {
@@ -1511,6 +1521,9 @@ export function PlayerPage() {
     getSavedCinemaStream()
   );
   const [streamPhase, setStreamPhase] = useState<"tuning" | "ready">("tuning");
+  const isFullscreen = useIsFullscreen();
+  const [iframePausedByUser, setIframePausedByUser] = useState<boolean>(false);
+  const playerIframeRef = useRef<HTMLIFrameElement>(null);
   const [playerReloadNonce, setPlayerReloadNonce] = useState<number>(0);
   const [strictIframeLock, setStrictIframeLock] = useState<boolean>(() =>
     getSavedStrictIframeLock()
@@ -1637,6 +1650,7 @@ export function PlayerPage() {
     lastProgressSaveRef.current = { time: 0, pct: -1 };
     setLiveProgressPct(null);
     setAutoNextCountdown(null);
+    setIframePausedByUser(false);
     setStreamPhase("tuning");
   }, [mediaId, season, episode]);
 
@@ -2236,6 +2250,16 @@ export function PlayerPage() {
       const normalized = parseCinemaTelemetryEvent(event, dynamicTrustedOrigins);
       if (!normalized) return;
 
+      if (normalized.status === "paused" || normalized.status === "ended") {
+        setIframePausedByUser(true);
+      } else if (
+        normalized.status === "playing" ||
+        normalized.status === "timeupdate" ||
+        normalized.status === "buffering"
+      ) {
+        setIframePausedByUser(false);
+      }
+
       if (normalized.status === "playing") {
         iframeLoadedRef.current = true;
         sessionFailedStreams.delete(activeStream);
@@ -2374,6 +2398,30 @@ export function PlayerPage() {
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [autoNextCountdown, episode, currentSeasonMaxEp, nextSeasonObj]);
+
+  // Keep screensaver suppressed whenever the cinema iframe is actively loaded & unpaused (fullscreen OR non-fullscreen)
+  usePlaybackKeepAlive({
+    active: Boolean(
+      !loading &&
+      mediaId &&
+      !isGloballyQuarantined &&
+      !iframePausedByUser &&
+      (streamPhase === "ready" || isFullscreen)
+    ),
+    source: "cinema-iframe",
+    iframeRef: playerIframeRef,
+  });
+
+  const baseMediaStatusKey = buildStreamStatusKey({
+    mediaKind: inferredMediaType,
+    id: mediaId,
+  });
+  const episodeMediaStatusKey = buildStreamStatusKey({
+    mediaKind: inferredMediaType,
+    id: mediaId,
+    season: inferredMediaType === "tv" ? season : undefined,
+    episode: inferredMediaType === "tv" ? episode : undefined,
+  });
 
   if (loading) {
     return (
@@ -2521,7 +2569,19 @@ export function PlayerPage() {
           ? `Player issue on S${season}E${episode}`
           : "Player stream issue",
     });
-    showToast(`🚩 ${result.message}`);
+    void reportStreamDown({
+      mediaKey: baseMediaStatusKey,
+      mediaKind: inferredMediaType,
+      title,
+    });
+    if (episodeMediaStatusKey !== baseMediaStatusKey) {
+      void reportStreamDown({
+        mediaKey: episodeMediaStatusKey,
+        mediaKind: inferredMediaType,
+        title: `${title} S${season}E${episode}`,
+      });
+    }
+    showToast(`🚩 ${result.message} — Marked red for all viewers (12h check-back).`);
   };
 
   const handleDislikeTitle = () => {
@@ -3099,11 +3159,25 @@ export function PlayerPage() {
             glowOff ? "shadow-2xl" : themeTokens.playerGlow
           }`}
         >
-          <div
-            className="rabtv-plr-video-frame-art"
-            aria-hidden="true"
-            style={{ backgroundImage: `url(${RABBIT_TV_PLAYER_OVERLAY_FRAME_URL})` }}
-          />
+          {!isFullscreen && (
+            <div
+              className="rabtv-plr-video-frame-art"
+              aria-hidden="true"
+              style={{ backgroundImage: `url(${RABBIT_TV_PLAYER_OVERLAY_FRAME_URL})` }}
+            />
+          )}
+          {!isFullscreen && (
+            <StreamStatusOverlay
+              mediaKey={episodeMediaStatusKey}
+              fallbackBaseKey={baseMediaStatusKey}
+              mediaKind={inferredMediaType}
+              title={
+                inferredMediaType === "tv"
+                  ? `${title} S${season}E${episode}`
+                  : title
+              }
+            />
+          )}
           {isGloballyQuarantined ? (
             <div className="relative z-20 h-full w-full rounded-xl sm:rounded-2xl bg-[#0c0a09] flex flex-col items-center justify-center p-6 text-center gap-2.5">
               <span className="text-3xl">🛡️</span>
@@ -3117,6 +3191,7 @@ export function PlayerPage() {
             </div>
           ) : (
           <iframe
+            ref={playerIframeRef}
             key={`stable-player-${activeStream}-${strictIframeLock ? "locked" : "open"}-${mediaId}-${season}-${episode}-${playerReloadNonce}`}
             src={embedUrl}
             title={`${title} — Rabbit Cinema`}
@@ -3208,7 +3283,7 @@ export function PlayerPage() {
           </div>
 
           {/* Auto-Play Next Episode Countdown Overlay (triggered by verified PLAYER_EVENT ended) */}
-          {autoNextCountdown !== null && inferredMediaType === "tv" && canGoNextEpisode && (
+          {!isFullscreen && autoNextCountdown !== null && inferredMediaType === "tv" && canGoNextEpisode && (
             <div className="rabtv-vidsrc-protected absolute inset-0 z-30 flex items-center justify-center bg-black/82 backdrop-blur-md p-4">
               <div
                 className={`max-w-sm w-full rounded-3xl border p-5 text-center space-y-3 shadow-2xl ${themeTokens.surfacePanel}`}
@@ -3258,6 +3333,14 @@ export function PlayerPage() {
             </div>
           )}
         </div>
+
+        {/* Universal Community Stream Status Bar (Report Down / Mark Working) */}
+        <StreamStatusActionBar
+          mediaKey={baseMediaStatusKey}
+          fallbackBaseKey={episodeMediaStatusKey}
+          mediaKind={inferredMediaType}
+          title={title}
+        />
 
         {/* Unified High-End Cinema Metadata, Quick Actions & Overview Panel (rabbit-tv-player-metadata-panel-background.jpg) */}
         <div
