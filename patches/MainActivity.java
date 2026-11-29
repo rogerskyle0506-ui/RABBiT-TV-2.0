@@ -11,7 +11,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.util.Rational;
+import androidx.core.content.ContextCompat;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -359,8 +362,14 @@ public class MainActivity extends BridgeActivity {
         // CRITICAL: Routes window.open() & target="_blank" to onCreateWindow instead of escaping to Chrome/Silk
         settings.setSupportMultipleWindows(true);
 
+        // Ensure notification channels exist immediately at boot
+        RabbitBackgroundService.ensureNotificationChannels(getApplicationContext());
+
         // Native Bridge for Step 2 Admin Player Ad Inspector & Live Remote Adblock Sync
         webView.addJavascriptInterface(new RabbitAdInspectorBridge(webView), "RabbitAdInspector");
+
+        // Native Bridge for Background Keep-Alive, Lobby Radio & Minimized Notifications
+        webView.addJavascriptInterface(new RabbitBackgroundBridge(webView), "RabbitBackgroundBridge");
 
         // 1. Native Network & Redirect Ad Firewall (Extends Capacitor BridgeWebViewClient)
         webView.setWebViewClient(new BridgeWebViewClient(this.bridge) {
@@ -698,12 +707,13 @@ public class MainActivity extends BridgeActivity {
                 if (path != null && (path.equals("\"/\"") || path.equals("/"))) {
                     long now = System.currentTimeMillis();
                     if (now - lastHomeBackPressMs <= DOUBLE_BACK_EXIT_WINDOW_MS) {
-                        finish();
+                        // Minimize instead of finish() so session, Lobby Radio & notifications stay alive
+                        moveTaskToBack(true);
                     } else {
                         lastHomeBackPressMs = now;
                         Toast.makeText(
                             MainActivity.this,
-                            "Press Back again to exit RABBiT TV",
+                            "Press Back again to minimize RABBiT TV (stays active in background)",
                             Toast.LENGTH_SHORT
                         ).show();
                     }
@@ -743,17 +753,22 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         super.onPause();
         flushCookiesSafely();
+        keepWebViewActiveInBackground();
     }
 
     @Override
     public void onStop() {
         super.onStop();
         flushCookiesSafely();
+        keepWebViewActiveInBackground();
     }
 
     @Override
     public void onDestroy() {
         cleanupCustomView();
+        if (isFinishing()) {
+            stopRabbitBackgroundService();
+        }
         if (transparentPoster != null && !transparentPoster.isRecycled()) {
             transparentPoster.recycle();
             transparentPoster = null;
@@ -1103,6 +1118,161 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception ignored) {
                 return "{}";
             }
+        }
+    }
+
+    private void keepWebViewActiveInBackground() {
+        if (isFinishing() || isDestroyed()) return;
+        if (this.bridge == null || this.bridge.getWebView() == null) return;
+        try {
+            WebView webView = this.bridge.getWebView();
+            // Counter Capacitor BridgeActivity pausing WebView JS timers & HTML5 audio when minimized
+            webView.onResume();
+            webView.resumeTimers();
+        } catch (Exception ignored) {
+            // Safe fallback if WebView is being torn down
+        }
+    }
+
+    private void startOrUpdateRabbitBackgroundService(
+        String action,
+        String title,
+        String subtitle,
+        boolean radioActive
+    ) {
+        try {
+            Intent svc = new Intent(getApplicationContext(), RabbitBackgroundService.class);
+            svc.setAction(action);
+            svc.putExtra(RabbitBackgroundService.EXTRA_TITLE, title != null ? title : "RABBiT TV Active");
+            svc.putExtra(
+                RabbitBackgroundService.EXTRA_SUBTITLE,
+                subtitle != null ? subtitle : "Running in background • Tap to return"
+            );
+            svc.putExtra(RabbitBackgroundService.EXTRA_RADIO_ACTIVE, radioActive);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(getApplicationContext(), svc);
+            } else {
+                startService(svc);
+            }
+        } catch (Exception ignored) {
+            // Avoid crash on Android 14+ if background start is restricted by battery saver
+        }
+    }
+
+    private void stopRabbitBackgroundService() {
+        try {
+            Intent svc = new Intent(getApplicationContext(), RabbitBackgroundService.class);
+            svc.setAction(RabbitBackgroundService.ACTION_STOP);
+            startService(svc);
+        } catch (Exception ignored) {
+            try {
+                stopService(new Intent(getApplicationContext(), RabbitBackgroundService.class));
+            } catch (Exception ignored2) {}
+        }
+    }
+
+    /**
+     * Native Android Bridge exposed as `window.RabbitBackgroundBridge`.
+     * Verifies caller is the local Capacitor app origin before invoking native APIs.
+     */
+    private final class RabbitBackgroundBridge {
+        private final WebView hostWebView;
+
+        RabbitBackgroundBridge(WebView webView) {
+            this.hostWebView = webView;
+        }
+
+        private boolean isCallerLocalApp() {
+            if (hostWebView == null) return false;
+            final boolean[] allowed = new boolean[] { false };
+            final Object latch = new Object();
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                return isLocalAppOrigin(hostWebView.getUrl());
+            }
+            runOnUiThread(() -> {
+                synchronized (latch) {
+                    try {
+                        allowed[0] = isLocalAppOrigin(hostWebView.getUrl());
+                    } catch (Exception ignored) {
+                        allowed[0] = false;
+                    }
+                    latch.notifyAll();
+                }
+            });
+            synchronized (latch) {
+                try {
+                    latch.wait(250);
+                } catch (InterruptedException ignored) {}
+            }
+            return allowed[0];
+        }
+
+        @JavascriptInterface
+        public void startBackgroundService(String title, String subtitle, boolean radioActive) {
+            if (!isCallerLocalApp()) return;
+            runOnUiThread(() ->
+                startOrUpdateRabbitBackgroundService(
+                    RabbitBackgroundService.ACTION_START,
+                    title,
+                    subtitle,
+                    radioActive
+                )
+            );
+        }
+
+        @JavascriptInterface
+        public void updateBackgroundService(String title, String subtitle, boolean radioActive) {
+            if (!isCallerLocalApp()) return;
+            runOnUiThread(() ->
+                startOrUpdateRabbitBackgroundService(
+                    RabbitBackgroundService.ACTION_UPDATE,
+                    title,
+                    subtitle,
+                    radioActive
+                )
+            );
+        }
+
+        @JavascriptInterface
+        public void stopBackgroundService() {
+            if (!isCallerLocalApp()) return;
+            runOnUiThread(() -> stopRabbitBackgroundService());
+        }
+
+        @JavascriptInterface
+        public void minimizeApp() {
+            if (!isCallerLocalApp()) return;
+            runOnUiThread(() -> moveTaskToBack(true));
+        }
+
+        @JavascriptInterface
+        public void showAlertNotification(int notifId, String title, String body) {
+            if (!isCallerLocalApp()) return;
+            RabbitBackgroundService.showAlertNotification(
+                getApplicationContext(),
+                notifId,
+                title,
+                body
+            );
+        }
+
+        @JavascriptInterface
+        public void requestBatteryOptimizationExemption() {
+            if (!isCallerLocalApp()) return;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+            runOnUiThread(() -> {
+                try {
+                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                    String pkg = getPackageName();
+                    if (pm != null && !pm.isIgnoringBatteryOptimizations(pkg)) {
+                        Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                        intent.setData(Uri.parse("package:" + pkg));
+                        startActivity(intent);
+                    }
+                } catch (Exception ignored) {
+                    // Ignore on TV devices without battery optimization settings UI
+                }
+            });
         }
     }
 
