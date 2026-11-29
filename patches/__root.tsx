@@ -30,6 +30,27 @@ import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import { HolidayOverlay } from "@/components/HolidayOverlay";
 import { AppWallpaper } from "@/components/AppWallpaper";
 import { ActivationModal } from "@/components/ActivationModal";
+import { AdminUnifiedInboxModal } from "@/components/AdminUnifiedInboxModal";
+import { AdminTrialsModal } from "@/components/AdminTrialsModal";
+import { TrialUpgradeChatModal } from "@/components/TrialUpgradeChatModal";
+import {
+  OPEN_ADMIN_UNIFIED_INBOX_EVENT,
+  OPEN_TRIAL_UPGRADE_CHAT_EVENT,
+  triggerOpenAdminUnifiedInbox,
+  triggerOpenTrialUpgradeChat,
+  fetchActivationThreads,
+  findMyActivationThread,
+  getLatestAdminMessage,
+  playCustomerReplyPing,
+  type AdminInboxTab,
+} from "@/lib/activation-chat";
+import {
+  OPEN_ADMIN_TRIALS_MODAL_EVENT,
+  TRIAL_REVOKED_EVENT,
+  syncActiveTrialTelemetry,
+  fetchTrialMonitorReport,
+  triggerOpenAdminTrialsModal,
+} from "@/lib/trial-monitor";
 import {
   InteractiveWalkthrough,
   SIDEBAR_TOGGLE_EVENT,
@@ -1335,6 +1356,16 @@ function RootComponent() {
   const [isTrialActive, setIsTrialActive] = useState(false);
   const [trialDaysRemaining, setTrialDaysRemaining] = useState(0);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [showAdminInbox, setShowAdminInbox] = useState(false);
+  const [adminInboxTab, setAdminInboxTab] = useState<AdminInboxTab>("chats");
+  const [adminInboxThreadId, setAdminInboxThreadId] = useState<string | undefined>(undefined);
+  const [showAdminTrials, setShowAdminTrials] = useState(false);
+  const [showTrialUpgradeChat, setShowTrialUpgradeChat] = useState(false);
+  const [trialReplyAlert, setTrialReplyAlert] = useState<{ text: string; hasKey: boolean } | null>(null);
+  const [adminStartupCatchup, setAdminStartupCatchup] = useState<{
+    unreadChats: number;
+    flaggedTrials: number;
+  } | null>(null);
 
   const sleepTimerRef = useRef<number | null>(null);
 
@@ -1682,6 +1713,32 @@ function RootComponent() {
       setShowProfileSwitcher(true);
     };
 
+    const handleOpenAdminInbox = (event: Event) => {
+      const custom = event as CustomEvent<{ tab?: AdminInboxTab; threadId?: string }>;
+      setShowProfileMenu(false);
+      setAdminInboxTab(custom.detail?.tab || "chats");
+      setAdminInboxThreadId(custom.detail?.threadId);
+      setShowAdminInbox(true);
+      setAdminStartupCatchup(null);
+    };
+
+    const handleOpenAdminTrials = () => {
+      setShowProfileMenu(false);
+      setShowAdminTrials(true);
+    };
+
+    const handleOpenTrialUpgradeChat = () => {
+      setShowProfileMenu(false);
+      setTrialReplyAlert(null);
+      setShowTrialUpgradeChat(true);
+    };
+
+    const handleTrialRevoked = () => {
+      setIsTrialActive(false);
+      setShowTrialUpgradeChat(false);
+      setShowFirstStartModal(true);
+    };
+
     syncRootStateFromSettings();
     window.addEventListener("rabtv_settings_updated", syncRootStateFromSettings);
     window.addEventListener(PROFILES_UPDATED_EVENT, syncRootStateFromSettings);
@@ -1689,6 +1746,10 @@ function RootComponent() {
     window.addEventListener(SIDEBAR_TOGGLE_EVENT, handleSidebarToggleEvent);
     window.addEventListener(TOS_OPEN_EVENT, handleOpenTosEvent);
     window.addEventListener(OPEN_PROFILE_SWITCHER_EVENT, handleOpenSwitcherEvent);
+    window.addEventListener(OPEN_ADMIN_UNIFIED_INBOX_EVENT, handleOpenAdminInbox);
+    window.addEventListener(OPEN_ADMIN_TRIALS_MODAL_EVENT, handleOpenAdminTrials);
+    window.addEventListener(OPEN_TRIAL_UPGRADE_CHAT_EVENT, handleOpenTrialUpgradeChat);
+    window.addEventListener(TRIAL_REVOKED_EVENT, handleTrialRevoked);
     return () => {
       window.removeEventListener(
         "rabtv_settings_updated",
@@ -1702,8 +1763,92 @@ function RootComponent() {
         OPEN_PROFILE_SWITCHER_EVENT,
         handleOpenSwitcherEvent
       );
+      window.removeEventListener(OPEN_ADMIN_UNIFIED_INBOX_EVENT, handleOpenAdminInbox);
+      window.removeEventListener(OPEN_ADMIN_TRIALS_MODAL_EVENT, handleOpenAdminTrials);
+      window.removeEventListener(OPEN_TRIAL_UPGRADE_CHAT_EVENT, handleOpenTrialUpgradeChat);
+      window.removeEventListener(TRIAL_REVOKED_EVENT, handleTrialRevoked);
     };
   }, [navigate]);
+
+  // Retroactive Trial check-in + live Admin reply / pushed-key watcher for Trial users
+  useEffect(() => {
+    if (typeof window === "undefined" || showFirstStartModal || isAdmin || !isTrialActive) {
+      return;
+    }
+
+    let cancelled = false;
+    const deviceId = getOrCreateDeviceId();
+    const seenKey = "rabtv_trial_last_admin_msg_v1";
+
+    // 1. Backfill / verify trial_devices.json once per session (catches legacy trials & revocations)
+    void syncActiveTrialTelemetry().then((res) => {
+      if (!cancelled && res.revoked) {
+        setIsTrialActive(false);
+        setShowFirstStartModal(true);
+      }
+    });
+
+    // 2. Poll ETag-cached activation_requests.json so Admin's pushed key pops immediately
+    const checkReplies = async () => {
+      if (cancelled || document.hidden) return;
+      try {
+        const all = await fetchActivationThreads({ force: false, maxAgeMs: 12000 });
+        if (cancelled) return;
+        const mine = findMyActivationThread(all, deviceId);
+        const latestAdmin = mine ? getLatestAdminMessage(mine) : null;
+        if (latestAdmin) {
+          const prevSeen = localStorage.getItem(seenKey) || "";
+          if (latestAdmin.id !== prevSeen) {
+            localStorage.setItem(seenKey, latestAdmin.id);
+            playCustomerReplyPing();
+            setTrialReplyAlert({
+              text: latestAdmin.deliveredKey
+                ? "🔑 Rabbit pushed your Lifetime Key! Tap to activate."
+                : `🐰 Reply from Rabbit: ${latestAdmin.text.slice(0, 64)}`,
+              hasKey: Boolean(latestAdmin.deliveredKey),
+            });
+          }
+        }
+      } catch {
+        // silent
+      }
+    };
+
+    const bootTimer = window.setTimeout(() => void checkReplies(), 4000);
+    const interval = window.setInterval(() => void checkReplies(), 20000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(bootTimer);
+      window.clearInterval(interval);
+    };
+  }, [isTrialActive, isAdmin, showFirstStartModal]);
+
+  // Admin startup offline catch-up check (shows unread messages & critical trial alerts arrived while app was closed)
+  useEffect(() => {
+    if (typeof window === "undefined" || showFirstStartModal || !isAdmin) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const [threads, trlRep] = await Promise.all([
+          fetchActivationThreads({ force: true }).catch(() => []),
+          fetchTrialMonitorReport(true).catch(() => null),
+        ]);
+        if (cancelled) return;
+        const unreadChats = threads.filter((t) => !t.closed && t.unreadByAdmin).length;
+        const flaggedTrials =
+          (trlRep?.criticalCount || 0) + (trlRep?.suspiciousCount || 0);
+        if (unreadChats > 0 || flaggedTrials > 0) {
+          setAdminStartupCatchup({ unreadChats, flaggedTrials });
+        }
+      } catch {
+        // silent
+      }
+    }, 3500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isAdmin, showFirstStartModal]);
 
   const handleSizeChange = (newSize: CardSize) => {
     saveCardSize(newSize);
@@ -1933,12 +2078,15 @@ function RootComponent() {
                         🧒 Kids
                       </span>
                     )}
-                    {isTrialActive && (
-                      <div
-                        className={`hidden xl:flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-bold shrink-0 ${tokens.trialBadge}`}
+                    {isTrialActive && !isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => triggerOpenTrialUpgradeChat()}
+                        title="Open Live Upgrade Chat with Rabbit"
+                        className={`hidden xl:flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-extrabold shrink-0 transition hover:scale-105 cursor-pointer ${tokens.trialBadge}`}
                       >
-                        <span>⏳ {trialDaysRemaining}d</span>
-                      </div>
+                        <span>⏳ {trialDaysRemaining}d • Upgrade 💬</span>
+                      </button>
                     )}
                   </>
                 )}
@@ -2116,6 +2264,110 @@ function RootComponent() {
               </footer>
             )}
           </div>
+
+          {/* TRIAL USER LIVE UPGRADE REPLY / PUSHED KEY CORNER PILL */}
+          {trialReplyAlert && isTrialActive && !isAdmin && !showTrialUpgradeChat && (
+            <div className="rabtv-vidsrc-protected fixed bottom-4 right-4 z-[99990] max-w-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setTrialReplyAlert(null);
+                  setShowTrialUpgradeChat(true);
+                }}
+                className={`w-full text-left rounded-2xl border-2 px-4 py-3 text-xs font-black text-white shadow-2xl transition hover:scale-[1.02] cursor-pointer ${
+                  trialReplyAlert.hasKey
+                    ? "bg-emerald-950/96 border-emerald-400 shadow-[0_0_26px_rgba(16,185,129,0.55)]"
+                    : "bg-zinc-950/96 border-amber-400 shadow-[0_0_24px_rgba(245,158,11,0.45)]"
+                }`}
+              >
+                <span className="block">{trialReplyAlert.text}</span>
+                <span className="block text-[10px] font-bold text-amber-300 mt-0.5">
+                  Tap here to open Upgrade Chat →
+                </span>
+              </button>
+            </div>
+          )}
+
+          {/* ADMIN OFFLINE CATCH-UP PILL (Unread chats & critical trial bypass alerts arrived while app was closed) */}
+          {isAdmin && adminStartupCatchup && !showAdminInbox && !showAdminTrials && (
+            <div className="rabtv-vidsrc-protected fixed bottom-4 left-4 z-[99989] max-w-sm flex items-center gap-2 rounded-2xl border-2 border-amber-400/80 bg-zinc-950/96 px-3.5 py-2.5 text-xs text-white shadow-[0_14px_40px_rgba(0,0,0,0.92)]">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-black text-amber-300">📥 Admin Catch-Up Ready</p>
+                <p className="text-[11px] text-zinc-200">
+                  {adminStartupCatchup.unreadChats > 0 && (
+                    <span>💬 {adminStartupCatchup.unreadChats} unread chat(s) </span>
+                  )}
+                  {adminStartupCatchup.flaggedTrials > 0 && (
+                    <span className="text-red-300 font-extrabold">
+                      🚨 {adminStartupCatchup.flaggedTrials} trial alert(s)
+                    </span>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const goTrials =
+                      adminStartupCatchup.unreadChats === 0 &&
+                      adminStartupCatchup.flaggedTrials > 0;
+                    setAdminStartupCatchup(null);
+                    if (goTrials) {
+                      triggerOpenAdminTrialsModal();
+                    } else {
+                      triggerOpenAdminUnifiedInbox("chats");
+                    }
+                  }}
+                  className="rounded-xl bg-amber-500 hover:bg-amber-400 px-2.5 py-1.5 text-[10.5px] font-black text-black cursor-pointer"
+                >
+                  Open
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminStartupCatchup(null)}
+                  className="rounded-xl bg-white/10 hover:bg-white/20 px-2 py-1.5 text-[10.5px] font-bold text-white cursor-pointer"
+                  aria-label="Dismiss catch-up"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ADMIN UNIFIED COMMAND INBOX MODAL (Chats + Trials + Bugs + Referrals) */}
+          {isAdmin && (
+            <AdminUnifiedInboxModal
+              isOpen={showAdminInbox}
+              initialTab={adminInboxTab}
+              initialThreadId={adminInboxThreadId}
+              appTheme={appTheme}
+              onClose={() => setShowAdminInbox(false)}
+            />
+          )}
+
+          {/* ADMIN LIVE TRIALS & ANTI-BYPASS WATCHDOG MODAL */}
+          {isAdmin && (
+            <AdminTrialsModal
+              isOpen={showAdminTrials}
+              appTheme={appTheme}
+              onClose={() => setShowAdminTrials(false)}
+            />
+          )}
+
+          {/* TRIAL USER LIVE UPGRADE CHAT MODAL */}
+          {!isAdmin && isTrialActive && (
+            <TrialUpgradeChatModal
+              isOpen={showTrialUpgradeChat}
+              trialDaysRemaining={trialDaysRemaining}
+              appTheme={appTheme}
+              onUpgraded={() => {
+                setIsTrialActive(false);
+                setTrialDaysRemaining(0);
+                setShowTrialUpgradeChat(false);
+              }}
+              onClose={() => setShowTrialUpgradeChat(false)}
+            />
+          )}
 
           {/* USER NOTIFICATION LISTENER TOAST */}
           <UserNotifier appTheme={appTheme} />
