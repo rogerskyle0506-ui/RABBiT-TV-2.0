@@ -31,6 +31,18 @@ import {
   type ResolvedSportStream,
   type PublicSportsM3uChannel,
 } from "@/lib/sports-hub";
+import {
+  buildStreamStatusKey,
+  fetchStreamStatusMap,
+  getCachedStreamStatus,
+  STREAM_STATUS_UPDATED_EVENT,
+  type StreamStatusMap,
+} from "@/lib/stream-status";
+import {
+  StreamStatusOverlay,
+  StreamStatusActionBar,
+  StreamStatusPill,
+} from "@/components/StreamStatusOverlay";
 
 const IMG_ARENA_FRAME =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg";
@@ -176,6 +188,7 @@ export function LiveSportsArena({
   const [loadingStreams, setLoadingStreams] = useState<boolean>(false);
   const [selectedStreamIdx, setSelectedStreamIdx] = useState<number>(0);
   const [iframeReloadKey, setIframeReloadKey] = useState<number>(0);
+  const [statusMap, setStatusMap] = useState<StreamStatusMap>({});
   const playerFrameWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -186,7 +199,13 @@ export function LiveSportsArena({
     };
     syncTheme();
     window.addEventListener("rabtv_settings_updated", syncTheme);
-    return () => window.removeEventListener("rabtv_settings_updated", syncTheme);
+    void fetchStreamStatusMap(false).then((m) => setStatusMap({ ...m }));
+    const onStatus = () => void fetchStreamStatusMap(false).then((m) => setStatusMap({ ...m }));
+    window.addEventListener(STREAM_STATUS_UPDATED_EVENT, onStatus);
+    return () => {
+      window.removeEventListener("rabtv_settings_updated", syncTheme);
+      window.removeEventListener(STREAM_STATUS_UPDATED_EVENT, onStatus);
+    };
   }, [propTheme]);
 
   const loadMatches = useCallback(
@@ -508,9 +527,17 @@ export function LiveSportsArena({
                   <div className="relative z-10 flex flex-col justify-between gap-2.5 h-full">
                     {/* Top badges */}
                     <div className="flex items-center justify-between gap-2">
-                      <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-0.5 text-[10px] font-extrabold uppercase text-zinc-200 truncate">
-                        {catMeta?.icon || "🏆"} {catMeta?.shortLabel || m.category}
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-0.5 text-[10px] font-extrabold uppercase text-zinc-200 truncate">
+                          {catMeta?.icon || "🏆"} {catMeta?.shortLabel || m.category}
+                        </span>
+                        <StreamStatusPill
+                          record={
+                            statusMap[buildStreamStatusKey({ mediaKind: "sport", id: m.id })] ||
+                            getCachedStreamStatus(buildStreamStatusKey({ mediaKind: "sport", id: m.id }))
+                          }
+                        />
+                      </div>
                       <span
                         className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase border ${
                           m.isLive
@@ -751,8 +778,22 @@ export function LiveSportsArena({
                 {/* Responsive 16:9 Stream Viewport */}
                 <div
                   ref={playerFrameWrapRef}
-                  className="relative w-full aspect-video max-h-[58dvh] bg-black rounded-2xl overflow-hidden border border-white/15 shrink-0"
+                  className="relative w-full aspect-video max-h-[54dvh] bg-black rounded-2xl overflow-hidden border border-white/15 shrink-0"
                 >
+                  <StreamStatusOverlay
+                    mediaKey={buildStreamStatusKey({
+                      mediaKind: "sport",
+                      id: activeMatch.id,
+                      serverId: activeStream?.label,
+                    })}
+                    fallbackBaseKey={buildStreamStatusKey({
+                      mediaKind: "sport",
+                      id: activeMatch.id,
+                    })}
+                    mediaKind="sport"
+                    title={activeMatch.title}
+                    serverLabel={activeStream?.label}
+                  />
                   {loadingStreams ? (
                     <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs font-bold text-zinc-300">
                       <div className="h-8 w-8 rounded-full border-2 border-amber-400 border-t-transparent animate-spin" />
@@ -778,6 +819,24 @@ export function LiveSportsArena({
                       </p>
                     </div>
                   )}
+                </div>
+
+                {/* Universal 1-Tap Community Stream Health Reporter (Down / Working) */}
+                <div className="shrink-0">
+                  <StreamStatusActionBar
+                    mediaKey={buildStreamStatusKey({
+                      mediaKind: "sport",
+                      id: activeMatch.id,
+                      serverId: activeStream?.label,
+                    })}
+                    fallbackBaseKey={buildStreamStatusKey({
+                      mediaKind: "sport",
+                      id: activeMatch.id,
+                    })}
+                    mediaKind="sport"
+                    title={activeMatch.title}
+                    serverLabel={activeStream?.label}
+                  />
                 </div>
 
                 {/* Multi-Server Mirror Selector Grid (5 to 30+ Servers) */}
