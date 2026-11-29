@@ -23,6 +23,9 @@ import {
 import {
   SPORTS_ON_DEMAND_GENRES,
   fetchSportsOnDemandCatalog,
+  onDemandGenreToLiveSport,
+  recordSportWatch,
+  recordSportsFromTitle,
   type SportsOnDemandGenreId,
   type SportsOnDemandItem,
 } from "@/lib/sports-hub";
@@ -81,6 +84,7 @@ const SOD_STYLES = `
 export interface SportsOnDemandPanelProps {
   appTheme?: AppTheme;
   cardSize?: CardSize;
+  initialGenre?: SportsOnDemandGenreId;
   /** Optional custom handler to match your exact /details route search params */
   onSelectTitle?: (item: SportsOnDemandItem) => void;
   /** Optional button to jump straight to Live Sports games */
@@ -90,6 +94,7 @@ export interface SportsOnDemandPanelProps {
 export function SportsOnDemandPanel({
   appTheme: propTheme,
   cardSize: propCardSize,
+  initialGenre = "all",
   onSelectTitle,
   onGoToLiveSports,
 }: SportsOnDemandPanelProps) {
@@ -98,7 +103,7 @@ export function SportsOnDemandPanel({
   const [cardSize, setCardSize] = useState<CardSize>(() => propCardSize || getSavedCardSize());
   const [showBadges, setShowBadges] = useState<boolean>(() => getShowPosterBadges());
 
-  const [selectedGenre, setSelectedGenre] = useState<SportsOnDemandGenreId>("all");
+  const [selectedGenre, setSelectedGenre] = useState<SportsOnDemandGenreId>(initialGenre);
   const [mediaFilter, setMediaFilter] = useState<"all" | "movie" | "tv">("all");
   const [sortBy, setSortBy] = useState<
     "popularity.desc" | "vote_average.desc" | "primary_release_date.desc"
@@ -173,7 +178,17 @@ export function SportsOnDemandPanel({
         ? "grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6"
         : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5";
 
+  useEffect(() => {
+    if (initialGenre) setSelectedGenre(initialGenre);
+  }, [initialGenre]);
+
   const handleOpenItem = (item: SportsOnDemandItem) => {
+    const mappedSport = onDemandGenreToLiveSport(selectedGenre);
+    if (mappedSport !== "all") {
+      recordSportWatch(mappedSport, 2, item.title);
+    } else {
+      recordSportsFromTitle(`${item.title} ${item.overview || ""}`, 2);
+    }
     if (onSelectTitle) {
       onSelectTitle(item);
       return;
