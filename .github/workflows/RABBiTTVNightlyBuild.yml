@@ -1,4 +1,4 @@
-name: RABBiT-TV
+name: Build Global Android APK & Publish Nightly
 
 on:
   push:
@@ -146,40 +146,328 @@ jobs:
           </html>
           EOF
 
-      - name: Generate Dynamic Version File & Recent Changelog
+      - name: Generate Dynamic Version File & Deep Diff Changelog
         run: |
           mkdir -p src/lib
-          node -e '
-            const fs = require("fs");
-            const { execSync } = require("child_process");
-            const version = JSON.parse(fs.readFileSync("./package.json", "utf8")).version;
-            const buildDate = new Date().toISOString().split("T")[0];
-            let changes = [];
-            const blocked = /(gist|pat|token|secret|keystore|admin|passcode|keys\.json|9654|1988|trial_devices|fingerprint|lockout|enforcement|shadow_ban|bypass|workflow|\.ya?ml|\.tsx?|\.mjs|\.css|patch|env|webhook|api_key|signing|auth)/i;
-            try {
-              changes = execSync("git log -n 20 --pretty=format:%s", { encoding: "utf8" })
-                .split("\n")
-                .map((s) => s.trim())
-                .filter((s) => s && !s.startsWith("chore: auto-bump") && !s.startsWith("Merge ") && !blocked.test(s))
-                .slice(0, 5);
-            } catch {}
-            if (changes.length === 0) {
-              changes = [
-                "UI layout polish across phones, TVs, and projectors",
-                "Streaming stability, low-RAM optimizations, and under-the-hood improvements"
-              ];
-            }
-            const content = [
-              `export const APP_VERSION = ${JSON.stringify(version)};`,
-              `export const BUILD_TYPE = "nightly";`,
-              `export const IS_STABLE = false;`,
-              `export const BUILD_DATE = ${JSON.stringify(buildDate)};`,
-              `export const RECENT_CHANGES: string[] = ${JSON.stringify(changes, null, 2)};`,
-              ""
-            ].join("\n");
-            fs.writeFileSync("src/lib/version.ts", content);
-            console.log("Generated src/lib/version.ts for", version, "on", buildDate);
-          '
+          python3 - << 'PYEOF'
+          import datetime
+          import json
+          import os
+          import re
+          import subprocess
+
+          with open("package.json", encoding="utf-8") as f:
+              version = json.load(f).get("version", "2.6.0.0")
+          build_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+          def run_git(args):
+              try:
+                  return subprocess.check_output(
+                      ["git"] + args, text=True, stderr=subprocess.DEVNULL
+                  ).strip()
+              except Exception:
+                  return ""
+
+          # Find the previous release tag (if HEAD is already tagged, step back one tag)
+          tags = [t.strip() for t in run_git(["tag", "--sort=-creatordate"]).splitlines() if t.strip()]
+          head_sha = run_git(["rev-parse", "HEAD"])
+          prev_tag = ""
+          for t in tags:
+              t_sha = run_git(["rev-list", "-n", "1", t])
+              if t_sha and t_sha != head_sha:
+                  prev_tag = t
+                  break
+
+          diff_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD~10..HEAD"
+          # Verify fallback range exists on shallow/short repos
+          if not prev_tag and not run_git(["rev-parse", "--verify", "HEAD~10"]):
+              root_commit = run_git(["rev-list", "--max-parents=0", "HEAD"]).splitlines()
+              diff_range = f"{root_commit[0]}..HEAD" if root_commit else ""
+
+          # Strictly redact internal secrets, admin tools, key systems, and raw repo paths
+          sensitive_commit_re = re.compile(
+              r"(gist|gh_pat|pat\b|token|secret|keystore|key_alias|key_pass|admin|passcode|unlock.?code|"
+              r"keys\.json|9654|1988|trial_devices|fingerprint|sha256|hash|lockout|enforcement|shadow.?ban|"
+              r"ban\b|mute\b|bypass|workflow|\.ya?ml|\.tsx?|\.jsx?|\.mjs|\.css|\.json|\.java|\.xml|"
+              r"patches/|scripts/|src/|android/|env\b|api.?key|webhook|device.?id|pin\b|gradle|capacitor|"
+              r"vite\.config|package\.json|dependabot|chore:|merge\s+pull|merge\s+branch|initial\s+commit|"
+              r"update\s+[a-z0-9_.-]+\.[a-z]{2,4}|create\s+[a-z0-9_.-]+\.[a-z]{2,4}|delete\s+[a-z0-9_.-]+\.[a-z]{2,4}|"
+              r"\[skip ci\])",
+              re.IGNORECASE,
+          )
+
+          ignored_auto_files = {
+              "package.json",
+              "package-lock.json",
+              "capacitor.config.json",
+              "android/app/build.gradle",
+              "src/lib/version.ts",
+          }
+
+          internal_security_file_re = re.compile(
+              r"(admin-store|Admin[A-Za-z]*Modal|trial-monitor|gist-client|auth-provider|"
+              r"ActivationModal|TrialUpgradeChatModal|activation-chat|PlayerAdInspector|"
+              r"adblocker|\.github/workflows/|scripts/|vite\.config|app-env-plugin|with-app-env)",
+              re.IGNORECASE,
+          )
+
+          # Map canonical file identifiers -> (Display Section, Friendly Area Label, Default Fallback Bullet)
+          FILE_CATALOG = [
+              (re.compile(r"(^|/)index\.tsx$", re.I), "🎬 Home & Discovery", "Home Catalog", "Refined the Home catalog layout, browsing controls, and media discovery experience."),
+              (re.compile(r"tmdb-scraper\.ts$", re.I), "🎬 Home & Discovery", "Media Catalog Engine", "Improved on-demand movie and TV show catalog loading, filtering, and metadata accuracy."),
+              (re.compile(r"SportsOnDemandPanel\.tsx$", re.I), "🏆 Sports Hub", "Sports On Demand", "Updated the Sports On Demand hub with improved browsing and sports catalog filtering."),
+              (re.compile(r"sports-hub\.ts$", re.I), "🏆 Sports Hub", "Sports Hub Engine", "Enhanced live sports scheduling, personalized sports picks, and on-demand sports discovery."),
+              (re.compile(r"LiveSportsArena\.tsx$", re.I), "🏆 Sports Hub", "Live Sports Arena", "Improved the Live Sports Arena multi-server stream player and live matchup cards."),
+              (re.compile(r"(^|/)live-tv\.tsx$", re.I), "📡 Live TV & Channels", "Live TV Guide", "Updated the Live TV guide layout, channel filtering, and stream status tools."),
+              (re.compile(r"live-feed-service\.ts$", re.I), "📡 Live TV & Channels", "Live TV Feed Engine", "Improved Live TV channel feeds, health scanning speed, and reliability sorting."),
+              (re.compile(r"LiveMiniGuide\.tsx$", re.I), "📡 Live TV & Channels", "Live Mini-Guide", "Polished the slide-over Live TV Mini-Guide for faster channel surfing."),
+              (re.compile(r"(channel-categories|channel-descriptions)\.ts$", re.I), "📡 Live TV & Channels", "Channel Guide Metadata", "Updated Live TV channel genre groupings and broadcast descriptions."),
+              (re.compile(r"(^|/)live-player\.tsx$", re.I), "▶️ Video & Live Players", "Live TV Player", "Improved the Live TV player controls, fullscreen viewing, and stream playback stability."),
+              (re.compile(r"(^|/)player\.tsx$", re.I), "▶️ Video & Live Players", "Cinema Player", "Enhanced the movie & TV show player with smoother playback and cleaner controls."),
+              (re.compile(r"playback-keepalive\.ts$", re.I), "▶️ Video & Live Players", "Playback Keep-Alive", "Improved active playback detection so the screensaver and screen sleep stay off while watching."),
+              (re.compile(r"(^|/)details\.tsx$", re.I), "🎞️ Title Details & Lists", "Title Details Page", "Updated the movie & TV details screen with cleaner layouts and title status info."),
+              (re.compile(r"TitleCommunitySection\.tsx$", re.I), "💬 Community & Status", "Community Reviews", "Improved community ratings, reviews, and Watch Buddy interactions on title pages."),
+              (re.compile(r"StreamStatusOverlay\.tsx$|stream-status\.ts$", re.I), "💬 Community & Status", "Stream Health Alerts", "Enhanced community stream health alerts, status banners, and cover-art status indicators."),
+              (re.compile(r"broken-links\.ts$", re.I), "💬 Community & Status", "Broken Link Reporting", "Improved broken stream reporting and automatic feed filtering."),
+              (re.compile(r"(^|/)watch-history\.(tsx|ts)$", re.I), "🕒 Watch History & Lists", "Watch History", "Improved Watch History progress tracking, resume cards, and activity management."),
+              (re.compile(r"episode-radar\.ts$", re.I), "🕒 Watch History & Lists", "New Episode Radar", "Improved New Episode Radar detection for recently aired episodes of your shows."),
+              (re.compile(r"(custom-shelves|storage)\.ts$", re.I), "🕒 Watch History & Lists", "Watchlists & Shelves", "Improved My List, Favorites, and Custom Watchlist Shelves persistence."),
+              (re.compile(r"(^|/)search\.tsx$", re.I), "🔍 Search & Discovery", "Search", "Improved global search results, filtering, and actor filmography browsing."),
+              (re.compile(r"MovieNightMatcherModal\.tsx$", re.I), "🔍 Search & Discovery", "Movie Night Matcher", "Refined the Movie Night Matcher experience for picking what to watch."),
+              (re.compile(r"(^|/)__root\.tsx$", re.I), "🎛️ App Shell, Themes & Navigation", "App Shell & Header", "Improved global navigation, header responsiveness, and core app lifecycle handling."),
+              (re.compile(r"sidebar\.tsx$", re.I), "🎛️ App Shell, Themes & Navigation", "Settings Sidebar", "Updated the Settings Sidebar controls, display preferences, and quick tools."),
+              (re.compile(r"settings\.ts$", re.I), "🎛️ App Shell, Themes & Navigation", "Preferences & Hardware Modes", "Updated display preferences, low-RAM optimization profiles, and accessibility settings."),
+              (re.compile(r"styles\.css$", re.I), "🎨 Visual & UI Polish", "Global Styling", "Polished global visual styling, spacing, and responsive layout across screen sizes."),
+              (re.compile(r"(AppWallpaper|HolidayOverlay|SplashIntro|MascotAvatar|scroll-pill-bar)\.tsx$", re.I), "🎨 Visual & UI Polish", "Visual Components", "Polished app artwork, wallpapers, animations, and theme visual effects."),
+              (re.compile(r"Screensaver\.tsx$", re.I), "🎛️ App Shell, Themes & Navigation", "Screensaver", "Improved screensaver timing and playback awareness."),
+              (re.compile(r"(background-keepalive\.ts|background-audio\.ts)$", re.I), "📲 Android & Background Experience", "Background Audio & Session", "Improved background session persistence, Lobby Radio playback, and notifications while minimized."),
+              (re.compile(r"(RabbitBackgroundService|MainActivity)\.java$|AndroidManifest\.xml$", re.I), "📲 Android & Background Experience", "Native Android Shell", "Updated native Android integration for smoother background running, audio, and system compatibility."),
+              (re.compile(r"(BugReportModal|PublicBugFeedModal|UserNotifier|InteractiveWalkthrough|TermsOfServiceModal|ProfileSwitcherModal)\.tsx$", re.I), "💬 Community & Status", "App Modals & Notifications", "Updated in-app notifications, guided tour, profiles, and community support modals."),
+              (re.compile(r"updater\.ts$", re.I), "📲 Android & Background Experience", "App Updater", "Improved in-app update checking and release download handling."),
+              (re.compile(r"^assets/", re.I), "🎨 Visual & UI Polish", "Brand Artwork & Assets", "Added or refreshed visual icons, logos, banners, or audio assets."),
+          ]
+
+          # Feature-level diff signal detectors: inspect actual '+' lines added in the diff
+          DIFF_SIGNALS = [
+              ("🎬 Home & Discovery", re.compile(r"ProviderLogoBar|AllDefault\.jpg|disney-plus-logo|netflix-\.png", re.I),
+               "Restored individual streaming provider logo icons (All Streams, Netflix, Prime Video, Disney+) with auto-centered active selection."),
+              ("🎬 Home & Discovery", re.compile(r"PersonalizedSportAlert|fetchPersonalizedSportsCarouselSlots", re.I),
+               "Expanded the Home hero carousel with personalized live & upcoming sports slots and game alerts."),
+              ("🎬 Home & Discovery", re.compile(r"SportsOnDemandPanel", re.I),
+               "Added and integrated the dedicated Sports On Demand browsing hub."),
+              ("💬 Community & Status", re.compile(r"CoverArtStatusTint", re.I),
+               "Added subtle red (currently down) and orange (previously had issues) status overlays directly over media cover art."),
+              ("🎞️ Title Details & Lists", re.compile(r"DetailsTopStatusBanner", re.I),
+               "Added a top-of-page red/orange stream health status banner on the Title Details screen with 1-tap working/broken updates."),
+              ("💬 Community & Status", re.compile(r"StreamStatusOverlay|StreamStatusActionBar|reportStreamWorking|reportStreamDown", re.I),
+               "Added community stream health notices (with 12-hour check-back alerts and recovery updates) and 1-tap Down/Working reporting."),
+              ("📡 Live TV & Channels", re.compile(r"LiveLanguageDropdown|LIVE_TV_LANGUAGES|syncDynamicLanguagesFromIptvOrg|channelMatchesSelectedLanguages", re.I),
+               "Added a scrollable 80+ language selector for Live TV with multi-language selection, automatic global language sync, and 1-tap reset to All Languages."),
+              ("📡 Live TV & Channels", re.compile(r"syncDynamicLiveChannels|DYNAMIC_LIVE_TV_SOURCES", re.I),
+               "Upgraded the 24-hour multi-source Live TV channel scraper across Pluto TV, Plex, Samsung TV Plus, Tubi, Roku, and public broadcast feeds."),
+              ("📡 Live TV & Channels", re.compile(r"probeSingleChannelFast|MAX_CACHED_HEALTH_ENTRIES|probeStreamWithLatency", re.I),
+               "Fixed and accelerated the Live TV stream health scanner with prioritized scanning, faster timeouts, and expanded health caching."),
+              ("▶️ Video & Live Players", re.compile(r"handleJumpToLiveEdge|handleToggleCaptions|captionsEnabled", re.I),
+               "Centered the Live TV player control bar and added a live progress/DVR bar, closed captions (CC) toggle, HD quality picker, volume slider, and auto-hiding fullscreen controls."),
+              ("▶️ Video & Live Players", re.compile(r"useIsFullscreen|webkitfullscreenchange", re.I),
+               "Removed custom frames, watermarks, and status overlays during fullscreen video playback for a clean edge-to-edge picture."),
+              ("▶️ Video & Live Players", re.compile(r"usePlaybackKeepAlive|pulseScreensaverKeepAlive|acquireScreenWakeLock", re.I),
+               "Added active-playback keep-alive detection so the screensaver and screen sleep stay disabled while movies, TV shows, or live streams are playing (both fullscreen and windowed)."),
+              ("📲 Android & Background Experience", re.compile(r"RabbitBackgroundService|FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK|syncBackgroundRadioState", re.I),
+               "Added native Android background keep-alive support so minimized sessions and Lobby Radio keep running smoothly when switching apps."),
+              ("📲 Android & Background Experience", re.compile(r"minimizeAppKeepAlive|backButton", re.I),
+               "Updated Back-button handling on the Home screen to minimize the app cleanly instead of closing and resetting your session."),
+              ("📲 Android & Background Experience", re.compile(r"sendBackgroundSystemNotification|showAlertNotification|rabbittv_alerts", re.I),
+               "Enabled background notification polling and high-priority Android alerts so new messages still notify you while the app is minimized."),
+              ("📡 Live TV & Channels", re.compile(r"rabtv-ltv-deck|pl-6 sm:pl-7", re.I),
+               "Adjusted Live TV control deck, button, and dropdown text padding so labels sit cleanly inside their frames."),
+          ]
+
+          # Collect changed files across diff_range
+          changed_files = []
+          if diff_range:
+              name_status = run_git(["diff", "--name-status", diff_range])
+              for line in name_status.splitlines():
+                  parts = line.split("\t")
+                  if len(parts) < 2:
+                      continue
+                  status = parts[0].strip()
+                  path = parts[-1].strip()
+                  if path in ignored_auto_files:
+                      continue
+                  changed_files.append((status, path))
+
+          # Collect line stats per file
+          numstat_map = {}
+          if diff_range:
+              for line in run_git(["diff", "--numstat", diff_range]).splitlines():
+                  parts = line.split("\t")
+                  if len(parts) == 3:
+                      add_s, del_s, path = parts
+                      try:
+                          numstat_map[path] = (int(add_s), int(del_s))
+                      except ValueError:
+                          numstat_map[path] = (0, 0)
+
+          sections = {}
+          seen_bullets = set()
+          touched_areas = []
+          seen_areas = set()
+          had_internal_security_changes = False
+          asset_add_count = 0
+          asset_mod_count = 0
+
+          def add_bullet(section_name, text):
+              key = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+              if not key or key in seen_bullets:
+                  return
+              seen_bullets.add(key)
+              sections.setdefault(section_name, []).append(text)
+
+          # Deduplicate paired patches/X and src/routes/X files so each logical page is analyzed cleanly
+          canonical_seen = set()
+          for status, path in changed_files:
+              if internal_security_file_re.search(path):
+                  had_internal_security_changes = True
+                  continue
+
+              if path.startswith("assets/"):
+                  if status.startswith("A"):
+                      asset_add_count += 1
+                  else:
+                      asset_mod_count += 1
+                  if "Visual Assets" not in seen_areas:
+                      seen_areas.add("Visual Assets")
+                      touched_areas.append("Visual Assets")
+                  continue
+
+              base_name = os.path.basename(path).lower()
+              canon_key = (
+                  base_name
+                  if (path.startswith("patches/") or path.startswith("src/routes/") or path.startswith("src/lib/"))
+                  else path.lower()
+              )
+
+              # Inspect added lines in this file's diff for concrete feature signals
+              added_lines_text = ""
+              if diff_range and status != "D":
+                  raw_diff = run_git(["diff", "-U0", diff_range, "--", path])
+                  added_lines = [
+                      ln[1:] for ln in raw_diff.splitlines()
+                      if ln.startswith("+") and not ln.startswith("+++")
+                  ]
+                  added_lines_text = "\n".join(added_lines[:800])
+
+              matched_signal_for_file = False
+              if added_lines_text:
+                  for sig_section, sig_re, sig_desc in DIFF_SIGNALS:
+                      if sig_re.search(added_lines_text):
+                          add_bullet(sig_section, sig_desc)
+                          matched_signal_for_file = True
+
+              # Map file to its friendly app area
+              matched_catalog = None
+              for pat, sec_name, area_label, fallback_desc in FILE_CATALOG:
+                  if pat.search(path):
+                      matched_catalog = (sec_name, area_label, fallback_desc)
+                      break
+
+              if matched_catalog:
+                  sec_name, area_label, fallback_desc = matched_catalog
+                  if area_label not in seen_areas:
+                      seen_areas.add(area_label)
+                      touched_areas.append(area_label)
+
+                  # If no specific diff signal fired for this file, emit a meaningful area summary based on change size
+                  if not matched_signal_for_file and canon_key not in canonical_seen:
+                      adds, dels = numstat_map.get(path, (0, 0))
+                      if status.startswith("A"):
+                          add_bullet(sec_name, f"Added new **{area_label}** capabilities — {fallback_desc[0].lower() + fallback_desc[1:]}")
+                      elif adds + dels >= 120:
+                          add_bullet(sec_name, f"Major **{area_label}** update — {fallback_desc[0].lower() + fallback_desc[1:]}")
+                      else:
+                          add_bullet(sec_name, fallback_desc)
+
+              canonical_seen.add(canon_key)
+
+          if asset_add_count > 0 or asset_mod_count > 0:
+              parts = []
+              if asset_add_count > 0:
+                  parts.append(f"added {asset_add_count} new")
+              if asset_mod_count > 0:
+                  parts.append(f"updated {asset_mod_count}")
+              add_bullet(
+                  "🎨 Visual & UI Polish",
+                  f"Refreshed app media assets ({' and '.join(parts)} icons, logos, banners, or audio files)."
+              )
+
+          if had_internal_security_changes:
+              add_bullet(
+                  "🛡️ Security, Stability & Performance",
+                  "Under-the-hood security hardening, ad-blocking, and build reliability improvements."
+              )
+
+          # Also include any clean, human-written commit messages (non-sensitive)
+          log_args = ["log", "--pretty=format:%s"]
+          if diff_range:
+              log_args.append(diff_range)
+          else:
+              log_args.extend(["-n", "18"])
+          raw_commits = [c.strip() for c in run_git(log_args).splitlines() if c.strip()]
+          commit_count = sum(1 for c in raw_commits if not c.startswith("chore: auto-bump") and not c.startswith("Merge "))
+
+          for msg in raw_commits:
+              if sensitive_commit_re.search(msg):
+                  continue
+              cleaned = re.sub(r"^(feat|fix|perf|ui|style|refactor|docs)(\([^)]*\))?:\s*", "", msg, flags=re.IGNORECASE).strip()
+              cleaned = re.sub(r"\s*\(#\d+\)$", "", cleaned).strip()
+              if len(cleaned) < 8:
+                  continue
+              cleaned = cleaned[0].upper() + cleaned[1:]
+              if not cleaned.endswith("."):
+                  cleaned += "."
+              add_bullet("✨ Additional Highlights", cleaned)
+
+          if not sections:
+              add_bullet("✨ General Improvements", "Layout and viewport polish across Android phones, tablets, TVs, and projectors.")
+              add_bullet("✨ General Improvements", "Improved streaming stability, responsiveness, and low-RAM performance.")
+
+          # Build flat top highlights for src/lib/version.ts (in-app "What's New" dialog)
+          flat_highlights = []
+          for sec_items in sections.values():
+              for item in sec_items:
+                  plain = re.sub(r"\*\*([^*]+)\*\*", r"\1", item)
+                  if plain not in flat_highlights:
+                      flat_highlights.append(plain)
+                  if len(flat_highlights) >= 6:
+                      break
+              if len(flat_highlights) >= 6:
+                  break
+
+          version_ts = "\n".join([
+              f"export const APP_VERSION = {json.dumps(version)};",
+              'export const BUILD_TYPE = "nightly";',
+              "export const IS_STABLE = false;",
+              f"export const BUILD_DATE = {json.dumps(build_date)};",
+              f"export const RECENT_CHANGES: string[] = {json.dumps(flat_highlights, indent=2)};",
+              "",
+          ])
+          with open("src/lib/version.ts", "w", encoding="utf-8") as f:
+              f.write(version_ts)
+
+          # Save structured changelog payload for the GitHub Release notes step
+          changelog_payload = {
+              "prevTag": prev_tag,
+              "commitCount": commit_count,
+              "changedFileCount": len(changed_files),
+              "touchedAreas": touched_areas[:12],
+              "sections": sections,
+          }
+          with open("/tmp/changelog_data.json", "w", encoding="utf-8") as f:
+              json.dump(changelog_payload, f, indent=2)
+
+          print(f"Generated src/lib/version.ts ({len(flat_highlights)} highlights) and /tmp/changelog_data.json ({len(touched_areas)} areas, {len(changed_files)} files)")
+          PYEOF
 
       - name: Build Web Assets for Capacitor (Executes Version Bump)
         env:
@@ -354,6 +642,10 @@ jobs:
         run: |
           mkdir -p android/app/src/main/java/com/rabbittv/app
           cp patches/MainActivity.java android/app/src/main/java/com/rabbittv/app/MainActivity.java
+          if [ -f patches/RabbitBackgroundService.java ]; then
+            cp patches/RabbitBackgroundService.java android/app/src/main/java/com/rabbittv/app/RabbitBackgroundService.java
+            echo "Copied RabbitBackgroundService.java into Android app package."
+          fi
 
           mkdir -p android/app/src/main/res/drawable
           mkdir -p android/app/src/main/res/drawable-xhdpi
@@ -433,127 +725,131 @@ jobs:
         run: |
           python3 - << 'PYEOF'
           import datetime
+          import json
           import os
-          import re
-          import subprocess
 
           version = os.environ.get("REL_VERSION", "2.6.0.0")
           apk_name = os.environ.get("REL_APK_NAME", f"rabbittv-v{version}-nightly.apk")
           apk_size = os.environ.get("REL_APK_SIZE", "")
           build_date = datetime.datetime.now(datetime.timezone.utc).strftime("%B %d, %Y")
 
-          # Security filter: strip any commit mentioning internal secrets, keys, admin logic, or raw source files
-          sensitive_pattern = re.compile(
-              r"(gist|gh_pat|pat\b|token|secret|keystore|key_alias|key_pass|admin|passcode|unlock.?code|"
-              r"keys\.json|9654|1988|trial_devices|fingerprint|sha256|hash|lockout|enforcement|shadow.?ban|"
-              r"ban\b|mute\b|bypass|workflow|\.ya?ml|\.tsx?|\.jsx?|\.mjs|\.css|\.json|\.java|\.xml|"
-              r"patches/|scripts/|src/|android/|env\b|api.?key|webhook|device.?id|pin\b|gradle|capacitor|"
-              r"vite\.config|package\.json|dependabot|chore:|merge\s+pull|merge\s+branch|initial\s+commit|"
-              r"update\s+[a-z0-9_.-]+\.[a-z]{2,4}|create\s+[a-z0-9_.-]+\.[a-z]{2,4}|delete\s+[a-z0-9_.-]+\.[a-z]{2,4})",
-              re.IGNORECASE,
-          )
+          data = {}
+          try:
+              with open("/tmp/changelog_data.json", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception:
+              data = {}
 
-          def run_git(args):
-              try:
-                  return subprocess.check_output(["git"] + args, text=True, stderr=subprocess.DEVNULL).strip()
-              except Exception:
-                  return ""
+          prev_tag = data.get("prevTag") or ""
+          commit_count = int(data.get("commitCount") or 0)
+          touched_areas = data.get("touchedAreas") or []
+          sections = data.get("sections") or {}
 
-          prev_tag = run_git(["describe", "--tags", "--abbrev=0"])
-          log_range = f"{prev_tag}..HEAD" if prev_tag else "-n 18"
-          log_args = ["log", "--pretty=format:%s"]
+          section_blocks = []
+          preferred_order = [
+              "🎬 Home & Discovery",
+              "📡 Live TV & Channels",
+              "🏆 Sports Hub",
+              "▶️ Video & Live Players",
+              "🎞️ Title Details & Lists",
+              "🕒 Watch History & Lists",
+              "🔍 Search & Discovery",
+              "💬 Community & Status",
+              "📲 Android & Background Experience",
+              "🎛️ App Shell, Themes & Navigation",
+              "🎨 Visual & UI Polish",
+              "🛡️ Security, Stability & Performance",
+              "✨ Additional Highlights",
+              "✨ General Improvements",
+          ]
+
+          ordered_keys = [k for k in preferred_order if k in sections] + [
+              k for k in sections if k not in preferred_order
+          ]
+
+          for sec_title in ordered_keys:
+              items = sections.get(sec_title) or []
+              if not items:
+                  continue
+              bullets = "\n".join(f"- {item}" for item in items)
+              section_blocks.append(f"### {sec_title}\n\n{bullets}")
+
+          if not section_blocks:
+              section_blocks.append(
+                  "- Layout and viewport polish across Android phones, tablets, TVs, and projectors.\n"
+                  "- Improved streaming stability, responsiveness, and low-RAM performance.\n"
+                  "- Under-the-hood reliability, ad-blocking, and security enhancements."
+              )
+
+          updates_md = "\n\n".join(section_blocks)
+
+          scope_lines = []
           if prev_tag:
-              log_args.append(log_range)
-          else:
-              log_args.extend(["-n", "18"])
+              scope_lines.append(
+                  f"**Changes Since:** `{prev_tag}`"
+                  + (f" ({commit_count} update{'s' if commit_count != 1 else ''})" if commit_count > 0 else "")
+              )
+          if touched_areas:
+              scope_lines.append("**Areas Updated:** " + " • ".join(touched_areas))
+          scope_md = ("\n" + "  \n".join(scope_lines) + "\n") if scope_lines else ""
 
-          raw_commits = [c.strip() for c in run_git(log_args).splitlines() if c.strip()]
+          notes = "\n".join([
+              f"# 🐰 RABBiT TV v{version} (Nightly Build)",
+              "",
+              '> **"Your Screen. Zero Ads. Zero Monthly Bills."**',
+              "> *Built independently for viewers who just want fast, clean, hassle-free entertainment on any Android screen.*",
+              "",
+              f"**Release Date:** {build_date}  ",
+              f"**Package:** `{apk_name}`" + (f" ({apk_size})" if apk_size else "") + "  ",
+              "**Channel:** Nightly Pre-Release (Android Phones, Tablets, Fire TV Sticks, Google/Android TV & Projectors)",
+              scope_md,
+              "---",
+              "",
+              f"## 🚀 What's New in v{version}",
+              "",
+              updates_md,
+              "",
+              "---",
+              "",
+              "## 🌟 Who We Are & What RABBiT TV Is",
+              "",
+              "**RABBiT TV** is an independently crafted, community-focused entertainment app designed to bring **movies, TV series, and live TV & sports channels** together in one streamlined, ad-free hub.",
+              "",
+              "We built RABBiT TV out of frustration with endless monthly subscriptions, cluttered interfaces, aggressive popups, and apps that crawl on older streaming sticks. Our mission is simple:",
+              "- **Zero Ads & Zero Popups:** Built-in ad & redirect blocking keeps playback clean.",
+              "- **Zero Tracking:** Your watch history, lists, and settings stay privately on your own device.",
+              "- **Zero Monthly Bills:** Try everything free with a 7-day trial, or unlock permanent lifetime access with a single one-time key.",
+              "- **Built for Every Screen & Every Age:** From handheld phones to 100-inch projectors, with dedicated modes for older 1–2GB streaming sticks, seniors, and kids.",
+              "",
+              "---",
+              "",
+              "## 🧭 Quick App Walkthrough",
+              "",
+              "1. **Home Feed & Smart Discovery:** Browse Trending hits, filter by streaming platforms (All Streams, Netflix, Prime Video, Disney+) or genres, resume titles from **Continue Watching**, spin **Surprise Me**, or launch **Movie Night Matcher** to pick something fast.",
+              "2. **Movies, Series & Collections:** Tap any poster for full ratings, cast search, live **Estimated Finish Time**, flip-to-preview **Official Trailers**, chronological **Franchise Collections**, and **Custom Watchlist Shelves**.",
+              "3. **Live TV & Multi-Mirror Sports:** Unified genre & multi-language Live TV guide with real-time stream health badges, instant search, pinned favorite channels, a slide-over **Mini-Guide**, **Live Sports Arena**, and **Split-Screen** viewing on 4GB+ devices.",
+              "4. **Crystal Console Sidebar:** Tap your profile pill in the top-left corner to customize **6 Neon Themes**, poster frames, built-in **Background Lobby Radio**, **Sleep Timer**, **Screensaver**, and one-tap **JSON Backup & Restore**.",
+              "5. **Senior Easy Mode, Kids Lock & Stick Mode:** Turn on **One-Tap Senior Easy Mode** (bigger text, enlarged buttons, XL cursor, high-contrast TV focus), lock **Kids Safe Mode** behind a PIN, adjust **TV/Projector Screen Safe-Zone**, or enable **1–2GB Low-RAM Mode** for smooth performance on Fire Sticks.",
+              "6. **Movie Club & Watch History:** Track every movie, episode, and live channel you watch, spot freshly aired shows with **New Episode Radar**, and join **Movie Club** for anonymous movie-buff cards and spoiler-safe Watch Buddy chats.",
+              "7. **Built-In App Tour & Bug Tracker:** Replay the interactive guided tour anytime from the Sidebar or footer, or use the **Community Bug Tracker** to report technical issues and watch fixes go live.",
+              "",
+              "---",
+              "",
+              "## 📲 How to Install (Android / Fire TV / Google TV)",
+              "",
+              f"1. Download **`{apk_name}`** from the **Assets** section below.",
+              '2. Open the downloaded file on your Android device (if prompted, allow **"Install unknown apps"** for your browser or file manager — this is normal for independent apps distributed outside the Play Store).',
+              "3. Launch **RABBiT TV**, pick your theme and display preferences, and start with a **7-day free trial** or enter your **lifetime unlock key** (you can also use the built-in live chat right inside the welcome screen if you need a hand).",
+              "",
+              "*Note: Metadata, posters, and trailers are powered by TMDB. RABBiT TV does not host media files.*",
+              "",
+          ])
 
-          clean_updates = []
-          seen = set()
-          for msg in raw_commits:
-              if sensitive_pattern.search(msg):
-                  continue
-              # Strip conventional commit prefixes (feat:, fix:, perf:, ui:)
-              cleaned = re.sub(r"^(feat|fix|perf|ui|style|refactor|docs)(\([^)]*\))?:\s*", "", msg, flags=re.IGNORECASE).strip()
-              cleaned = re.sub(r"\s*\(#\d+\)$", "", cleaned).strip()
-              if len(cleaned) < 6:
-                  continue
-              cleaned = cleaned[0].upper() + cleaned[1:]
-              key = cleaned.lower()
-              if key not in seen:
-                  seen.add(key)
-                  clean_updates.append(cleaned)
-              if len(clean_updates) >= 8:
-                  break
-
-          if not clean_updates:
-              clean_updates = [
-                  "Layout and viewport polish across Android phones, tablets, TVs, and projectors.",
-                  "Improved streaming stability, responsiveness, and low-RAM performance.",
-                  "Under-the-hood reliability, ad-blocking, and security enhancements.",
-              ]
-
-          updates_md = "\n".join(f"- {item}" for item in clean_updates)
-
-          notes = f"""# 🐰 RABBiT TV v{version} (Nightly Build)
-
-          > **"Your Screen. Zero Ads. Zero Monthly Bills."**
-          > *Built independently for viewers who just want fast, clean, hassle-free entertainment on any Android screen.*
-
-          **Release Date:** {build_date}  
-          **Package:** `{apk_name}`{f" ({apk_size})" if apk_size else ""}  
-          **Channel:** Nightly Pre-Release (Android Phones, Tablets, Fire TV Sticks, Google/Android TV & Projectors)
-
-          ---
-
-          ## 🌟 Who We Are & What RABBiT TV Is
-
-          **RABBiT TV** is an independently crafted, community-focused entertainment app designed to bring **movies, TV series, and 280+ live TV & sports channels** together in one streamlined, ad-free hub.
-
-          We built RABBiT TV out of frustration with endless monthly subscriptions, cluttered interfaces, aggressive popups, and apps that crawl on older streaming sticks. Our mission is simple:
-          - **Zero Ads & Zero Popups:** Built-in ad & redirect blocking keeps playback clean.
-          - **Zero Tracking:** Your watch history, lists, and settings stay privately on your own device.
-          - **Zero Monthly Bills:** Try everything free with a 7-day trial, or unlock permanent lifetime access with a single one-time key.
-          - **Built for Every Screen & Every Age:** From handheld phones to 100-inch projectors, with dedicated modes for older 1–2GB streaming sticks, seniors, and kids.
-
-          ---
-
-          ## 🚀 What's New in v{version}
-
-          {updates_md}
-
-          ---
-
-          ## 🧭 Quick App Walkthrough
-
-          1. **Home Feed & Smart Discovery:** Browse Trending hits, filter by streaming platforms (Netflix, Prime, Disney+) or genres, resume titles from **Continue Watching**, spin **Surprise Me**, or launch **Movie Night Matcher** to pick something fast.
-          2. **Movies, Series & Collections:** Tap any poster for full ratings, cast search, live **Estimated Finish Time**, flip-to-preview **Official Trailers**, chronological **Franchise Collections**, and **Custom Watchlist Shelves**.
-          3. **280+ Live TV & Sports Channels:** Unified genre guide with live stream health badges, instant search, pinned favorite channels, a slide-over **Mini-Guide**, and **Split-Screen** viewing on 4GB+ devices.
-          4. **Crystal Console Sidebar:** Tap your profile pill in the top-left corner to customize **6 Neon Themes**, poster frames, built-in **Background Lobby Radio**, **Sleep Timer**, **Screensaver**, and one-tap **JSON Backup & Restore**.
-          5. **Senior Easy Mode, Kids Lock & Stick Mode:** Turn on **One-Tap Senior Easy Mode** (bigger text, enlarged buttons, XL cursor, high-contrast TV focus), lock **Kids Safe Mode** behind a PIN, adjust **TV/Projector Screen Safe-Zone**, or enable **1–2GB Low-RAM Mode** for smooth performance on Fire Sticks.
-          6. **Movie Club & Watch History:** Track every movie, episode, and live channel you watch, spot freshly aired shows with **New Episode Radar**, and join **Movie Club** for anonymous movie-buff cards and spoiler-safe Watch Buddy chats.
-          7. **Built-In App Tour & Bug Tracker:** Replay the interactive guided tour anytime from the Sidebar or footer, or use the **Community Bug Tracker** to report technical issues and watch fixes go live.
-
-          ---
-
-          ## 📲 How to Install (Android / Fire TV / Google TV)
-
-          1. Download **`{apk_name}`** from the **Assets** section below.
-          2. Open the downloaded file on your Android device (if prompted, allow **"Install unknown apps"** for your browser or file manager — this is normal for independent apps distributed outside the Play Store).
-          3. Launch **RABBiT TV**, pick your theme and display preferences, and start with a **7-day free trial** or enter your **lifetime unlock key** (you can also use the built-in live chat right inside the welcome screen if you need a hand).
-
-          *Note: Metadata, posters, and trailers are powered by TMDB. RABBiT TV does not host media files.*
-          """
-
-          # Dedent cleanly and write outside repo working tree so git rebase stays spotless
-          lines = notes.splitlines()
-          cleaned_lines = [line[10:] if line.startswith("          ") else line for line in lines]
           with open("/tmp/release_notes.md", "w", encoding="utf-8") as f:
-              f.write("\n".join(cleaned_lines).strip() + "\n")
+              f.write(notes)
 
           print("Generated /tmp/release_notes.md successfully:")
-          print(open("/tmp/release_notes.md", encoding="utf-8").read()[:600])
+          print(notes[:1200])
           PYEOF
 
       - name: Commit Version Bump & Manifest (Excluding APK Binary)
