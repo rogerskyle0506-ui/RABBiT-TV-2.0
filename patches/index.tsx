@@ -18,6 +18,11 @@ import { ScrollPillBar } from "@/components/scroll-pill-bar";
 import { AppWallpaper } from "@/components/AppWallpaper";
 import { SportsOnDemandPanel } from "@/components/SportsOnDemandPanel";
 import {
+  buildStreamStatusKey,
+  fetchStreamStatusMap,
+} from "@/lib/stream-status";
+import { CoverArtStatusTint } from "@/components/StreamStatusOverlay";
+import {
   SPORTS_AFFINITY_UPDATED_EVENT,
   fetchPersonalizedSportsCarouselSlots,
   fetchPersonalizedSportAlerts,
@@ -65,7 +70,18 @@ function getDetailsSearch(item: MediaItem): { id: string; type: "movie" | "tv" }
   return { id: cleanId, type };
 }
 
-export function MediaCard({ item }: { item: MediaItem }) {
+export function MediaCard({
+  item,
+  cardSize: propCardSize,
+  appTheme: propAppTheme,
+}: {
+  item: MediaItem;
+  cardSize?: CardSize;
+  appTheme?: AppTheme;
+  posterAppearance?: any;
+  posterWidth?: string;
+  largeButtons?: boolean;
+}) {
   const [cardSize, setCardSize] = useState<CardSize>("large");
   const [appTheme, setAppTheme] = useState<AppTheme>("violet");
 
@@ -125,10 +141,16 @@ export function MediaCard({ item }: { item: MediaItem }) {
     }
   }, [appTheme]);
 
-  const dimensions = getPosterDimensions(cardSize);
+  const effectiveSize = propCardSize || cardSize;
+  const dimensions = getPosterDimensions(effectiveSize);
   const detailsSearch = getDetailsSearch(item);
+  const cardStatusKey = buildStreamStatusKey({
+    mediaKind: detailsSearch.type,
+    id: detailsSearch.id,
+  });
+  const cardBrokenFlag = isTitleBroken(detailsSearch.id) || isTitleBroken(item.id);
 
-  if (cardSize === "small") {
+  if (effectiveSize === "small") {
     return (
       <Link
         to="/details"
@@ -141,6 +163,11 @@ export function MediaCard({ item }: { item: MediaItem }) {
           alt={item.title}
           className="absolute inset-0 h-full w-full object-cover object-center"
           loading="lazy"
+        />
+        <CoverArtStatusTint
+          mediaKey={cardStatusKey}
+          isBrokenFallback={cardBrokenFlag}
+          compact={true}
         />
         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent p-1.5 text-center z-10">
           <p className="text-[10px] font-bold text-white truncate px-1 rounded bg-black/60 backdrop-blur-sm border border-white/10">
@@ -166,6 +193,11 @@ export function MediaCard({ item }: { item: MediaItem }) {
           alt={item.title}
           className="absolute inset-0 h-full w-full object-cover object-center transition group-hover:scale-105"
           loading="lazy"
+        />
+        <CoverArtStatusTint
+          mediaKey={cardStatusKey}
+          isBrokenFallback={cardBrokenFlag}
+          compact={false}
         />
         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent p-2.5 z-10">
           <div className="flex items-center justify-between mb-1">
@@ -389,6 +421,7 @@ function Home() {
   };
 
   useEffect(() => {
+    void fetchStreamStatusMap(false);
     loadSavedListsAndTheme();
     const handleSettingsUpdate = () => {
       loadSavedListsAndTheme();
@@ -1029,6 +1062,14 @@ function Home() {
                       src={activeSlide.item.image}
                       alt={activeSlide.item.title}
                       className="absolute inset-0 h-full w-full object-fill object-center opacity-95 transition duration-500 group-hover:scale-105"
+                    />
+                    <CoverArtStatusTint
+                      mediaKey={buildStreamStatusKey({
+                        mediaKind: getDetailsSearch(activeSlide.item).type,
+                        id: getDetailsSearch(activeSlide.item).id,
+                      })}
+                      isBrokenFallback={isTitleBroken(activeSlide.item.id)}
+                      showPill={true}
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-[#050b16]/90 via-black/30 to-transparent"></div>
                   </div>
