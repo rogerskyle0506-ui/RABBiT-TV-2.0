@@ -10,6 +10,15 @@ import {
 } from "@/lib/admin-store";
 import { ReferralModal } from "@/components/ReferralModal";
 import {
+  triggerOpenAdminUnifiedInbox,
+  triggerOpenTrialUpgradeChat,
+  fetchActivationThreads,
+} from "@/lib/activation-chat";
+import {
+  triggerOpenAdminTrialsModal,
+  fetchTrialMonitorReport,
+} from "@/lib/trial-monitor";
+import {
   SIDEBAR_SECTION_EVENT,
   triggerRabbitWalkthrough,
 } from "@/components/InteractiveWalkthrough";
@@ -767,6 +776,9 @@ export function Sidebar({
   );
 
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
+  const [adminUnreadChats, setAdminUnreadChats] = useState<number>(0);
+  const [adminActiveTrials, setAdminActiveTrials] = useState<number>(0);
+  const [adminFlaggedTrials, setAdminFlaggedTrials] = useState<number>(0);
   const [remoteBranding, setRemoteBranding] = useState<BrandingAndFlagsConfig>(
     () => getCachedBrandingConfig()
   );
@@ -811,6 +823,22 @@ export function Sidebar({
   useEffect(() => {
     if (!isOpen) return;
     syncLocalControls();
+    if (isAdmin) {
+      void Promise.all([
+        fetchActivationThreads({ force: false, maxAgeMs: 12000 }).catch(() => []),
+        fetchTrialMonitorReport(false).catch(() => null),
+      ]).then(([threadsList, trlRep]) => {
+        setAdminUnreadChats(
+          threadsList.filter((t) => !t.closed && t.unreadByAdmin).length
+        );
+        if (trlRep) {
+          setAdminActiveTrials(trlRep.activeCount);
+          setAdminFlaggedTrials(
+            trlRep.criticalCount + trlRep.suspiciousCount + trlRep.watchCount
+          );
+        }
+      });
+    }
     const controller = new AbortController();
     void syncRemoteMascotBadges(controller.signal).then((badges) => {
       if (!controller.signal.aborted) {
@@ -3220,9 +3248,60 @@ export function Sidebar({
               </button>
             </div>
 
-            {/* ADMIN PANEL (IF ADMIN) */}
+            {/* ADMIN COMMAND INBOX + LIVE TRIALS WATCHDOG + ADMIN PANEL */}
             {isAdmin && (
-              <div className={`pt-3 border-t w-full box-border ${tokens.dividerBorder}`}>
+              <div className={`pt-3 border-t w-full box-border space-y-2 ${tokens.dividerBorder}`}>
+                <h4
+                  className={`text-[10px] font-extrabold uppercase tracking-widest px-1 ${tokens.accentText}`}
+                >
+                  👑 Admin Live Command &amp; Watchdog
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCloseSidebar();
+                    triggerOpenAdminUnifiedInbox("chats");
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white transition hover:scale-[1.02] active:scale-95 cursor-pointer ${tokens.highlightCard}`}
+                >
+                  <span className="truncate">📥 Admin Command Inbox</span>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black ${
+                      adminUnreadChats > 0
+                        ? "bg-red-600 text-white animate-pulse"
+                        : "bg-black/65 text-zinc-200 border border-white/15"
+                    }`}
+                  >
+                    {adminUnreadChats > 0 ? `${adminUnreadChats} Unread` : "Open ↗"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCloseSidebar();
+                    triggerOpenAdminTrialsModal();
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white transition hover:scale-[1.02] active:scale-95 cursor-pointer ${
+                    adminFlaggedTrials > 0
+                      ? "bg-red-950/85 border-red-400/75 shadow-[0_0_18px_rgba(239,68,68,0.35)]"
+                      : tokens.highlightCard
+                  }`}
+                >
+                  <span className="truncate">⏳ Live Trials &amp; Anti-Bypass</span>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black ${
+                      adminFlaggedTrials > 0
+                        ? "bg-red-600 text-white animate-pulse"
+                        : "bg-emerald-600/30 text-emerald-200 border border-emerald-400/45"
+                    }`}
+                  >
+                    {adminFlaggedTrials > 0
+                      ? `🚨 ${adminFlaggedTrials} Flag`
+                      : `${adminActiveTrials} Active`}
+                  </span>
+                </button>
+
                 <AdminPanel
                   appTheme={appTheme}
                   getPrimaryBgColor={getPrimaryBgColor}
@@ -3360,8 +3439,18 @@ export function Sidebar({
                       {trialDaysRemaining}{" "}
                       {trialDaysRemaining === 1 ? "day" : "days"} remaining
                     </strong>
-                    .
+                    . Chat with Rabbit anytime to upgrade &amp; receive your Lifetime Key right in-app.
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleCloseSidebar();
+                      triggerOpenTrialUpgradeChat();
+                    }}
+                    className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 text-white text-xs font-black shadow-lg transition hover:scale-[1.02] active:scale-95 cursor-pointer"
+                  >
+                    💬 Live Upgrade Chat with Rabbit ($20)
+                  </button>
                   <form
                     onSubmit={handleUpgradeFromProfile}
                     className="space-y-1.5"
