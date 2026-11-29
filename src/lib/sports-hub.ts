@@ -17,8 +17,11 @@ import {
   getKidsModeLocked,
   getSavedUserAge,
   getDataSaverMode,
+  getClockFormat,
+  formatAppTime,
   purgeOldTmdbCaches,
 } from "@/lib/settings";
+import { getRawWatchHistory } from "@/lib/watch-history";
 
 // ----------------------------------------------------------------------------
 // TYPES: LIVE SPORTS
@@ -990,4 +993,531 @@ export async function fetchSportsOnDemandCatalog(params: {
   const out = { items: collected, totalPages: maxPages };
   sodMemoryCache.set(cacheKey, { fetchedAt: Date.now(), ...out });
   return out;
+}
+// ============================================================================
+// PERSONALIZED SPORTS AFFINITY, CAROUSEL SLOTS & LIVE GAME ALERTS ENGINE
+// ============================================================================
+
+export const SPORTS_AFFINITY_UPDATED_EVENT = "rabtv_sports_affinity_updated";
+
+const SPORTS_AFFINITY_STORAGE_KEY = "rabtv_sports_affinity_v1";
+const SPORTS_ALERT_DISMISSED_KEY = "rabtv_sports_alert_dismissed_v1";
+
+export interface SportAffinityEntry {
+  score: number;
+  watchCount: number;
+  lastWatchedAt: number;
+  recentTitles: string[];
+}
+
+export type SportsAffinityMap = Partial<Record<LiveSportCategoryId, SportAffinityEntry>>;
+
+export interface WatchedSportRank {
+  sport: LiveSportCategoryId;
+  score: number;
+  watchCount: number;
+  lastWatchedAt: number;
+  meta: LiveSportCategoryMeta;
+  onDemandGenre: SportsOnDemandGenreId;
+}
+
+export interface PersonalizedSportAlert {
+  match: LiveSportMatch;
+  sport: LiveSportCategoryId;
+  sportIcon: string;
+  sportLabel: string;
+  isLiveNow: boolean;
+  timeLabel: string;
+  headline: string;
+  subtext: string;
+}
+
+export interface PersonalizedSportsCarouselBundle {
+  watchedSports: WatchedSportRank[];
+  liveMatches: Array<LiveSportMatch & { sportIcon: string; sportLabel: string }>;
+  onDemandItems: Array<
+    SportsOnDemandItem & {
+      sportId: LiveSportCategoryId;
+      sportIcon: string;
+      sportLabel: string;
+    }
+  >;
+}
+
+const SPORT_KEYWORD_PATTERNS: Array<{ sport: LiveSportCategoryId; regex: RegExp }> = [
+  {
+    sport: "hockey",
+    regex: /\b(hockey|nhl|stanley\s*cup|maple\s*leafs|canadiens|oilers|bruins|canucks|flames|jets|senators|blackhawks|penguins|rangers|red\s*wings|avalanche|lightning|panthers|golden\s*knights|kraken|ohl|ahl|whl|khl|miracle\s*on\s*ice|mighty\s*ducks|slap\s*shot|goon|ice\s*rink)\b/i,
+  },
+  {
+    sport: "basketball",
+    regex: /\b(basketball|nba|wnba|wnbl|ncaa\s*basketball|march\s*madness|lakers|celtics|raptors|warriors|bulls|knicks|bucks|nuggets|mavericks|heat|sixers|clippers|suns|hoops|space\s*jam|hoosiers|coach\s*carter|last\s*dance|hustle|he\s*got\s*game|white\s*men\s*can't\s*jump)\b/i,
+  },
+  {
+    sport: "american-football",
+    regex: /\b(nfl|super\s*bowl|redzone|cfl|grey\s*cup|quarterback|touchdown|gridiron|chiefs|bills|eagles|cowboys|49ers|packers|ravens|bengals|steelers|patriots|lions|dolphins|jets|giants|bears|broncos|raiders|seahawks|friday\s*night\s*lights|remember\s*the\s*titans|blind\s*side|any\s*given\s*sunday|longest\s*yard|rudy|draft\s*day|hard\s*knocks|american\s*football)\b/i,
+  },
+  {
+    sport: "football",
+    regex: /\b(soccer|fifa|uefa|premier\s*league|champions\s*league|la\s*liga|bundesliga|serie\s*a|mls|world\s*cup|arsenal|chelsea|liverpool|manchester|real\s*madrid|barcelona|bayern|juventus|psg|messi|ronaldo|ted\s*lasso|welcome\s*to\s*wrexham|bend\s*it\s*like\s*beckham|sunderland|futbol)\b/i,
+  },
+  {
+    sport: "fight",
+    regex: /\b(ufc|mma|boxing|heavyweight|fight\s*night|bellator|wwe|wrestling|rocky|creed|raging\s*bull|million\s*dollar\s*baby|warrior|southpaw|the\s*fighter|cinderella\s*man|ali|tyson|mcgregor)\b/i,
+  },
+  {
+    sport: "motor-sports",
+    regex: /\b(formula\s*1|f1|nascar|motogp|indycar|le\s*mans|rally|motorsport|racing\.com|sky\s*racing|drive\s*to\s*survive|ford\s*v\s*ferrari|rush|talladega|days\s*of\s*thunder|gran\s*turismo|senna|top\s*gear)\b/i,
+  },
+  {
+    sport: "baseball",
+    regex: /\b(mlb|baseball|world\s*series|blue\s*jays|yankees|dodgers|red\s*sox|cubs|astros|braves|phillies|moneyball|sandlot|field\s*of\s*dreams|major\s*league|bull\s*durham|42|a\s*league\s*of\s*their\s*own)\b/i,
+  },
+  {
+    sport: "rugby",
+    regex: /\b(rugby|7afl|afl|nrl|all\s*blacks|six\s*nations|invictus)\b/i,
+  },
+  {
+    sport: "tennis",
+    regex: /\b(tennis|wimbledon|us\s*open|french\s*open|australian\s*open|atp|wta|king\s*richard|challengers|break\s*point)\b/i,
+  },
+];
+
+export function getLiveSportMeta(sport: LiveSportCategoryId): LiveSportCategoryMeta {
+  return (
+    LIVE_SPORT_CATEGORIES.find((c) => c.id === sport || c.apiSlug === sport) ||
+    LIVE_SPORT_CATEGORIES[0]
+  );
+}
+
+export function normalizeSportCategoryId(raw: string | undefined | null): LiveSportCategoryId {
+  const s = String(raw || "").toLowerCase().trim();
+  if (s === "basketball" || s === "nba") return "basketball";
+  if (s === "hockey" || s === "nhl" || s === "ice-hockey") return "hockey";
+  if (s === "american-football" || s === "nfl" || s === "cfb") return "american-football";
+  if (s === "football" || s === "soccer") return "football";
+  if (s === "fight" || s === "combat" || s === "mma" || s === "boxing" || s === "ufc") return "fight";
+  if (s === "baseball" || s === "mlb") return "baseball";
+  if (s === "motor-sports" || s === "motorsport" || s === "racing" || s === "f1") return "motor-sports";
+  if (s === "rugby") return "rugby";
+  if (s === "tennis") return "tennis";
+  return "all";
+}
+
+export function liveSportToOnDemandGenre(sport: LiveSportCategoryId): SportsOnDemandGenreId {
+  switch (sport) {
+    case "basketball":
+      return "basketball";
+    case "hockey":
+      return "hockey";
+    case "american-football":
+      return "football";
+    case "football":
+      return "soccer";
+    case "fight":
+      return "combat";
+    case "motor-sports":
+      return "racing";
+    case "baseball":
+      return "baseball";
+    default:
+      return "all";
+  }
+}
+
+export function onDemandGenreToLiveSport(genre: SportsOnDemandGenreId): LiveSportCategoryId {
+  switch (genre) {
+    case "basketball":
+      return "basketball";
+    case "hockey":
+      return "hockey";
+    case "football":
+      return "american-football";
+    case "soccer":
+      return "football";
+    case "combat":
+      return "fight";
+    case "racing":
+      return "motor-sports";
+    case "baseball":
+      return "baseball";
+    default:
+      return "all";
+  }
+}
+
+export function inferSportsFromText(text: string): LiveSportCategoryId[] {
+  const clean = String(text || "").trim();
+  if (!clean) return [];
+  const matches: LiveSportCategoryId[] = [];
+  for (const rule of SPORT_KEYWORD_PATTERNS) {
+    if (rule.regex.test(clean)) {
+      matches.push(rule.sport);
+    }
+  }
+  return matches;
+}
+
+function loadSportsAffinityMap(): SportsAffinityMap {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(SPORTS_AFFINITY_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as SportsAffinityMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Records a user's watch interaction with a specific sport so their Hero Carousel
+ * and Live Game Alerts adapt strictly to the sports they actually watch.
+ */
+export function recordSportWatch(
+  sport: LiveSportCategoryId | string,
+  weight = 2,
+  title?: string
+): void {
+  if (typeof window === "undefined") return;
+  const normalized = normalizeSportCategoryId(sport);
+  if (normalized === "all") return;
+
+  const map = loadSportsAffinityMap();
+  const prev = map[normalized] || {
+    score: 0,
+    watchCount: 0,
+    lastWatchedAt: 0,
+    recentTitles: [],
+  };
+
+  const cleanTitle = String(title || "").trim().slice(0, 60);
+  const nextTitles = cleanTitle
+    ? [cleanTitle, ...prev.recentTitles.filter((t) => t !== cleanTitle)].slice(0, 8)
+    : prev.recentTitles;
+
+  map[normalized] = {
+    score: Math.min(500, prev.score + Math.max(1, weight)),
+    watchCount: prev.watchCount + 1,
+    lastWatchedAt: Date.now(),
+    recentTitles: nextTitles,
+  };
+
+  safeLocalSet(SPORTS_AFFINITY_STORAGE_KEY, map);
+  window.dispatchEvent(new Event(SPORTS_AFFINITY_UPDATED_EVENT));
+}
+
+/**
+ * Infers sport(s) from any movie, show, or live TV channel title and logs affinity.
+ */
+export function recordSportsFromTitle(title: string, weight = 1.5): LiveSportCategoryId[] {
+  const detected = inferSportsFromText(title);
+  for (const sp of detected) {
+    recordSportWatch(sp, weight, title);
+  }
+  return detected;
+}
+
+/**
+ * Returns ONLY the sports the current user actually watches (ranked highest to lowest),
+ * combining explicit Sports Affinity tracking with passive mining of their existing
+ * Watch History (`rabtv_watch_history`). Returns `[]` for non-sports viewers so zero
+ * unwanted sports are pushed into their carousel or alerts.
+ */
+export function getTopWatchedSports(maxCount = 4): WatchedSportRank[] {
+  if (typeof window === "undefined") return [];
+
+  const combined = new Map<
+    LiveSportCategoryId,
+    { score: number; watchCount: number; lastWatchedAt: number }
+  >();
+
+  // 1. Explicit affinity map (with gentle recency bonus)
+  const stored = loadSportsAffinityMap();
+  const now = Date.now();
+  for (const [k, entry] of Object.entries(stored)) {
+    const sp = normalizeSportCategoryId(k);
+    if (sp === "all" || !entry || entry.score <= 0) continue;
+    const daysAgo = Math.max(0, (now - (entry.lastWatchedAt || 0)) / (24 * 60 * 60 * 1000));
+    const recencyBoost = daysAgo < 3 ? 1.35 : daysAgo < 14 ? 1.1 : 1.0;
+    combined.set(sp, {
+      score: entry.score * recencyBoost,
+      watchCount: entry.watchCount || 1,
+      lastWatchedAt: entry.lastWatchedAt || 0,
+    });
+  }
+
+  // 2. Passive mining of existing Watch History (works retroactively!)
+  try {
+    const history = getRawWatchHistory();
+    for (const h of history.slice(0, 80)) {
+      const label = `${h.title || ""} ${(h as any).genre || ""}`;
+      const inferred = inferSportsFromText(label);
+      if (inferred.length === 0) continue;
+      const ts = Number((h as any).updatedAt || (h as any).watchedAt || (h as any).timestamp || 0);
+      for (const sp of inferred) {
+        const cur = combined.get(sp) || { score: 0, watchCount: 0, lastWatchedAt: 0 };
+        cur.score += 1.5;
+        cur.watchCount += 1;
+        if (ts > cur.lastWatchedAt) cur.lastWatchedAt = ts;
+        combined.set(sp, cur);
+      }
+    }
+  } catch {
+    // ignore history read failure
+  }
+
+  return Array.from(combined.entries())
+    .filter(([, v]) => v.score > 0)
+    .sort((a, b) => {
+      if (Math.abs(b[1].score - a[1].score) > 0.1) return b[1].score - a[1].score;
+      return b[1].lastWatchedAt - a[1].lastWatchedAt;
+    })
+    .slice(0, Math.max(1, maxCount))
+    .map(([sport, stats]) => ({
+      sport,
+      score: Math.round(stats.score * 10) / 10,
+      watchCount: stats.watchCount,
+      lastWatchedAt: stats.lastWatchedAt,
+      meta: getLiveSportMeta(sport),
+      onDemandGenre: liveSportToOnDemandGenre(sport),
+    }));
+}
+
+/**
+ * Computes how many carousel slots each watched sport should receive proportionally.
+ * e.g. 1 sport -> [3], 2 sports -> [2, 1] or [2, 2], 3 sports -> [2, 1, 1]
+ */
+function allocateSlotsAcrossSports(
+  ranks: WatchedSportRank[],
+  totalSlots: number
+): Array<{ rank: WatchedSportRank; slots: number }> {
+  if (ranks.length === 0 || totalSlots <= 0) return [];
+  const active = ranks.slice(0, Math.min(ranks.length, totalSlots));
+  const totalScore = active.reduce((sum, r) => sum + Math.max(1, r.score), 0);
+
+  // Give every top watched sport at least 1 slot, then distribute remaining by share
+  const allocation = active.map((rank) => ({ rank, slots: 1 }));
+  let remaining = totalSlots - allocation.length;
+
+  while (remaining > 0) {
+    let bestIdx = 0;
+    let bestDeficit = -Infinity;
+    for (let i = 0; i < allocation.length; i++) {
+      const target = (Math.max(1, allocation[i].rank.score) / totalScore) * totalSlots;
+      const deficit = target - allocation[i].slots;
+      if (deficit > bestDeficit) {
+        bestDeficit = deficit;
+        bestIdx = i;
+      }
+    }
+    allocation[bestIdx].slots += 1;
+    remaining -= 1;
+  }
+
+  return allocation;
+}
+
+/**
+ * Fetches personalized Hero Carousel slots (both Live Games AND On-Demand Sports)
+ * strictly matching ONLY the sports the user watches.
+ */
+export async function fetchPersonalizedSportsCarouselSlots(options?: {
+  maxLiveSlots?: number;
+  maxOnDemandSlots?: number;
+  signal?: AbortSignal;
+}): Promise<PersonalizedSportsCarouselBundle> {
+  const watchedSports = getTopWatchedSports(4);
+  if (watchedSports.length === 0) {
+    return { watchedSports: [], liveMatches: [], onDemandItems: [] };
+  }
+
+  const maxLiveSlots = options?.maxLiveSlots ?? 3;
+  const maxOnDemandSlots = options?.maxOnDemandSlots ?? 4;
+
+  const liveAlloc = allocateSlotsAcrossSports(watchedSports, maxLiveSlots);
+  const odAlloc = allocateSlotsAcrossSports(watchedSports, maxOnDemandSlots);
+
+  const [liveResults, odResults] = await Promise.all([
+    Promise.allSettled(
+      liveAlloc.map(async ({ rank, slots }) => {
+        const matches = await fetchLiveSportsMatches(rank.sport, {
+          signal: options?.signal,
+        });
+        return {
+          rank,
+          picks: matches.slice(0, slots).map((m) => ({
+            ...m,
+            sportIcon: rank.meta.icon,
+            sportLabel: rank.meta.shortLabel,
+          })),
+        };
+      })
+    ),
+    Promise.allSettled(
+      odAlloc.map(async ({ rank, slots }) => {
+        const cat = await fetchSportsOnDemandCatalog({
+          sportGenre: rank.onDemandGenre,
+          mediaFilter: "all",
+          sortBy: "popularity.desc",
+          page: 1,
+          signal: options?.signal,
+        });
+        return {
+          rank,
+          picks: cat.items.slice(0, slots).map((item) => ({
+            ...item,
+            sportId: rank.sport,
+            sportIcon: rank.meta.icon,
+            sportLabel: rank.meta.shortLabel,
+          })),
+        };
+      })
+    ),
+  ]);
+
+  const liveMatches: PersonalizedSportsCarouselBundle["liveMatches"] = [];
+  const seenMatchIds = new Set<string>();
+  for (const r of liveResults) {
+    if (r.status !== "fulfilled") continue;
+    for (const m of r.value.picks) {
+      if (!seenMatchIds.has(m.id)) {
+        seenMatchIds.add(m.id);
+        liveMatches.push(m);
+      }
+    }
+  }
+  liveMatches.sort((a, b) => {
+    if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
+    if (a.popular !== b.popular) return a.popular ? -1 : 1;
+    return (a.dateMs || 0) - (b.dateMs || 0);
+  });
+
+  const onDemandItems: PersonalizedSportsCarouselBundle["onDemandItems"] = [];
+  const seenOdKeys = new Set<string>();
+  for (const r of odResults) {
+    if (r.status !== "fulfilled") continue;
+    for (const it of r.value.picks) {
+      const k = `${it.media_type}:${it.id}`;
+      if (!seenOdKeys.has(k)) {
+        seenOdKeys.add(k);
+        onDemandItems.push(it);
+      }
+    }
+  }
+
+  return {
+    watchedSports,
+    liveMatches: liveMatches.slice(0, maxLiveSlots),
+    onDemandItems: onDemandItems.slice(0, maxOnDemandSlots),
+  };
+}
+
+function getDismissedAlertsMap(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(SPORTS_ALERT_DISMISSED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function dismissSportAlert(matchId: string): void {
+  if (typeof window === "undefined" || !matchId) return;
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const map = getDismissedAlertsMap();
+  // Prune stale days
+  const pruned: Record<string, string> = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (v === todayKey) pruned[k] = v;
+  }
+  pruned[matchId] = todayKey;
+  safeLocalSet(SPORTS_ALERT_DISMISSED_KEY, pruned);
+}
+
+export function isSportAlertDismissed(matchId: string): boolean {
+  const todayKey = new Date().toISOString().slice(0, 10);
+  return getDismissedAlertsMap()[matchId] === todayKey;
+}
+
+/**
+ * Generates live & upcoming marquee game alerts strictly for the sports this user
+ * watches (e.g. NHL playoffs, NBA matchups, NFL Sunday, Soccer derbies).
+ */
+export async function fetchPersonalizedSportAlerts(options?: {
+  maxAlerts?: number;
+  signal?: AbortSignal;
+}): Promise<PersonalizedSportAlert[]> {
+  const watchedSports = getTopWatchedSports(3);
+  if (watchedSports.length === 0) return [];
+
+  const clockFmt = getClockFormat();
+  const nowMs = Date.now();
+  const upcomingHorizonMs = 14 * 60 * 60 * 1000; // Next 14 hours (today/tonight)
+
+  const settled = await Promise.allSettled(
+    watchedSports.map(async (rank) => {
+      const list = await fetchLiveSportsMatches(rank.sport, {
+        signal: options?.signal,
+      });
+      return { rank, list };
+    })
+  );
+
+  const alerts: PersonalizedSportAlert[] = [];
+  const seen = new Set<string>();
+
+  for (const res of settled) {
+    if (res.status !== "fulfilled") continue;
+    const { rank, list } = res.value;
+
+    for (const m of list) {
+      if (seen.has(m.id) || isSportAlertDismissed(m.id)) continue;
+      const isUpcomingSoon =
+        !m.isLive &&
+        m.dateMs > nowMs &&
+        m.dateMs - nowMs <= upcomingHorizonMs;
+
+      if (!m.isLive && !isUpcomingSoon) continue;
+      seen.add(m.id);
+
+      const formattedTime = m.dateMs ? formatAppTime(m.dateMs, clockFmt) : "Tonight";
+      const diffMin = m.dateMs ? Math.round((m.dateMs - nowMs) / 60000) : 0;
+      const timeLabel = m.isLive
+        ? "LIVE NOW"
+        : diffMin > 0 && diffMin <= 60
+          ? `STARTS IN ${diffMin}M (${formattedTime})`
+          : `TODAY AT ${formattedTime}`;
+
+      const headline = m.isLive
+        ? `${rank.meta.icon} ${m.title} is LIVE right now!`
+        : `${rank.meta.icon} ${m.title} — Streaming ${diffMin <= 60 ? `in ${diffMin}m` : `at ${formattedTime}`}`;
+
+      const subtext = m.isLive
+        ? `${rank.meta.shortLabel} stream is live with ${m.sources.length} source hub${m.sources.length === 1 ? "" : "s"}. Tap now to watch!`
+        : `${m.popular ? "Big trending " : ""}${rank.meta.shortLabel} matchup on RABBiT TV at ${formattedTime}. Tap to preview streams.`;
+
+      alerts.push({
+        match: m,
+        sport: rank.sport,
+        sportIcon: rank.meta.icon,
+        sportLabel: rank.meta.shortLabel,
+        isLiveNow: m.isLive,
+        timeLabel,
+        headline,
+        subtext,
+      });
+    }
+  }
+
+  alerts.sort((a, b) => {
+    if (a.isLiveNow !== b.isLiveNow) return a.isLiveNow ? -1 : 1;
+    if (a.match.popular !== b.match.popular) return a.match.popular ? -1 : 1;
+    return (a.match.dateMs || 0) - (b.match.dateMs || 0);
+  });
+
+  return alerts.slice(0, options?.maxAlerts ?? 5);
 }
