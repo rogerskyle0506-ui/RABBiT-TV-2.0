@@ -43,6 +43,8 @@ import {
   type ClearHistoryScope,
 } from "@/lib/watch-history";
 import { AppWallpaper } from "@/components/AppWallpaper";
+import { buildStreamStatusKey, fetchStreamStatusMap } from "@/lib/stream-status";
+import { CoverArtStatusTint } from "@/components/StreamStatusOverlay";
 import { bgAudio } from "@/lib/background-audio";
 import {
   getCachedEpisodeAlerts,
@@ -850,6 +852,7 @@ function WatchHistoryComponent() {
   }, []);
 
   useEffect(() => {
+    void fetchStreamStatusMap(false);
     refreshData();
     window.addEventListener("rabtv_watch_history_updated", refreshData);
     window.addEventListener("rabtv_disliked_updated", refreshData);
@@ -2160,6 +2163,10 @@ const MovieCard = React.memo(function MovieCard({
             </div>
           )}
 
+          <CoverArtStatusTint
+            mediaKey={buildStreamStatusKey({ mediaKind: "movie", id: movie.showId })}
+            showPill={false}
+          />
           <div className="absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/80 via-black/30 to-transparent pointer-events-none" />
 
           {/* Top-Left: Completion Toggle Pill */}
@@ -2355,6 +2362,10 @@ const TvShowCard = React.memo(function TvShowCard({
             </div>
           )}
 
+          <CoverArtStatusTint
+            mediaKey={buildStreamStatusKey({ mediaKind: "tv", id: show.showId })}
+            showPill={false}
+          />
           <div className="absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/80 via-black/30 to-transparent pointer-events-none" />
 
           {/* Top-Left Series / New Episode Radar Badge */}
