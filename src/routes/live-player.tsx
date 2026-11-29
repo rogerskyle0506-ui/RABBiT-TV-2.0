@@ -643,6 +643,16 @@ function LivePlayerComponent() {
   const [showControls, setShowControls] = useState(true);
   const [pinFeedback, setPinFeedback] = useState<string | null>(null);
 
+  // Live DVR / Progress Bar & Closed Captions (CC) state
+  const [seekRange, setSeekRange] = useState<{ start: number; end: number; current: number }>({
+    start: 0,
+    end: 0,
+    current: 0,
+  });
+  const [captionsAvailable, setCaptionsAvailable] = useState<boolean>(false);
+  const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(false);
+  const [captionLabel, setCaptionLabel] = useState<string>('Off');
+
   // Slide-Over Mini-Guide & Split-Screen Sports Mode state
   const [miniGuideOpen, setMiniGuideOpen] = useState(false);
   const [miniGuideMode, setMiniGuideMode] = useState<MiniGuideMode>('tune');
@@ -926,6 +936,132 @@ function LivePlayerComponent() {
     () => buildStreamStatusKey({ mediaKind: 'livetv', id: resolvedChannelId }),
     [resolvedChannelId]
   );
+
+  // Sync live player progress/DVR buffer & closed captions availability
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const syncTimelineAndCaptions = () => {
+      const seekable = video.seekable;
+      if (seekable && seekable.length > 0) {
+        const start = seekable.start(0);
+        const end = seekable.end(seekable.length - 1);
+        setSeekRange({
+          start: Number.isFinite(start) ? start : 0,
+          end: Number.isFinite(end) ? end : video.currentTime || 0,
+          current: Number.isFinite(video.currentTime) ? video.currentTime : 0,
+        });
+      } else {
+        const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+        const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : cur;
+        setSeekRange({ start: 0, end: dur, current: cur });
+      }
+
+      const hls = hlsRef.current;
+      const hlsTracks = Array.isArray(hls?.subtitleTracks) ? hls.subtitleTracks : [];
+      const nativeTracks = video.textTracks ? Array.from(video.textTracks) : [];
+      const hasAny = hlsTracks.length > 0 || nativeTracks.length > 0;
+      setCaptionsAvailable(hasAny);
+
+      if (hlsTracks.length > 0) {
+        const activeIdx = typeof hls.subtitleTrack === 'number' ? hls.subtitleTrack : -1;
+        setCaptionsEnabled(activeIdx >= 0);
+        setCaptionLabel(
+          activeIdx >= 0 ? hlsTracks[activeIdx]?.name || hlsTracks[activeIdx]?.lang || 'CC On' : 'Off'
+        );
+      } else if (nativeTracks.length > 0) {
+        const showing = nativeTracks.find((t) => t.mode === 'showing');
+        setCaptionsEnabled(Boolean(showing));
+        setCaptionLabel(showing ? showing.label || showing.language || 'CC On' : 'Off');
+      } else {
+        setCaptionsEnabled(false);
+        setCaptionLabel('Off');
+      }
+    };
+
+    syncTimelineAndCaptions();
+    const t = window.setInterval(syncTimelineAndCaptions, 1000);
+    video.addEventListener('timeupdate', syncTimelineAndCaptions);
+    video.addEventListener('progress', syncTimelineAndCaptions);
+    video.textTracks?.addEventListener?.('addtrack', syncTimelineAndCaptions);
+
+    return () => {
+      window.clearInterval(t);
+      video.removeEventListener('timeupdate', syncTimelineAndCaptions);
+      video.removeEventListener('progress', syncTimelineAndCaptions);
+      video.textTracks?.removeEventListener?.('addtrack', syncTimelineAndCaptions);
+    };
+  }, [safePrimaryUrl, retryNonce]);
+
+  const handleSeekBarChange = useCallback((nextTime: number) => {
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(nextTime)) return;
+    try {
+      video.currentTime = nextTime;
+      setSeekRange((prev) => ({ ...prev, current: nextTime }));
+    } catch {
+      // ignore unseekable streams
+    }
+  }, []);
+
+  const handleJumpToLiveEdge = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const seekable = video.seekable;
+    if (seekable && seekable.length > 0) {
+      const edge = Math.max(0, seekable.end(seekable.length - 1) - 1);
+      handleSeekBarChange(edge);
+    }
+    if (video.paused) {
+      video.play().then(() => setIsPlaying(true)).catch(() => {});
+    }
+  }, [handleSeekBarChange]);
+
+  const handleToggleCaptions = useCallback(() => {
+    revealControlsTemporarily();
+    const video = videoRef.current;
+    const hls = hlsRef.current;
+    const hlsTracks = Array.isArray(hls?.subtitleTracks) ? hls.subtitleTracks : [];
+
+    if (hlsTracks.length > 0) {
+      const currentIdx = typeof hls.subtitleTrack === 'number' ? hls.subtitleTrack : -1;
+      const nextIdx = currentIdx + 1 >= hlsTracks.length ? -1 : currentIdx + 1;
+      hls.subtitleTrack = nextIdx;
+      hls.subtitleDisplay = nextIdx >= 0;
+      setCaptionsEnabled(nextIdx >= 0);
+      const lbl = nextIdx >= 0 ? hlsTracks[nextIdx]?.name || hlsTracks[nextIdx]?.lang || 'CC On' : 'Off';
+      setCaptionLabel(lbl);
+      setPinFeedback(nextIdx >= 0 ? `💬 Captions: ${lbl}` : '💬 Captions Off');
+      window.setTimeout(() => setPinFeedback(null), 2200);
+      return;
+    }
+
+    const nativeTracks = video?.textTracks ? Array.from(video.textTracks) : [];
+    if (nativeTracks.length > 0) {
+      const showingIdx = nativeTracks.findIndex((t) => t.mode === 'showing');
+      nativeTracks.forEach((t) => {
+        t.mode = 'disabled';
+      });
+      const nextIdx = showingIdx + 1 >= nativeTracks.length ? -1 : showingIdx + 1;
+      if (nextIdx >= 0) {
+        nativeTracks[nextIdx].mode = 'showing';
+        const lbl = nativeTracks[nextIdx].label || nativeTracks[nextIdx].language || 'CC On';
+        setCaptionsEnabled(true);
+        setCaptionLabel(lbl);
+        setPinFeedback(`💬 Captions: ${lbl}`);
+      } else {
+        setCaptionsEnabled(false);
+        setCaptionLabel('Off');
+        setPinFeedback('💬 Captions Off');
+      }
+      window.setTimeout(() => setPinFeedback(null), 2200);
+      return;
+    }
+
+    setPinFeedback('💬 No captions available on this broadcast feed.');
+    window.setTimeout(() => setPinFeedback(null), 2400);
+  }, [revealControlsTemporarily]);
 
   const toggleFullscreen = useCallback(() => {
     if (!playerContainerRef.current) return;
@@ -1662,83 +1798,148 @@ function LivePlayerComponent() {
    * Collision-proof cinema transport dock (works cleanly in portrait, portrait fullscreen,
    * landscape, tablet, desktop, and TV without any overlapping selects or clipped buttons).
    */
-  const renderControlsBar = (isFloatingOverlay: boolean) => (
-    <div
-      data-tour="player-controls"
-      className={`rabtv-lp-hud-deck w-full max-w-full box-border overflow-hidden flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3 sm:px-4 py-2.5 ${
-        isLowRam ? '' : 'backdrop-blur-md'
-      } ${themeStyles.hudDock}`}
-    >
+  const formatTimeOffset = (sec: number): string => {
+    const abs = Math.max(0, Math.floor(sec));
+    const m = Math.floor(abs / 60);
+    const s = abs % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
+  const renderControlsBar = (isFloatingOverlay: boolean) => {
+    const bufferSpan = Math.max(0, seekRange.end - seekRange.start);
+    const behindLiveSec = Math.max(0, seekRange.end - seekRange.current);
+    const isAtLiveEdge = behindLiveSec <= 8 || bufferSpan < 2;
+
+    return (
       <div
-        className="rabtv-lp-hud-deck-bg"
-        aria-hidden="true"
-        style={{ backgroundImage: `url(${IMG_LP_CONTROL_DECK})` }}
-      />
-      {/* Left: Transport Controls (Prev / Play-Pause / Next) */}
-      <div className="relative z-10 flex items-center gap-1.5 shrink-0">
-        {prevChannel && (
-          <button
-            type="button"
-            onClick={() => surfToChannel(prevChannel)}
-            className={`flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg border transition cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.hudBtn} ${themeStyles.focusRing}`}
-            title={`Previous: ${prevChannel.title}`}
-            aria-label="Previous Channel"
-          >
-            <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5 sm:w-4 sm:h-4">
-              <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
-            </svg>
-          </button>
+        data-tour="player-controls"
+        onClick={(e) => e.stopPropagation()}
+        className={`rabtv-lp-hud-deck w-full max-w-full box-border overflow-hidden flex flex-col items-center justify-center gap-2.5 rounded-2xl border px-3.5 sm:px-5 py-3 ${
+          isLowRam ? '' : 'backdrop-blur-md'
+        } ${isFloatingOverlay ? 'bg-black/82 border-white/15 shadow-2xl' : themeStyles.hudDock}`}
+      >
+        {!isFloatingOverlay && (
+          <div
+            className="rabtv-lp-hud-deck-bg"
+            aria-hidden="true"
+            style={{ backgroundImage: `url(${IMG_LP_CONTROL_DECK})` }}
+          />
         )}
 
-        <button
-          type="button"
-          data-tour="player-play-pause"
-          onClick={togglePlayPause}
-          className={`flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg transition active:scale-95 cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.primaryBtn} ${themeStyles.focusRing}`}
-          title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-          aria-label={isPlaying ? 'Pause' : 'Play'}
-        >
-          {isPlaying ? (
-            <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5 sm:w-4 sm:h-4">
-              <rect x="6" y="5" width="4" height="14" rx="1" />
-              <rect x="14" y="5" width="4" height="14" rx="1" />
-            </svg>
-          ) : (
-            <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5 sm:w-4 sm:h-4 ml-0.5">
-              <path d="M6 4.75a1.25 1.25 0 0 1 1.9-.1l11.25 7.25a1.25 1.25 0 0 1 0 2.1L7.9 21.25A1.25 1.25 0 0 1 6 20.2V4.75Z" />
-            </svg>
-          )}
-        </button>
-
-        {nextChannel && (
+        {/* Row 1: Player Progress / Live DVR Seek Bar */}
+        <div className="relative z-10 w-full max-w-3xl flex items-center gap-2.5">
           <button
             type="button"
-            onClick={() => surfToChannel(nextChannel)}
-            className={`flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg border transition cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.hudBtn} ${themeStyles.focusRing}`}
-            title={`Next: ${nextChannel.title}`}
-            aria-label="Next Channel"
+            onClick={handleJumpToLiveEdge}
+            title={isAtLiveEdge ? 'Playing at Live Edge' : 'Jump back to Live'}
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-black uppercase tracking-wider shrink-0 cursor-pointer border transition ${
+              isAtLiveEdge
+                ? 'bg-red-600/90 border-red-300/70 text-white'
+                : 'bg-zinc-900/90 border-amber-400/60 text-amber-200 hover:bg-red-600 hover:text-white'
+            }`}
           >
-            <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5 sm:w-4 sm:h-4">
-              <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
-            </svg>
+            <span className={`h-1.5 w-1.5 rounded-full ${isAtLiveEdge ? 'bg-white animate-pulse' : 'bg-amber-300'}`} />
+            <span>{isAtLiveEdge ? 'LIVE' : `-${formatTimeOffset(behindLiveSec)}`}</span>
           </button>
-        )}
-      </div>
 
-      {/* Right: Quality + Aspect + Volume + PiP + Fullscreen (Strict Zero-Overlap Wrapping) */}
-      <div className="relative z-10 flex flex-wrap items-center justify-end gap-1.5 min-w-0 max-w-full">
-        {qualityLevels.length > 0 && (
+          <input
+            type="range"
+            min={bufferSpan >= 2 ? seekRange.start : 0}
+            max={bufferSpan >= 2 ? seekRange.end : 100}
+            step={1}
+            value={bufferSpan >= 2 ? Math.min(seekRange.end, Math.max(seekRange.start, seekRange.current)) : 100}
+            onChange={(e) => {
+              if (bufferSpan >= 2) {
+                handleSeekBarChange(parseFloat(e.target.value));
+              }
+            }}
+            aria-label="Live stream progress"
+            className={`flex-1 min-w-0 h-1.5 rounded-full appearance-none cursor-pointer ${themeStyles.sliderTrack}`}
+          />
+
+          <span className="text-[10px] font-bold tabular-nums text-zinc-300 shrink-0">
+            {formatTimeOffset(seekRange.current)}
+          </span>
+        </div>
+
+        {/* Row 2: Centered Unified Transport + Quality + Volume + CC + Fullscreen Controls */}
+        <div className="relative z-10 w-full flex flex-wrap items-center justify-center gap-2">
+          {/* Transport Cluster: Prev / Play-Pause / Next */}
+          <div className="flex items-center justify-center gap-1.5 shrink-0">
+            {prevChannel && (
+              <button
+                type="button"
+                onClick={() => surfToChannel(prevChannel)}
+                className={`flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg border transition cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.hudBtn} ${themeStyles.focusRing}`}
+                title={`Previous: ${prevChannel.title}`}
+                aria-label="Previous Channel"
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5 sm:w-4 sm:h-4">
+                  <path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
+                </svg>
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-tour="player-play-pause"
+              onClick={togglePlayPause}
+              className={`flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg transition active:scale-95 cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.primaryBtn} ${themeStyles.focusRing}`}
+              title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+            >
+              {isPlaying ? (
+                <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5 sm:w-4 sm:h-4">
+                  <rect x="6" y="5" width="4" height="14" rx="1" />
+                  <rect x="14" y="5" width="4" height="14" rx="1" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5 sm:w-4 sm:h-4 ml-0.5">
+                  <path d="M6 4.75a1.25 1.25 0 0 1 1.9-.1l11.25 7.25a1.25 1.25 0 0 1 0 2.1L7.9 21.25A1.25 1.25 0 0 1 6 20.2V4.75Z" />
+                </svg>
+              )}
+            </button>
+
+            {nextChannel && (
+              <button
+                type="button"
+                onClick={() => surfToChannel(nextChannel)}
+                className={`flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg border transition cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.hudBtn} ${themeStyles.focusRing}`}
+                title={`Next: ${nextChannel.title}`}
+                aria-label="Next Channel"
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" className="w-3.5 h-3.5 sm:w-4 sm:h-4">
+                  <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
+                </svg>
+              </button>
+            )}
+          </div>
+
+          {/* Quality Selector (480p / 720p / 1080p / Auto) with HD Settings Icon */}
           <div
             data-tour="player-quality"
-            className={`flex items-center rounded-lg border px-1.5 sm:px-2 ${
+            className={`flex items-center gap-1 rounded-lg border px-2 ${
               largeButtons ? 'h-10 sm:h-11' : 'h-8 sm:h-9'
-            } max-w-[92px] sm:max-w-[132px] overflow-hidden shrink-0 ${themeStyles.hudSelectBox}`}
+            } max-w-[116px] sm:max-w-[144px] overflow-hidden shrink-0 ${themeStyles.hudSelectBox}`}
+            title="Stream Quality (480p / 720p / 1080p / Auto)"
           >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className={`w-3.5 h-3.5 shrink-0 ${themeStyles.hudAccentIcon}`}
+            >
+              <rect x="2" y="5" width="20" height="14" rx="2" />
+              <path d="M7 9v6M11 9v6M7 12h4M15 9h1.5a2 2 0 0 1 0 6H15V9z" />
+            </svg>
             <select
               value={selectedQuality}
               onChange={handleQualityChange}
               aria-label="Stream Quality"
-              className="w-full min-w-0 truncate bg-transparent text-[10px] sm:text-[11px] font-bold text-white focus:outline-none cursor-pointer"
+              className="w-full min-w-0 truncate bg-transparent text-[10.5px] sm:text-[11px] font-extrabold text-white focus:outline-none cursor-pointer"
             >
               <option value={-1} className={themeStyles.optionBg}>
                 Auto
@@ -1754,93 +1955,36 @@ function LivePlayerComponent() {
               ))}
             </select>
           </div>
-        )}
 
-        <button
-          type="button"
-          onClick={cycleAspectMode}
-          className={`inline-flex items-center justify-center rounded-lg border px-2 ${
-            largeButtons ? 'h-10 sm:h-11' : 'h-8 sm:h-9'
-          } text-[10px] font-bold uppercase tracking-wider whitespace-nowrap shrink-0 transition cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.hudBtn} ${themeStyles.focusRing}`}
-          title="Aspect Ratio: Fit / Fill / Stretch (A)"
-        >
-          {aspectLabel}
-        </button>
-
-        <div
-          data-tour="player-volume"
-          className={`relative flex items-center gap-1.5 rounded-lg border px-1 ${
-            largeButtons ? 'h-10 sm:h-11' : 'h-8 sm:h-9'
-          } shrink-0 ${themeStyles.hudSelectBox}`}
-          onMouseEnter={() => setShowVolumeSlider(true)}
-          onMouseLeave={() => setShowVolumeSlider(false)}
-        >
+          {/* Aspect Fit / Fill / Stretch */}
           <button
             type="button"
-            onClick={toggleMute}
-            className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-md hover:bg-white/10 transition cursor-pointer focus:outline-none"
-            title={isMuted || volume === 0 ? 'Unmute (M)' : 'Mute (M)'}
-            aria-label="Toggle Mute"
+            onClick={cycleAspectMode}
+            className={`inline-flex items-center justify-center rounded-lg border px-2.5 ${
+              largeButtons ? 'h-10 sm:h-11' : 'h-8 sm:h-9'
+            } text-[10px] font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0 transition cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.hudBtn} ${themeStyles.focusRing}`}
+            title="Aspect Ratio: Fit / Fill / Stretch (A)"
           >
-            {isMuted || volume === 0 ? (
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-red-400"
-              >
-                <path d="M11 5 6 9H2v6h4l5 4V5Z" />
-                <line x1="22" y1="9" x2="16" y2="15" />
-                <line x1="16" y1="9" x2="22" y2="15" />
-              </svg>
-            ) : (
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${themeStyles.hudAccentIcon}`}
-              >
-                <path d="M11 5 6 9H2v6h4l5 4V5Z" />
-                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                {volume > 0.5 && (
-                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-                )}
-              </svg>
-            )}
+            {aspectLabel}
           </button>
 
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.05"
-            value={isMuted ? 0 : volume}
-            onChange={(e) => {
-              const newVol = parseFloat(e.target.value);
-              setVolume(newVol);
-              setIsMuted(newVol === 0);
-              if (newVol > 0) setPreviousVolume(newVol);
-            }}
-            className={`hidden sm:inline-block w-16 md:w-20 h-1 rounded-lg appearance-none cursor-pointer transition-all ${
-              themeStyles.sliderTrack
-            }`}
-            aria-label="Volume"
-          />
-        </div>
-
-        {canUsePiP && (
+          {/* Closed Captions (CC) Icon */}
           <button
             type="button"
-            onClick={() => void handleTogglePiP()}
-            className={`hidden md:flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg border transition cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.hudBtn} ${themeStyles.focusRing}`}
-            title="Picture-in-Picture"
-            aria-label="Picture-in-Picture"
+            onClick={handleToggleCaptions}
+            className={`flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg border transition cursor-pointer focus:outline-none focus:ring-2 ${
+              captionsEnabled
+                ? themeStyles.btnPinned
+                : captionsAvailable
+                  ? themeStyles.hudBtn
+                  : `${themeStyles.hudBtn} opacity-65`
+            } ${themeStyles.focusRing}`}
+            title={
+              captionsAvailable
+                ? `Captions: ${captionLabel} (Tap to toggle)`
+                : 'Closed Captions (none on this stream)'
+            }
+            aria-label="Toggle Closed Captions"
           >
             <svg
               viewBox="0 0 24 24"
@@ -1851,83 +1995,146 @@ function LivePlayerComponent() {
               strokeLinejoin="round"
               className="w-4 h-4"
             >
-              <rect x="2" y="4" width="20" height="16" rx="2" />
-              <rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor" />
+              <rect x="2" y="5" width="20" height="14" rx="2" />
+              <path d="M10 10.2a2 2 0 1 0 0 3.6" />
+              <path d="M16.5 10.2a2 2 0 1 0 0 3.6" />
             </svg>
           </button>
-        )}
 
-        <button
-          type="button"
-          data-tour="player-fullscreen"
-          onClick={toggleFullscreen}
-          className={`flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg border transition cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.hudBtn} ${themeStyles.focusRing}`}
-          title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
-          aria-label="Fullscreen Toggle"
-        >
-          {isFullscreen ? (
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="w-3.5 h-3.5 sm:w-4 sm:h-4"
+          {/* Mute Icon + Always-Available Volume Slider */}
+          <div
+            data-tour="player-volume"
+            className={`relative flex items-center gap-1.5 rounded-lg border px-2 ${
+              largeButtons ? 'h-10 sm:h-11' : 'h-8 sm:h-9'
+            } shrink-0 ${themeStyles.hudSelectBox}`}
+          >
+            <button
+              type="button"
+              onClick={toggleMute}
+              className="flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-md hover:bg-white/10 transition cursor-pointer focus:outline-none shrink-0"
+              title={isMuted || volume === 0 ? 'Unmute (M)' : 'Mute (M)'}
+              aria-label="Toggle Mute"
             >
-              <path d="M8 3v3a2 2 0 0 1-2 2H3" />
-              <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
-              <path d="M3 16h3a2 2 0 0 1 2 2v3" />
-              <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
-            </svg>
-          ) : (
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="w-3.5 h-3.5 sm:w-4 sm:h-4"
+              {isMuted || volume === 0 ? (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-red-400"
+                >
+                  <path d="M11 5 6 9H2v6h4l5 4V5Z" />
+                  <line x1="22" y1="9" x2="16" y2="15" />
+                  <line x1="16" y1="9" x2="22" y2="15" />
+                </svg>
+              ) : (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${themeStyles.hudAccentIcon}`}
+                >
+                  <path d="M11 5 6 9H2v6h4l5 4V5Z" />
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                  {volume > 0.5 && (
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                  )}
+                </svg>
+              )}
+            </button>
+
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={isMuted ? 0 : volume}
+              onChange={(e) => {
+                const newVol = parseFloat(e.target.value);
+                setVolume(newVol);
+                setIsMuted(newVol === 0);
+                if (newVol > 0) setPreviousVolume(newVol);
+              }}
+              className={`w-16 sm:w-20 md:w-24 h-1.5 rounded-lg appearance-none cursor-pointer transition-all ${
+                themeStyles.sliderTrack
+              }`}
+              aria-label="Volume"
+            />
+          </div>
+
+          {canUsePiP && !isFullscreen && (
+            <button
+              type="button"
+              onClick={() => void handleTogglePiP()}
+              className={`hidden md:flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg border transition cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.hudBtn} ${themeStyles.focusRing}`}
+              title="Picture-in-Picture"
+              aria-label="Picture-in-Picture"
             >
-              <path d="M15 3h6v6" />
-              <path d="M9 21H3v-6" />
-              <path d="M21 3l-7 7" />
-              <path d="M3 21l7-7" />
-            </svg>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="w-4 h-4"
+              >
+                <rect x="2" y="4" width="20" height="16" rx="2" />
+                <rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor" />
+              </svg>
+            </button>
           )}
-        </button>
 
-        {isFloatingOverlay && (
+          {/* Fullscreen / Exit Fullscreen Icon */}
           <button
             type="button"
-            onClick={() => {
-              if (document.fullscreenElement) {
-                document.exitFullscreen().catch(() => {});
-              }
-              setShowControls(false);
-            }}
+            data-tour="player-fullscreen"
+            onClick={toggleFullscreen}
             className={`flex ${hudBtnSize} shrink-0 items-center justify-center rounded-lg border transition cursor-pointer focus:outline-none focus:ring-2 ${themeStyles.hudBtn} ${themeStyles.focusRing}`}
-            title="Hide Controls"
-            aria-label="Hide Controls"
+            title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
+            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
           >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="w-3.5 h-3.5 sm:w-4 sm:h-4"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
+            {isFullscreen ? (
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="w-4 h-4"
+              >
+                <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+                <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+                <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+                <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+              </svg>
+            ) : (
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="w-4 h-4"
+              >
+                <path d="M15 3h6v6" />
+                <path d="M9 21H3v-6" />
+                <path d="M21 3l-7 7" />
+                <path d="M3 21l7-7" />
+              </svg>
+            )}
           </button>
-        )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div
@@ -2249,7 +2456,18 @@ function LivePlayerComponent() {
                     autoPlay
                     playsInline
                     controls={false}
-                    onClick={isSplitActive ? undefined : togglePlayPause}
+                    onClick={
+                      isSplitActive
+                        ? undefined
+                        : () => {
+                            if (isFullscreen) {
+                              if (showControls) setShowControls(false);
+                              else revealControlsTemporarily();
+                            } else {
+                              togglePlayPause();
+                            }
+                          }
+                    }
                     className={`w-full h-full ${videoFitClass} bg-black cursor-pointer`}
                   />
 
@@ -2402,10 +2620,10 @@ function LivePlayerComponent() {
               </div>
             )}
 
-            {/* Floating Bottom HUD (Non-Fullscreen lg+ screens only — ZERO overlays over video in Fullscreen!) */}
-            {!isFullscreen && (
+            {/* Auto-Hiding Bottom Player Controls in Fullscreen (Progress, Play/Pause, Next, Quality, Volume, CC, Exit FS) */}
+            {isFullscreen && (
               <div
-                className={`hidden lg:block absolute inset-x-0 bottom-0 z-20 pt-10 pb-3 px-3 sm:px-4 bg-gradient-to-t from-black/95 via-black/60 to-transparent transition-opacity duration-300 ${
+                className={`block absolute inset-x-0 bottom-0 z-20 pt-10 pb-3 px-3 sm:px-5 bg-gradient-to-t from-black/92 via-black/55 to-transparent transition-opacity duration-300 ${
                   showControls
                     ? 'opacity-100 pointer-events-auto'
                     : 'opacity-0 pointer-events-none'
@@ -2473,9 +2691,9 @@ function LivePlayerComponent() {
             )}
           </div>
 
-          {/* Sleek Docked Controls on Phones & Tablets (< lg, non-fullscreen) */}
+          {/* Centered Docked Controls Below Video (All Non-Fullscreen Viewports) */}
           {!isFullscreen && (
-            <div className="lg:hidden w-full">
+            <div className="w-full">
               {renderControlsBar(false)}
             </div>
           )}
