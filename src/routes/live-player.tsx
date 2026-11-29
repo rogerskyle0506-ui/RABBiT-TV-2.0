@@ -33,6 +33,12 @@ import { getChannelDescription } from '@/lib/channel-descriptions';
 import { AppWallpaper } from '@/components/AppWallpaper';
 import { bgAudio } from '@/lib/background-audio';
 import { LiveMiniGuide, type MiniGuideMode } from '@/components/LiveMiniGuide';
+import { buildStreamStatusKey } from '@/lib/stream-status';
+import {
+  StreamStatusOverlay,
+  StreamStatusActionBar,
+} from '@/components/StreamStatusOverlay';
+import { usePlaybackKeepAlive } from '@/lib/playback-keepalive';
 
 const IMG_LP_BUTTON_WRAPPER =
   'https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-wrapper-background.jpg';
@@ -894,12 +900,32 @@ function LivePlayerComponent() {
 
   useEffect(() => {
     const handleFullscreenChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
+      setIsFullscreen(
+        Boolean(
+          document.fullscreenElement ||
+            (document as any).webkitFullscreenElement
+        )
+      );
     };
     document.addEventListener('fullscreenchange', handleFullscreenChange);
-    return () =>
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    return () => {
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+    };
   }, []);
+
+  // Keep screensaver suppressed whenever Live TV is actively playing (fullscreen OR non-fullscreen)
+  usePlaybackKeepAlive({
+    active: streamStatus === 'live' && isPlaying,
+    source: 'live-video',
+    videoRef,
+  });
+
+  const liveStreamStatusKey = useMemo(
+    () => buildStreamStatusKey({ mediaKind: 'livetv', id: resolvedChannelId }),
+    [resolvedChannelId]
+  );
 
   const toggleFullscreen = useCallback(() => {
     if (!playerContainerRef.current) return;
@@ -2160,21 +2186,38 @@ function LivePlayerComponent() {
           <div
             ref={playerContainerRef}
             data-tour="video-player"
-            onMouseMove={revealControlsTemporarily}
-            onTouchStart={revealControlsTemporarily}
-            className={`rabtv-lp-video-shell w-full relative flex items-center justify-center rounded-2xl overflow-hidden bg-black border ${
-              isSplitActive
-                ? 'min-h-[300px] sm:min-h-[380px] md:aspect-[21/9]'
-                : 'aspect-video'
-            } max-h-[76dvh] box-border group select-none ${
-              themeStyles.playerFrame
-            } ${glowOff ? 'shadow-xl' : themeStyles.playerGlow}`}
+            onMouseMove={(e) => {
+              if (e.nativeEvent?.isTrusted) revealControlsTemporarily();
+            }}
+            onTouchStart={(e) => {
+              if (e.nativeEvent?.isTrusted) revealControlsTemporarily();
+            }}
+            style={isFullscreen ? { padding: 0 } : undefined}
+            className={`${isFullscreen ? 'w-screen h-screen rounded-none border-0' : 'rabtv-lp-video-shell w-full rounded-2xl border max-h-[76dvh]'} relative flex items-center justify-center overflow-hidden bg-black ${
+              isFullscreen
+                ? ''
+                : isSplitActive
+                  ? 'min-h-[300px] sm:min-h-[380px] md:aspect-[21/9]'
+                  : 'aspect-video'
+            } box-border group select-none ${
+              isFullscreen ? '' : themeStyles.playerFrame
+            } ${isFullscreen || glowOff ? 'shadow-none' : themeStyles.playerGlow}`}
           >
-            <div
-              className="rabtv-lp-video-frame-art"
-              aria-hidden="true"
-              style={{ backgroundImage: `url(${IMG_LP_OVERLAY_FRAME})` }}
-            />
+            {!isFullscreen && (
+              <div
+                className="rabtv-lp-video-frame-art"
+                aria-hidden="true"
+                style={{ backgroundImage: `url(${IMG_LP_OVERLAY_FRAME})` }}
+              />
+            )}
+            {!isFullscreen && (
+              <StreamStatusOverlay
+                mediaKey={liveStreamStatusKey}
+                mediaKind="livetv"
+                title={title || 'Live Channel'}
+                serverLabel={activeMirrorLabel || 'Primary'}
+              />
+            )}
             {safePrimaryUrl ? (
               <div
                 className={
@@ -2308,7 +2351,7 @@ function LivePlayerComponent() {
             )}
 
             {/* Minimal Top Watermark Overlay (Desktop / Fullscreen Live Only) */}
-            {streamStatus === 'live' && !isSplitActive && (
+            {streamStatus === 'live' && !isSplitActive && !isFullscreen && (
               <div
                 className={`absolute inset-x-3 top-3 z-20 flex items-center justify-between gap-2 pointer-events-none transition-opacity duration-300 ${
                   showControls ? 'opacity-100' : 'opacity-0'
@@ -2359,18 +2402,18 @@ function LivePlayerComponent() {
               </div>
             )}
 
-            {/* Floating Bottom HUD (Fullscreen or lg+ screens) */}
-            <div
-              className={`${
-                isFullscreen ? 'block' : 'hidden lg:block'
-              } absolute inset-x-0 bottom-0 z-20 pt-10 pb-3 px-3 sm:px-4 bg-gradient-to-t from-black/95 via-black/60 to-transparent transition-opacity duration-300 ${
-                showControls
-                  ? 'opacity-100 pointer-events-auto'
-                  : 'opacity-0 pointer-events-none'
-              }`}
-            >
-              {renderControlsBar(true)}
-            </div>
+            {/* Floating Bottom HUD (Non-Fullscreen lg+ screens only — ZERO overlays over video in Fullscreen!) */}
+            {!isFullscreen && (
+              <div
+                className={`hidden lg:block absolute inset-x-0 bottom-0 z-20 pt-10 pb-3 px-3 sm:px-4 bg-gradient-to-t from-black/95 via-black/60 to-transparent transition-opacity duration-300 ${
+                  showControls
+                    ? 'opacity-100 pointer-events-auto'
+                    : 'opacity-0 pointer-events-none'
+                }`}
+              >
+                {renderControlsBar(true)}
+              </div>
+            )}
 
             {/* Clean Offline Recovery Overlay */}
             {streamStatus === 'offline' && (
@@ -2437,6 +2480,14 @@ function LivePlayerComponent() {
             </div>
           )}
         </div>
+
+        {/* Universal Community Stream Status Bar (Report Down / Mark Working) */}
+        <StreamStatusActionBar
+          mediaKey={liveStreamStatusKey}
+          mediaKind="livetv"
+          title={title || 'Live Channel'}
+          serverLabel={activeMirrorLabel || 'Primary'}
+        />
 
         {/* Broadcast Info Card (Studio Camera & Mic Plate) */}
         <div
