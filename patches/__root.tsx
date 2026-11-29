@@ -67,6 +67,11 @@ import {
   getDefaultHeartbeatStationUrl,
 } from "@/components/sidebar";
 import { bgAudio } from "@/lib/background-audio";
+import {
+  initBackgroundKeepAlive,
+  syncBackgroundRadioState,
+  sendBackgroundSystemNotification,
+} from "@/lib/background-keepalive";
 import "@/styles.css";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { checkForAppUpdates } from "@/lib/updater";
@@ -1465,18 +1470,51 @@ function RootComponent() {
     }
   }, []);
 
-  // Background lobby audio lifecycle synced with ActivationModal, SplashIntro & route
+  // Initialize native Android always-alive background service, MediaSession & Back-to-minimize
   useEffect(() => {
-    if (
+    if (showFirstStartModal) return;
+    const cleanup = initBackgroundKeepAlive({
+      onMediaPlay: () => {
+        setBgMusicState("playing");
+        try {
+          localStorage.setItem("rabtv_bg_music_state", "playing");
+        } catch {
+          // ignore
+        }
+        bgAudio.play();
+        syncBackgroundRadioState(true);
+      },
+      onMediaPause: () => {
+        setBgMusicState("paused");
+        try {
+          localStorage.setItem("rabtv_bg_music_state", "paused");
+        } catch {
+          // ignore
+        }
+        bgAudio.pause();
+        syncBackgroundRadioState(false);
+      },
+    });
+    return cleanup;
+  }, [showFirstStartModal]);
+
+  // Background lobby audio lifecycle synced with ActivationModal, SplashIntro, route & native Foreground Service
+  useEffect(() => {
+    const shouldPauseRadio =
       showFirstStartModal ||
       showSplashIntro ||
       pathname.includes("details") ||
       pathname.includes("watch") ||
-      pathname.includes("player")
-    ) {
+      pathname.includes("player");
+
+    if (shouldPauseRadio) {
       bgAudio.pause();
+      syncBackgroundRadioState(false);
     } else if (bgMusicState === "playing") {
       bgAudio.play();
+      syncBackgroundRadioState(true);
+    } else {
+      syncBackgroundRadioState(false);
     }
   }, [showFirstStartModal, showSplashIntro, pathname, bgMusicState]);
 
@@ -1501,7 +1539,6 @@ function RootComponent() {
     window.addEventListener("keydown", startAudio, { once: true });
 
     return () => {
-      bgAudio.pause();
       window.removeEventListener("click", startAudio);
       window.removeEventListener("keydown", startAudio);
     };
@@ -1788,9 +1825,9 @@ function RootComponent() {
       }
     });
 
-    // 2. Poll ETag-cached activation_requests.json so Admin's pushed key pops immediately
+    // 2. Poll ETag-cached activation_requests.json even while minimized so Admin's replies & keys notify immediately
     const checkReplies = async () => {
-      if (cancelled || document.hidden) return;
+      if (cancelled) return;
       try {
         const all = await fetchActivationThreads({ force: false, maxAgeMs: 12000 });
         if (cancelled) return;
@@ -1801,12 +1838,16 @@ function RootComponent() {
           if (latestAdmin.id !== prevSeen) {
             localStorage.setItem(seenKey, latestAdmin.id);
             playCustomerReplyPing();
+            const alertText = latestAdmin.deliveredKey
+              ? "🔑 Rabbit pushed your Lifetime Key! Tap to activate."
+              : `🐰 Reply from Rabbit: ${latestAdmin.text.slice(0, 80)}`;
             setTrialReplyAlert({
-              text: latestAdmin.deliveredKey
-                ? "🔑 Rabbit pushed your Lifetime Key! Tap to activate."
-                : `🐰 Reply from Rabbit: ${latestAdmin.text.slice(0, 64)}`,
+              text: alertText,
               hasKey: Boolean(latestAdmin.deliveredKey),
             });
+            if (document.hidden) {
+              void sendBackgroundSystemNotification("🐰 RABBiT TV Reply", alertText);
+            }
           }
         }
       } catch {
@@ -1844,9 +1885,50 @@ function RootComponent() {
         // silent
       }
     }, 3500);
+
+    // Continuous background poller for Admin while app is open OR minimized
+    const adminBgSeenKey = "rabtv_admin_bg_last_notified_v1";
+    const pollAdminBackgroundAlerts = async () => {
+      if (cancelled) return;
+      try {
+        const threads = await fetchActivationThreads({ force: false, maxAgeMs: 22000 });
+        if (cancelled) return;
+        const unread = threads.filter((t) => !t.closed && t.unreadByAdmin);
+        if (unread.length > 0) {
+          const newest = [...unread].sort(
+            (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+          )[0];
+          const sig = `${newest.id}:${newest.updatedAt}:${unread.length}`;
+          const prevSig = localStorage.getItem(adminBgSeenKey) || "";
+          if (sig !== prevSig) {
+            localStorage.setItem(adminBgSeenKey, sig);
+            setAdminStartupCatchup((prev) => ({
+              unreadChats: unread.length,
+              flaggedTrials: prev?.flaggedTrials || 0,
+            }));
+            if (document.hidden) {
+              const lastMsg = newest.messages?.[newest.messages.length - 1]?.text || "New customer message";
+              void sendBackgroundSystemNotification(
+                `👑 RABBiT TV Inbox (${unread.length} Unread)`,
+                `${newest.requesterName || "Customer"}: ${lastMsg.slice(0, 90)}`
+              );
+            }
+          }
+        }
+      } catch {
+        // silent
+      }
+    };
+
+    const adminPollInterval = window.setInterval(
+      () => void pollAdminBackgroundAlerts(),
+      30000
+    );
+
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      window.clearInterval(adminPollInterval);
     };
   }, [isAdmin, showFirstStartModal]);
 
@@ -1889,8 +1971,10 @@ function RootComponent() {
     }
     if (state === "playing") {
       bgAudio.play();
+      syncBackgroundRadioState(true);
     } else {
       bgAudio.pause();
+      syncBackgroundRadioState(false);
     }
   };
 
