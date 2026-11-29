@@ -1083,8 +1083,13 @@ export async function syncRemoteChannelOverrides(
   force = false
 ): Promise<LiveFeedService[]> {
   if (!force) {
-    const cached = loadCachedRemoteOverrides();
-    if (cached.length > 0) return cached;
+    loadCachedRemoteOverrides();
+    if (
+      remoteOverridesMem &&
+      Date.now() - remoteOverridesMem.fetchedAt < REMOTE_OVERRIDES_TTL_MS
+    ) {
+      return remoteOverridesMem.channels;
+    }
   }
   if (!isGistConfigured()) return [];
   if (remoteSyncInFlight && !force) return remoteSyncInFlight;
@@ -1138,14 +1143,18 @@ export async function syncRemoteChannelOverrides(
         }))
         .filter((item) => item.channelId.length > 0);
 
+      const prevSerialized = JSON.stringify(remoteOverridesMem?.channels || []);
+      const nextSerialized = JSON.stringify(sanitized);
       const entry: RemoteOverrideCache = {
         fetchedAt: Date.now(),
         channels: sanitized,
       };
       remoteOverridesMem = entry;
       safeWriteStorage(REMOTE_OVERRIDES_CACHE_KEY, entry);
-      invalidateCatalogCache();
-      dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
+      if (prevSerialized !== nextSerialized) {
+        invalidateCatalogCache();
+        dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
+      }
       return sanitized;
     } catch {
       return loadCachedRemoteOverrides();
@@ -1387,20 +1396,26 @@ export async function probeStreamWithLatency(
     latencyMs: number;
   }> => {
     const isLowRam = getHardwareLimits().effectiveMode === "low";
-    const timeoutMs = isLowRam ? 2600 : 3600;
+    const timeoutMs = isLowRam ? 2000 : 2800;
     const startedAt = Date.now();
 
     const controller = new AbortController();
-    const onParentAbort = () => controller.abort();
-    signal?.addEventListener("abort", onParentAbort, { once: true });
-
     let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    let resolveFallback: ((val: { health: ChannelHealth; latencyMs: number }) => void) | null = null;
+
     const timeoutFallback = new Promise<{ health: ChannelHealth; latencyMs: number }>((resolve) => {
+      resolveFallback = resolve;
       hardTimer = setTimeout(() => {
-        controller.abort();
+        try { controller.abort(); } catch {}
         resolve({ health: "offline", latencyMs: Date.now() - startedAt });
       }, timeoutMs);
     });
+
+    const onParentAbort = () => {
+      try { controller.abort(); } catch {}
+      resolveFallback?.({ health: "checking", latencyMs: Date.now() - startedAt });
+    };
+    signal?.addEventListener("abort", onParentAbort, { once: true });
 
     const doFetch = async (): Promise<{ health: ChannelHealth; latencyMs: number }> => {
       try {
@@ -1418,10 +1433,10 @@ export async function probeStreamWithLatency(
           if (cleanUrl.toLowerCase().includes(".m3u8")) {
             const contentType = (res.headers.get("content-type") || "").toLowerCase();
             if (contentType.includes("text/html")) {
-              try { await res.body?.cancel(); } catch {}
+              void res.body?.cancel().catch(() => {});
               return { health: "offline", latencyMs };
             }
-            // Read only the first chunk via ReadableStream so live feeds never stall on res.text()
+            // Read only the first chunk via ReadableStream (non-blocking cancel prevents WebView stalls)
             try {
               const reader = res.body?.getReader();
               if (reader) {
@@ -1438,11 +1453,11 @@ export async function probeStreamWithLatency(
               // If chunk read fails, HTTP 200 is still healthy
             }
           } else {
-            try { await res.body?.cancel(); } catch {}
+            void res.body?.cancel().catch(() => {});
           }
           return { health: "online", latencyMs };
         }
-        try { await res.body?.cancel(); } catch {}
+        void res.body?.cancel().catch(() => {});
         if (res.status === 401 || res.status === 403) {
           return { health: "unknown", latencyMs };
         }
@@ -2534,7 +2549,7 @@ export async function syncDynamicLiveChannels(
   if (!dynamicHydratedFromIdb) {
     dynamicHydratedFromIdb = true;
     const fromIdb = await readDynamicChannelsFromIdb();
-    if (fromIdb && fromIdb.length > 0) {
+    if (fromIdb && fromIdb.length > 0 && fromIdb.length !== dynamicScrapedMem.length) {
       dynamicScrapedMem = fromIdb;
       invalidateCatalogCache();
       dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
