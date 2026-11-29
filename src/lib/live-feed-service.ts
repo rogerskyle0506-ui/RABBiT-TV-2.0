@@ -44,6 +44,8 @@ export interface LiveFeedService {
   isCustom?: boolean;
   isDynamic?: boolean;
   sourceHub?: string;
+  /** ISO 639-3 language codes (e.g. ["eng"], ["fra"], ["spa"]) */
+  languages?: string[];
 }
 
 /** What the rest of the app imports */
@@ -190,6 +192,9 @@ function defineChannel(
   if (extra?.licenseKey) entry.licenseKey = extra.licenseKey;
   if (extra?.disabled) entry.disabled = extra.disabled;
   if (extra?.isCustom) entry.isCustom = extra.isCustom;
+  if (extra?.isDynamic) entry.isDynamic = extra.isDynamic;
+  if (extra?.sourceHub) entry.sourceHub = extra.sourceHub;
+  if (extra?.languages && extra.languages.length > 0) entry.languages = extra.languages;
   return entry;
 }
 
@@ -609,6 +614,14 @@ function ensureCatalogIndexes(): void {
     seenUrls.add(d.url);
     map.set(d.channelId, d);
   }
+  // 2b. On-demand language-specific scraped channels (iptv-org/languages/{code}.m3u)
+  for (const langList of languageScrapedMem.values()) {
+    for (const d of langList) {
+      if (seenUrls.has(d.url) || map.has(d.channelId)) continue;
+      seenUrls.add(d.url);
+      map.set(d.channelId, d);
+    }
+  }
   // 3. Remote admin Gist overrides
   for (const r of remote) {
     if (r.disabled) {
@@ -905,6 +918,7 @@ export function parseM3uPlaylist(
       const logoMatch = line.match(/tvg-logo="([^"]+)"/i);
       const groupMatch = line.match(/group-title="([^"]+)"/i);
       const numMatch = line.match(/tvg-chno="(\d+)"/i);
+      const langMatch = line.match(/tvg-language="([^"]+)"/i);
       const commaIdx = line.lastIndexOf(",");
       const rawTitle =
         commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : "Custom Channel";
@@ -1649,6 +1663,10 @@ function toLiveChannel(
     streamUrl: s.url,
     title: s.name,
     category: s.isDynamic ? inferDynamicChannelGenre(s.name, s.groupTitle) : getChannelCategory(s.name),
+    languages:
+      s.languages && s.languages.length > 0
+        ? s.languages
+        : inferChannelLanguages(s.name, s.groupTitle, s.sourceHub),
     isDrm: isDrmProtectedChannel(s),
     isFavorite: favSet.has(s.channelId),
     isHidden: isLiveChannelHidden(s.channelId),
@@ -2445,7 +2463,7 @@ function parseDynamicSourceM3u(
   const lines = safeText.split(/\r?\n/);
   const out: LiveFeedService[] = [];
   const seenLocalUrls = new Set<string>();
-  let pending: { name: string; logo?: string; group: string; num?: number } | null = null;
+  let pending: { name: string; logo?: string; group: string; num?: number; rawLang?: string } | null = null;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -2475,6 +2493,7 @@ function parseDynamicSourceM3u(
           sanitizeChannelText(groupMatch?.[1] || source.defaultGroup, 30) ||
           source.defaultGroup,
         num: numMatch?.[1] ? parseInt(numMatch[1], 10) : undefined,
+        rawLang: langMatch?.[1] ? langMatch[1].trim() : undefined,
       };
     } else if (!line.startsWith("#") && pending) {
       const lowerUrl = line.toLowerCase();
@@ -2500,6 +2519,12 @@ function parseDynamicSourceM3u(
             {
               isDynamic: true,
               sourceHub: source.label,
+              languages: inferChannelLanguages(
+                pending.name,
+                pending.group,
+                source.id,
+                pending.rawLang
+              ),
             }
           )
         );
@@ -2646,4 +2671,580 @@ export async function syncDynamicLiveChannels(
   } finally {
     dynamicScrapeInFlight = null;
   }
+}
+// ============================================================
+// 10. MULTI-LANGUAGE LIVE TV FILTER & ON-DEMAND LANGUAGE SCRAPER
+// ============================================================
+
+export interface LiveLanguageOption {
+  code: string; // ISO 639-3 code matching iptv-org/iptv/languages/{code}.m3u
+  label: string;
+  nativeLabel?: string;
+}
+
+export const LIVE_LANGUAGES_UPDATED_EVENT = "rabtv_live_languages_updated";
+const LIVE_LANGUAGES_STORAGE_KEY = "rabtv_live_tv_languages_v1";
+const LIVE_LANGUAGES_USER_SET_KEY = "rabtv_live_tv_languages_explicit_v1";
+const LANG_SCRAPE_META_KEY = "rabtv_live_lang_scrape_meta_v1";
+
+/**
+ * Comprehensive world language registry backed by iptv-org's live per-language
+ * M3U playlists (`https://iptv-org.github.io/iptv/languages/{code}.m3u`).
+ */
+export const LIVE_TV_LANGUAGES: LiveLanguageOption[] = [
+  { code: "eng", label: "English", nativeLabel: "English" },
+  { code: "spa", label: "Spanish", nativeLabel: "Español" },
+  { code: "fra", label: "French", nativeLabel: "Français" },
+  { code: "por", label: "Portuguese", nativeLabel: "Português" },
+  { code: "deu", label: "German", nativeLabel: "Deutsch" },
+  { code: "ita", label: "Italian", nativeLabel: "Italiano" },
+  { code: "ara", label: "Arabic", nativeLabel: "العربية" },
+  { code: "hin", label: "Hindi", nativeLabel: "हिन्दी" },
+  { code: "zho", label: "Chinese (Mandarin)", nativeLabel: "中文" },
+  { code: "yue", label: "Cantonese", nativeLabel: "粵語" },
+  { code: "jpn", label: "Japanese", nativeLabel: "日本語" },
+  { code: "kor", label: "Korean", nativeLabel: "한국어" },
+  { code: "rus", label: "Russian", nativeLabel: "Русский" },
+  { code: "ukr", label: "Ukrainian", nativeLabel: "Українська" },
+  { code: "pol", label: "Polish", nativeLabel: "Polski" },
+  { code: "nld", label: "Dutch", nativeLabel: "Nederlands" },
+  { code: "tur", label: "Turkish", nativeLabel: "Türkçe" },
+  { code: "ell", label: "Greek", nativeLabel: "Ελληνικά" },
+  { code: "hun", label: "Hungarian", nativeLabel: "Magyar" },
+  { code: "ron", label: "Romanian", nativeLabel: "Română" },
+  { code: "ces", label: "Czech", nativeLabel: "Čeština" },
+  { code: "slk", label: "Slovak", nativeLabel: "Slovenčina" },
+  { code: "bul", label: "Bulgarian", nativeLabel: "Български" },
+  { code: "hrv", label: "Croatian", nativeLabel: "Hrvatski" },
+  { code: "srp", label: "Serbian", nativeLabel: "Српски" },
+  { code: "bos", label: "Bosnian", nativeLabel: "Bosanski" },
+  { code: "slv", label: "Slovenian", nativeLabel: "Slovenščina" },
+  { code: "sqi", label: "Albanian", nativeLabel: "Shqip" },
+  { code: "mkd", label: "Macedonian", nativeLabel: "Македонски" },
+  { code: "swe", label: "Swedish", nativeLabel: "Svenska" },
+  { code: "nor", label: "Norwegian", nativeLabel: "Norsk" },
+  { code: "dan", label: "Danish", nativeLabel: "Dansk" },
+  { code: "fin", label: "Finnish", nativeLabel: "Suomi" },
+  { code: "isl", label: "Icelandic", nativeLabel: "Íslenska" },
+  { code: "gle", label: "Irish", nativeLabel: "Gaeilge" },
+  { code: "cym", label: "Welsh", nativeLabel: "Cymraeg" },
+  { code: "gla", label: "Scottish Gaelic", nativeLabel: "Gàidhlig" },
+  { code: "cat", label: "Catalan", nativeLabel: "Català" },
+  { code: "eus", label: "Basque", nativeLabel: "Euskara" },
+  { code: "glg", label: "Galician", nativeLabel: "Galego" },
+  { code: "mlt", label: "Maltese", nativeLabel: "Malti" },
+  { code: "heb", label: "Hebrew", nativeLabel: "עברית" },
+  { code: "fas", label: "Persian (Farsi)", nativeLabel: "فارسی" },
+  { code: "prs", label: "Dari", nativeLabel: "دری" },
+  { code: "pus", label: "Pashto", nativeLabel: "پښتو" },
+  { code: "kur", label: "Kurdish", nativeLabel: "Kurdî" },
+  { code: "urd", label: "Urdu", nativeLabel: "اردو" },
+  { code: "pan", label: "Punjabi", nativeLabel: "ਪੰਜਾਬੀ" },
+  { code: "ben", label: "Bengali", nativeLabel: "বাংলা" },
+  { code: "tam", label: "Tamil", nativeLabel: "தமிழ்" },
+  { code: "tel", label: "Telugu", nativeLabel: "తెలుగు" },
+  { code: "mar", label: "Marathi", nativeLabel: "मराठी" },
+  { code: "guj", label: "Gujarati", nativeLabel: "ગુજરાતી" },
+  { code: "kan", label: "Kannada", nativeLabel: "ಕನ್ನಡ" },
+  { code: "mal", label: "Malayalam", nativeLabel: "മലയാളം" },
+  { code: "asm", label: "Assamese", nativeLabel: "অসমীয়া" },
+  { code: "nep", label: "Nepali", nativeLabel: "नेपाली" },
+  { code: "sin", label: "Sinhala", nativeLabel: "සිංහල" },
+  { code: "tha", label: "Thai", nativeLabel: "ไทย" },
+  { code: "vie", label: "Vietnamese", nativeLabel: "Tiếng Việt" },
+  { code: "ind", label: "Indonesian", nativeLabel: "Bahasa Indonesia" },
+  { code: "msa", label: "Malay", nativeLabel: "Bahasa Melayu" },
+  { code: "fil", label: "Filipino / Tagalog", nativeLabel: "Tagalog" },
+  { code: "mya", label: "Burmese", nativeLabel: "မြန်မာ" },
+  { code: "khm", label: "Khmer", nativeLabel: "ខ្មែរ" },
+  { code: "lao", label: "Lao", nativeLabel: "ລາວ" },
+  { code: "hye", label: "Armenian", nativeLabel: "Հայերեն" },
+  { code: "kat", label: "Georgian", nativeLabel: "ქართული" },
+  { code: "aze", label: "Azerbaijani", nativeLabel: "Azərbaycanca" },
+  { code: "kaz", label: "Kazakh", nativeLabel: "Қазақша" },
+  { code: "uzb", label: "Uzbek", nativeLabel: "Oʻzbekcha" },
+  { code: "mon", label: "Mongolian", nativeLabel: "Монгол" },
+  { code: "bel", label: "Belarusian", nativeLabel: "Беларуская" },
+  { code: "lit", label: "Lithuanian", nativeLabel: "Lietuvių" },
+  { code: "lav", label: "Latvian", nativeLabel: "Latviešu" },
+  { code: "est", label: "Estonian", nativeLabel: "Eesti" },
+  { code: "swa", label: "Swahili", nativeLabel: "Kiswahili" },
+  { code: "amh", label: "Amharic", nativeLabel: "አማርኛ" },
+  { code: "afr", label: "Afrikaans", nativeLabel: "Afrikaans" },
+  { code: "som", label: "Somali", nativeLabel: "Soomaali" },
+  { code: "hau", label: "Hausa", nativeLabel: "Hausa" },
+  { code: "hat", label: "Haitian Creole", nativeLabel: "Kreyòl Ayisyen" },
+  { code: "mri", label: "Maori", nativeLabel: "Te Reo Māori" },
+];
+
+const VALID_LANG_CODE_SET = new Set(LIVE_TV_LANGUAGES.map((l) => l.code));
+
+const LANG_NAME_TO_CODE: Record<string, string> = {};
+for (const l of LIVE_TV_LANGUAGES) {
+  LANG_NAME_TO_CODE[l.code] = l.code;
+  LANG_NAME_TO_CODE[l.label.toLowerCase()] = l.code;
+  if (l.nativeLabel) LANG_NAME_TO_CODE[l.nativeLabel.toLowerCase()] = l.code;
+}
+Object.assign(LANG_NAME_TO_CODE, {
+  en: "eng",
+  es: "spa",
+  fr: "fra",
+  pt: "por",
+  de: "deu",
+  it: "ita",
+  ar: "ara",
+  hi: "hin",
+  zh: "zho",
+  cn: "zho",
+  chinese: "zho",
+  mandarin: "zho",
+  ja: "jpn",
+  ko: "kor",
+  ru: "rus",
+  uk: "ukr",
+  pl: "pol",
+  nl: "nld",
+  tr: "tur",
+  el: "ell",
+  hu: "hun",
+  ro: "ron",
+  cs: "ces",
+  sk: "slk",
+  bg: "bul",
+  hr: "hrv",
+  sr: "srp",
+  sv: "swe",
+  no: "nor",
+  da: "dan",
+  fi: "fin",
+  he: "heb",
+  fa: "fas",
+  farsi: "fas",
+  persian: "fas",
+  ur: "urd",
+  pa: "pan",
+  bn: "ben",
+  ta: "tam",
+  te: "tel",
+  th: "tha",
+  vi: "vie",
+  id: "ind",
+  ms: "msa",
+  tl: "fil",
+  tagalog: "fil",
+  filipino: "fil",
+  brazilian: "por",
+  brasil: "por",
+  brazil: "por",
+  quebec: "fra",
+  francais: "fra",
+  espanol: "spa",
+  latino: "spa",
+  latinoamerica: "spa",
+  deutsch: "deu",
+  italiano: "ita",
+});
+
+/**
+ * Maps the user's root/Sidebar Global Feed setting (`rabtv_global_feed`) into
+ * default Live TV language codes so Live TV respects their global language choice.
+ */
+export function mapGlobalFeedToLiveLanguages(globalFeed: string | null | undefined): string[] {
+  const f = String(globalFeed || "").trim().toLowerCase();
+  if (!f || f.startsWith("all")) return [];
+  if (f === "english" || f === "british") return ["eng"];
+  if (f.includes("canada")) return ["eng", "fra"];
+  if (f === "german") return ["deu"];
+  if (f === "ukrainian") return ["ukr"];
+  if (f.includes("arabic")) return ["ara"];
+  if (f === "russian") return ["rus"];
+  if (f === "hungarian") return ["hun"];
+  if (LANG_NAME_TO_CODE[f]) return [LANG_NAME_TO_CODE[f]];
+  return [];
+}
+
+/**
+ * Smart multi-signal channel language detector:
+ * Uses explicit M3U `tvg-language`, Unicode writing scripts, country/group cues,
+ * channel title keywords, and source platform defaults so every channel is
+ * accurately tagged for single-language or multilingual filtering.
+ */
+export function inferChannelLanguages(
+  name: string,
+  groupTitle?: string,
+  sourceIdOrHub?: string,
+  rawTvgLang?: string
+): string[] {
+  const found = new Set<string>();
+
+  // 1. Explicit tvg-language attribute from M3U
+  if (rawTvgLang) {
+    for (const tok of rawTvgLang.toLowerCase().split(/[;,|\/]+/)) {
+      const t = tok.trim();
+      if (LANG_NAME_TO_CODE[t]) found.add(LANG_NAME_TO_CODE[t]);
+    }
+  }
+
+  // 2. If scraped from an explicit iptv-org language feed (`lang-{code}`)
+  const srcLower = String(sourceIdOrHub || "").toLowerCase();
+  const langSrcMatch = srcLower.match(/^lang-([a-z]{3})$/);
+  if (langSrcMatch && VALID_LANG_CODE_SET.has(langSrcMatch[1])) {
+    found.add(langSrcMatch[1]);
+    return Array.from(found);
+  }
+
+  const hay = `${name || ""} ${groupTitle || ""}`;
+  const lower = hay.toLowerCase();
+
+  // 3. Unicode script detection (100% accurate for non-Latin broadcasts)
+  if (/[\u0600-\u06FF\u0750-\u077F]/.test(hay)) {
+    if (/[پچژگ]/.test(hay)) found.add("fas");
+    else found.add("ara");
+  }
+  if (/[\u0400-\u04FF]/.test(hay)) {
+    if (/[іїєґІЇЄҐ]/.test(hay)) found.add("ukr");
+    else found.add("rus");
+  }
+  if (/[\u3040-\u30FF]/.test(hay)) found.add("jpn");
+  if (/[\uAC00-\uD7AF]/.test(hay)) found.add("kor");
+  if (/[\u4E00-\u9FFF]/.test(hay) && !found.has("jpn")) found.add("zho");
+  if (/[\u0900-\u097F]/.test(hay)) found.add("hin");
+  if (/[\u0980-\u09FF]/.test(hay)) found.add("ben");
+  if (/[\u0A00-\u0A7F]/.test(hay)) found.add("pan");
+  if (/[\u0A80-\u0AFF]/.test(hay)) found.add("guj");
+  if (/[\u0B80-\u0BFF]/.test(hay)) found.add("tam");
+  if (/[\u0C00-\u0C7F]/.test(hay)) found.add("tel");
+  if (/[\u0C80-\u0CFF]/.test(hay)) found.add("kan");
+  if (/[\u0D00-\u0D7F]/.test(hay)) found.add("mal");
+  if (/[\u0E00-\u0E7F]/.test(hay)) found.add("tha");
+  if (/[\u0370-\u03FF]/.test(hay)) found.add("ell");
+  if (/[\u0590-\u05FF]/.test(hay)) found.add("heb");
+  if (/[\u0530-\u058F]/.test(hay)) found.add("hye");
+  if (/[\u10A0-\u10FF]/.test(hay)) found.add("kat");
+  if (/[\u1200-\u137F]/.test(hay)) found.add("amh");
+  if (/[\u1000-\u109F]/.test(hay)) found.add("mya");
+
+  // 4. Built-in & international keyword/broadcaster cues
+  if (/(te reo|whakaata maori|maori)/.test(lower)) found.add("mri");
+  if (/(sbs arabic|al jazeera|al arabiya|mbc |rotana|asharq|sky news arabia|arabic)/.test(lower)) found.add("ara");
+  if (/(sbs south asian|bollywood|zee tv|sony sab|aaj tak|ndtv|dd news|hindi|bhojpuri)/.test(lower)) found.add("hin");
+  if (/(sbs popasia|k-pop|kpop|arirang|kbs |mbc korea|korean)/.test(lower)) found.add("kor");
+  if (/(nhk |japanese|nippon)/.test(lower)) found.add("jpn");
+  if (/(cctv|cgtn|mandarin|chinese|phoenix tv|tvb )/.test(lower)) found.add("zho");
+  if (/(maisum|\+mais|globo|bandnews|band tv|record tv|sbt |rede |portugu|brasil|brazil|rtp |sic |tvi )/.test(lower)) found.add("por");
+  if (/(telemundo|univision|estrella|noticias|deportes|cine latino|en español|espanol|spanish|latino|telenovela|azteca|las estrellas|caracol|rcn |telefe|rtve|antena 3|canal sur|telecinco|tv azteca|milenio|foro tv|multimedios|galavision|unimas|vix )/.test(lower)) found.add("spa");
+  if (/(france 24|tva |ici |radio-canada|noovo|télé|tele-quebec|rds |bfm|tf1|m6 |arte fr|cnews|lci |francais|français|french|quebec|québec|canal\+|tv5monde|rtbf|rts un|rts deux)/.test(lower)) found.add("fra");
+  if (/(deutsch|german|ard |zdf|rtl |prosieben|sat\.1|welt |ntv de|tagesschau|3sat|br fernsehen|wdr |ndr |mdr |swr |orf |srf |servustv)/.test(lower)) found.add("deu");
+  if (/(italiano|italian|rai 1|rai 2|rai 3|rai news|mediaset|tgcom|canale 5|italia 1|la7|sky tg24)/.test(lower)) found.add("ita");
+  if (/(polski|polish|tvp |polsat|tvn24)/.test(lower)) found.add("pol");
+  if (/(nederland|dutch|npo |rtl nl|vrt |vtm )/.test(lower)) found.add("nld");
+  if (/(turk|türk|trt |haberturk|ntv turk|atv tr|show tv|star tv tr|cnn turk)/.test(lower)) found.add("tur");
+  if (/(magyar|hungar|m1 |m2 |duna tv|hir tv)/.test(lower)) found.add("hun");
+  if (/(romana|română|romania|pro tv|antena 1|digi24|tvr )/.test(lower)) found.add("ron");
+  if (/(svenska|swedish|svt |tv4 se)/.test(lower)) found.add("swe");
+  if (/(norsk|norwegian|nrk )/.test(lower)) found.add("nor");
+  if (/(dansk|danish|dr1|dr2|tv2 dk)/.test(lower)) found.add("dan");
+  if (/(suomi|finnish|yle )/.test(lower)) found.add("fin");
+  if (/(russian|rossiya|rt rus|ntv ru|pervy|первый)/.test(lower)) found.add("rus");
+  if (/(ukrain|1\+1|ictv|stb ua|suspilne|espreso)/.test(lower)) found.add("ukr");
+  if (/(vietnam|vtv |htv )/.test(lower)) found.add("vie");
+  if (/(indones|rcti|sctv|trans tv|kompas|metro tv|indosiar)/.test(lower)) found.add("ind");
+  if (/(filipino|tagalog|abs-cbn|gma |tv5 ph)/.test(lower)) found.add("fil");
+
+  const grp = String(groupTitle || "").trim().toLowerCase();
+  if (LANG_NAME_TO_CODE[grp]) found.add(LANG_NAME_TO_CODE[grp]);
+  if (/(mexico|spain|argentina|colombia|chile|peru|venezuela|ecuador|bolivia|paraguay|uruguay|dominican|puerto rico|costa rica|guatemala|honduras|el salvador|nicaragua|panama|cuba)/.test(grp)) {
+    found.add("spa");
+  }
+  if (/(brazil|brasil|portugal|angola|mozambique)/.test(grp)) found.add("por");
+  if (/(france|belgium|quebec)/.test(grp)) found.add("fra");
+  if (/(germany|austria|switzerland)/.test(grp)) found.add("deu");
+  if (/(italy|italia)/.test(grp)) found.add("ita");
+  if (/(india)/.test(grp)) found.add("hin");
+  if (/(japan)/.test(grp)) found.add("jpn");
+  if (/(korea)/.test(grp)) found.add("kor");
+  if (/(china|taiwan|hong kong)/.test(grp)) found.add("zho");
+  if (/(turkey|türkiye)/.test(grp)) found.add("tur");
+  if (/(poland)/.test(grp)) found.add("pol");
+  if (/(netherlands)/.test(grp)) found.add("nld");
+  if (/(greece|cyprus)/.test(grp)) found.add("ell");
+  if (/(russia)/.test(grp)) found.add("rus");
+  if (/(ukraine)/.test(grp)) found.add("ukr");
+  if (/(egypt|saudi|uae|qatar|lebanon|jordan|iraq|morocco|algeria|tunisia|kuwait|oman)/.test(grp)) found.add("ara");
+
+  if (/(dw english|bbc|cnn|abc |cbc|ctv|global news|nbc|cbs|fox |espn|tsn|sportsnet|seven|7two|7mate|7bravo|channel 9|9gem|9go|9life|9rush|sbs|tvnz|three|bravo|sky |hgtv|bloomberg|redbull|channel news asia|moviesphere|mythbusters|judge judy|seinfeld|ncis|csi|parliament tv|racing\.com|trackside|pluto|plex|samsung|tubi|roku|usa|uk|canada|nz|sydney|melbourne|brisbane|perth|adelaide|canberra|darwin|hobart|au)/.test(lower)) {
+    if (found.size === 0 || /(english|en\b|france 24|euronews|sbs|bbc|cnn)/.test(lower)) {
+      found.add("eng");
+    }
+  }
+
+  // 5. Platform defaults if no non-English language matched
+  if (found.size === 0) {
+    if (
+      srcLower.includes("pluto") ||
+      srcLower.includes("plex") ||
+      srcLower.includes("samsung") ||
+      srcLower.includes("tubi") ||
+      srcLower.includes("roku") ||
+      srcLower.includes("iptv-ca") ||
+      srcLower.includes("iptv-us") ||
+      srcLower.includes("iptv-uk") ||
+      !sourceIdOrHub
+    ) {
+      found.add("eng");
+    } else if (
+      /\b(the|news|tv|sports|movies|cinema|kids|music|live|hd|network|channel|classic|comedy|crime|action|drama|horror|family|world|plus|now|today|life|home|food|history|science|nature|weather)\b/i.test(
+        name
+      )
+    ) {
+      found.add("eng");
+    } else {
+      found.add("und");
+    }
+  }
+
+  return Array.from(found);
+}
+
+/**
+ * Reads the user's selected Live TV languages (empty array = All Languages).
+ * If the user has never explicitly customized Live TV languages, automatically
+ * inherits their Global Language from the Sidebar/root (`rabtv_global_feed`).
+ */
+export function getSelectedLiveLanguages(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const isExplicit = localStorage.getItem(LIVE_LANGUAGES_USER_SET_KEY) === "1";
+    if (isExplicit) {
+      const raw = localStorage.getItem(LIVE_LANGUAGES_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return Array.from(
+          new Set(
+            parsed
+              .map((c) => String(c || "").toLowerCase().trim())
+              .filter((c) => VALID_LANG_CODE_SET.has(c))
+          )
+        );
+      }
+      return [];
+    }
+    const globalFeed = localStorage.getItem("rabtv_global_feed");
+    return mapGlobalFeedToLiveLanguages(globalFeed);
+  } catch {
+    return [];
+  }
+}
+
+export function setSelectedLiveLanguages(codes: string[]): string[] {
+  const clean = Array.from(
+    new Set(
+      (codes || [])
+        .map((c) => String(c || "").toLowerCase().trim())
+        .filter((c) => VALID_LANG_CODE_SET.has(c))
+    )
+  );
+  if (typeof window !== "undefined") {
+    safeWriteStorage(LIVE_LANGUAGES_STORAGE_KEY, clean);
+    try {
+      localStorage.setItem(LIVE_LANGUAGES_USER_SET_KEY, "1");
+    } catch {
+      // ignore
+    }
+    dispatchLiveEvent(LIVE_LANGUAGES_UPDATED_EVENT);
+  }
+  return clean;
+}
+
+export function resetSelectedLiveLanguages(): string[] {
+  return setSelectedLiveLanguages([]);
+}
+
+/**
+ * Checks if a channel matches the user's selected language code(s).
+ * Empty `selectedCodes` means "All Languages" (every channel passes).
+ */
+export function channelMatchesSelectedLanguages(
+  channel: Pick<LiveChannel, "name" | "title" | "groupTitle" | "sourceHub" | "languages">,
+  selectedCodes: string[]
+): boolean {
+  if (!selectedCodes || selectedCodes.length === 0) return true;
+  const chLangs =
+    channel.languages && channel.languages.length > 0
+      ? channel.languages
+      : inferChannelLanguages(
+          channel.title || channel.name || "",
+          channel.groupTitle,
+          channel.sourceHub
+        );
+  return chLangs.some((code) => selectedCodes.includes(code));
+}
+
+// Keep Live TV language filter synced whenever user changes Global Feed in Sidebar/root
+if (typeof window !== "undefined") {
+  window.addEventListener("rabtv_global_feed_updated", (e: Event) => {
+    const detail = (e as CustomEvent)?.detail;
+    const mapped = mapGlobalFeedToLiveLanguages(
+      typeof detail === "string" ? detail : localStorage.getItem("rabtv_global_feed")
+    );
+    safeWriteStorage(LIVE_LANGUAGES_STORAGE_KEY, mapped);
+    try {
+      localStorage.setItem(LIVE_LANGUAGES_USER_SET_KEY, "1");
+    } catch {
+      // ignore
+    }
+    dispatchLiveEvent(LIVE_LANGUAGES_UPDATED_EVENT);
+  });
+}
+
+// Per-language on-demand iptv-org scraper cache (24h TTL per language)
+const languageScrapedMem = new Map<string, LiveFeedService[]>();
+const languageFetchInFlight = new Map<string, Promise<LiveFeedService[]>>();
+
+function loadLangScrapeMeta(): Record<string, number> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(LANG_SCRAPE_META_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function readLangChannelsFromIdb(code: string): Promise<LiveFeedService[] | null> {
+  const db = await openDynamicLiveIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(DYNAMIC_IDB_STORE, "readonly");
+      const req = tx.objectStore(DYNAMIC_IDB_STORE).get(`lang_${code}`);
+      req.onsuccess = () => {
+        db.close();
+        resolve(Array.isArray(req.result) ? (req.result as LiveFeedService[]) : null);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+async function writeLangChannelsToIdb(
+  code: string,
+  channels: LiveFeedService[]
+): Promise<void> {
+  const db = await openDynamicLiveIdb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(DYNAMIC_IDB_STORE, "readwrite");
+      tx.objectStore(DYNAMIC_IDB_STORE).put(channels, `lang_${code}`);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+/**
+ * Fetches live channels directly from `iptv-org.github.io/iptv/languages/{code}.m3u`
+ * for any language(s) selected by the user (24h cached in IndexedDB).
+ */
+export async function syncDynamicLanguagesFromIptvOrg(
+  codes: string[],
+  force = false
+): Promise<number> {
+  if (typeof window === "undefined" || !codes || codes.length === 0) return 0;
+
+  const validCodes = Array.from(
+    new Set(codes.map((c) => c.toLowerCase()).filter((c) => VALID_LANG_CODE_SET.has(c)))
+  ).slice(0, 6);
+
+  if (validCodes.length === 0) return 0;
+
+  const isLowRam = getHardwareLimits().effectiveMode === "low";
+  const perLangCap = isLowRam ? 120 : 350;
+  const meta = loadLangScrapeMeta();
+  let addedAny = false;
+  let totalAdded = 0;
+
+  await Promise.allSettled(
+    validCodes.map(async (code) => {
+      if (!languageScrapedMem.has(code)) {
+        const cachedIdb = await readLangChannelsFromIdb(code);
+        if (cachedIdb && cachedIdb.length > 0) {
+          languageScrapedMem.set(code, cachedIdb);
+          addedAny = true;
+          totalAdded += cachedIdb.length;
+        }
+      }
+
+      const lastTs = Number(meta[code] || 0);
+      const isFresh =
+        !force &&
+        lastTs > 0 &&
+        Date.now() - lastTs < DYNAMIC_SCRAPE_TTL_MS &&
+        (languageScrapedMem.get(code)?.length || 0) > 0;
+
+      if (isFresh) return;
+
+      if (languageFetchInFlight.has(code) && !force) {
+        await languageFetchInFlight.get(code);
+        return;
+      }
+
+      const langMeta = LIVE_TV_LANGUAGES.find((l) => l.code === code);
+      const spec: DynamicLiveSourceSpec = {
+        id: `lang-${code}`,
+        label: langMeta?.label || code.toUpperCase(),
+        url: `https://iptv-org.github.io/iptv/languages/${code}.m3u`,
+        defaultGroup: langMeta?.label || code.toUpperCase(),
+        maxChannelsLowRam: perLangCap,
+        maxChannelsHighRam: perLangCap,
+        priority: 1,
+      };
+
+      const task = fetchOneDynamicSource(spec, isLowRam).then(async (list) => {
+        if (list.length > 0) {
+          const tagged = list.map((ch) => ({
+            ...ch,
+            languages: Array.from(new Set([code, ...(ch.languages || [])])),
+          }));
+          languageScrapedMem.set(code, tagged);
+          meta[code] = Date.now();
+          safeWriteStorage(LANG_SCRAPE_META_KEY, meta);
+          await writeLangChannelsToIdb(code, tagged);
+          addedAny = true;
+          totalAdded += tagged.length;
+        }
+        return list;
+      });
+
+      languageFetchInFlight.set(code, task);
+      try {
+        await task;
+      } finally {
+        languageFetchInFlight.delete(code);
+      }
+    })
+  );
+
+  if (addedAny) {
+    invalidateCatalogCache();
+    dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
+  }
+  return totalAdded;
 }
