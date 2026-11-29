@@ -30,6 +30,14 @@ import {
   runSerializedGistTransaction,
   safeJsonParse,
 } from "@/lib/gist-client";
+import {
+  fetchTrialMonitorReport,
+  generateAndPushKeyForTrial,
+  setTrialRevokedState,
+  triggerOpenAdminTrialsModal,
+  formatTrialRemaining,
+  type TrialMonitorReport,
+} from "@/lib/trial-monitor";
 
 const IMG_INBOX_FRAME =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg";
@@ -242,6 +250,9 @@ export function AdminUnifiedInboxModal({
   // Tab 3: Referrals & Payouts
   const [referralData, setReferralData] = useState<ReferralSystemData | null>(null);
 
+  // Tab 4: Live Trials & Anti-Bypass Summary
+  const [trialReport, setTrialReport] = useState<TrialMonitorReport | null>(null);
+
   const showToast = useCallback((ok: boolean, text: string) => {
     setToast({ ok, text });
     window.setTimeout(() => setToast(null), 3800);
@@ -250,10 +261,11 @@ export function AdminUnifiedInboxModal({
   const syncAllInboxes = useCallback(async (force = false) => {
     setLoading(true);
     try {
-      const [chatList, bugSys, refSys] = await Promise.all([
+      const [chatList, bugSys, refSys, trlRep] = await Promise.all([
         fetchActivationThreads({ force, maxAgeMs: force ? 0 : 8000 }).catch(() => []),
         fetchBugSystemData(force).catch(() => ({ reports: [] as BugReport[] })),
         fetchReferralSystemData(force).catch(() => null),
+        fetchTrialMonitorReport(force).catch(() => null),
       ]);
 
       setThreads(chatList);
@@ -262,6 +274,7 @@ export function AdminUnifiedInboxModal({
       );
       setBugReports(sortedBugs);
       setReferralData(refSys);
+      setTrialReport(trlRep);
 
       setSelectedThreadId((prev) => {
         if (prev && chatList.some((t) => t.id === prev)) return prev;
@@ -536,13 +549,20 @@ export function AdminUnifiedInboxModal({
             </div>
           </div>
 
-          {/* 3 Main Inbox Tabs */}
-          <div className="grid grid-cols-3 gap-2 shrink-0">
+          {/* 4 Main Inbox Tabs */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
             {(
               [
                 {
                   id: "chats" as AdminInboxTab,
                   label: `💬 Chats (${unreadChatsCount > 0 ? `${unreadChatsCount} New` : openChatsCount})`,
+                },
+                {
+                  id: "trials" as AdminInboxTab,
+                  label:
+                    (trialReport?.criticalCount || 0) + (trialReport?.suspiciousCount || 0) > 0
+                      ? `⏳ Trials (🚨 ${(trialReport?.criticalCount || 0) + (trialReport?.suspiciousCount || 0)})`
+                      : `⏳ Trials (${trialReport?.activeCount ?? 0})`,
                 },
                 {
                   id: "bugs" as AdminInboxTab,
@@ -821,6 +841,141 @@ export function AdminUnifiedInboxModal({
                     <p className="font-bold text-zinc-200">Select a user conversation on the left</p>
                     <p>You can read messages sent while offline, reply directly, and push lifetime unlock keys in 1 tap.</p>
                   </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: LIVE TRIALS & ANTI-BYPASS WATCHDOG */}
+          {activeTab === "trials" && (
+            <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 rounded-2xl border border-amber-400/40 bg-black/75 px-3 py-2 text-xs">
+                <span className="font-bold text-zinc-200">
+                  Active: <strong className="text-emerald-300">{trialReport?.activeCount ?? 0}</strong> •
+                  Flagged: <strong className="text-red-400">{(trialReport?.criticalCount ?? 0) + (trialReport?.suspiciousCount ?? 0)}</strong> •
+                  Watch: <strong className="text-amber-300">{trialReport?.watchCount ?? 0}</strong> •
+                  Total: <strong className="text-white">{trialReport?.records.length ?? 0}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    triggerOpenAdminTrialsModal();
+                  }}
+                  className="rounded-xl bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/60 px-2.5 py-1 text-[10.5px] font-black text-amber-200 cursor-pointer"
+                >
+                  🔍 Open Full Trials Monitor ↗
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5 scrollbar-none">
+                {!trialReport || trialReport.records.length === 0 ? (
+                  <div className="rounded-2xl border border-white/10 bg-black/60 p-8 text-center text-xs text-zinc-400">
+                    No trial activations logged yet.
+                  </div>
+                ) : (
+                  trialReport.records.map((r) => (
+                    <div
+                      key={r.recordId}
+                      className={`rabtv-ainb-card rounded-2xl ${
+                        r.highestSeverity === "critical"
+                          ? "ring-2 ring-red-500/90"
+                          : r.highestSeverity === "suspicious"
+                            ? "ring-2 ring-orange-400/80"
+                            : r.highestSeverity === "watch"
+                              ? "ring-1 ring-amber-300/70"
+                              : ""
+                      }`}
+                    >
+                      <div className="rabtv-ainb-card-bg" aria-hidden="true" />
+                      <div className="relative z-10 space-y-1.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-black text-white">
+                            👤 {r.name} (Age {r.age || "?"}){" "}
+                            {r.isLegacyFormat && (
+                              <span className="text-[9.5px] font-bold text-purple-300">• Pre-Update</span>
+                            )}
+                          </span>
+                          <span className="text-[10px] font-black text-emerald-300">
+                            {r.status === "revoked"
+                              ? "⛔ Revoked"
+                              : r.status === "upgraded"
+                                ? `✅ Lifetime (${r.upgradedKey})`
+                                : r.status === "expired"
+                                  ? "⌛ Expired"
+                                  : `🟢 ${formatTrialRemaining(r.remainingMs)}`}
+                          </span>
+                        </div>
+                        <p className="font-mono text-[10px] text-zinc-300 truncate">
+                          Device: {r.deviceId || "Legacy"} • {r.deviceSignature}
+                        </p>
+                        {r.anomalies.map((a, idx) => (
+                          <p
+                            key={`${r.recordId}-a-${idx}`}
+                            className={`rounded-lg border px-2 py-1 text-[10.5px] font-bold ${
+                              a.severity === "critical"
+                                ? "bg-red-950/90 border-red-400/75 text-red-200"
+                                : a.severity === "suspicious"
+                                  ? "bg-orange-950/85 border-orange-400/65 text-orange-200"
+                                  : "bg-amber-950/75 border-amber-300/55 text-amber-200"
+                            }`}
+                          >
+                            {a.title}: {a.detail}
+                          </p>
+                        ))}
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {r.status !== "upgraded" && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                try {
+                                  const res = await generateAndPushKeyForTrial(r);
+                                  showToast(
+                                    res.ok,
+                                    res.ok
+                                      ? `🔑 Key [${res.key}] pushed to ${r.name}!`
+                                      : res.errorMsg || "Failed"
+                                  );
+                                  if (res.ok) await syncAllInboxes(true);
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                              className="rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-400/60 px-2.5 py-1 text-[10px] font-extrabold text-emerald-200 cursor-pointer"
+                            >
+                              🔑 Push Key
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={async () => {
+                              setBusy(true);
+                              try {
+                                const ok = await setTrialRevokedState(r, !r.revoked);
+                                showToast(
+                                  ok,
+                                  ok
+                                    ? !r.revoked
+                                      ? `⛔ Revoked ${r.name}'s trial.`
+                                      : `↺ Restored ${r.name}'s trial.`
+                                    : "Could not update trial."
+                                );
+                                if (ok) await syncAllInboxes(true);
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                            className="rounded-lg bg-red-950/80 hover:bg-red-800 border border-red-400/55 px-2.5 py-1 text-[10px] font-extrabold text-red-200 cursor-pointer"
+                          >
+                            {r.revoked ? "↺ Restore" : "⛔ Revoke"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))
                 )}
               </div>
             </div>
