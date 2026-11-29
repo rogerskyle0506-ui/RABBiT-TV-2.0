@@ -385,7 +385,7 @@ export type LiveDensityOption = 'comfort' | 'compact';
 
 const FAST_HEALTH_CACHE_KEY = 'rabtv_fast_live_health_v2';
 const FAST_HEALTH_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
-const MAX_CACHED_HEALTH_ENTRIES = 450;
+const MAX_CACHED_HEALTH_ENTRIES = 2600;
 const PROBE_TIMEOUT_MS = 2600;
 
 const categoryMapping: Record<string, string> = {
@@ -1744,6 +1744,7 @@ function LiveTvComponent() {
       const runId = ++probeRunIdRef.current;
       const existingCache = forceRefresh ? {} : loadCachedHealthMap();
 
+      const favSet = new Set(getFavoriteChannelIds());
       const pending: LiveChannel[] = [];
       for (const ch of channelsToProbe) {
         const key = getChannelKey(ch);
@@ -1756,6 +1757,16 @@ function LiveTvComponent() {
         }
         pending.push(ch);
       }
+
+      // Scan pinned favorites & verified built-in feeds FIRST so top of guide lights up within 1-2 seconds
+      pending.sort((a, b) => {
+        const aFav = favSet.has(getChannelKey(a)) ? 0 : 1;
+        const bFav = favSet.has(getChannelKey(b)) ? 0 : 1;
+        if (aFav !== bFav) return aFav - bFav;
+        const aDyn = a.isDynamic ? 1 : 0;
+        const bDyn = b.isDynamic ? 1 : 0;
+        return aDyn - bDyn;
+      });
 
       if (pending.length === 0) {
         setProbing(false);
@@ -1779,8 +1790,9 @@ function LiveTvComponent() {
 
       let completed = 0;
       let cursor = 0;
-      let lastFlushTime = Date.now();
-      const concurrency = getHardwareLimits().effectiveMode === 'low' ? 5 : 10;
+      let lastFlushTime = 0;
+      let lastSaveCount = 0;
+      const concurrency = getHardwareLimits().effectiveMode === 'low' ? 6 : 14;
 
       const worker = async () => {
         while (cursor < pending.length) {
@@ -1796,10 +1808,15 @@ function LiveTvComponent() {
 
           const key = getChannelKey(channel);
           const targetUrl = channel.streamUrl || channel.url;
-          const result = await probeSingleChannelFast(
-            targetUrl,
-            runController.signal
-          );
+          let result: ExtendedHealthStatus = 'offline';
+          try {
+            result = await probeSingleChannelFast(
+              targetUrl,
+              runController.signal
+            );
+          } catch {
+            result = 'offline';
+          }
 
           if (
             probeRunIdRef.current !== runId ||
@@ -1812,10 +1829,19 @@ function LiveTvComponent() {
           completed++;
 
           const now = Date.now();
-          if (now - lastFlushTime >= 1200 || completed === pending.length) {
+          if (
+            completed === 1 ||
+            now - lastFlushTime >= 450 ||
+            completed === pending.length
+          ) {
             lastFlushTime = now;
             setHealthMap({ ...workingMap });
             setProbeProgress({ done: completed, total: pending.length });
+          }
+
+          if (completed - lastSaveCount >= 60) {
+            lastSaveCount = completed;
+            saveCachedHealthMap(workingMap);
           }
         }
       };
@@ -1905,7 +1931,7 @@ function LiveTvComponent() {
     } catch {
       // ignore
     }
-    void refreshLiveHealth().catch(() => {});
+    setHealthMap({});
     await loadChannelsInstantly({ forceProbe: true });
   };
 
