@@ -47,6 +47,14 @@ import { channelCategories } from '@/lib/channel-categories';
 import { AppWallpaper } from '@/components/AppWallpaper';
 import { recordWatchHistory } from '@/lib/watch-history';
 import { bgAudio } from '@/lib/background-audio';
+import { LiveSportsArena } from '@/components/LiveSportsArena';
+import {
+  normalizeSportCategoryId,
+  recordSportWatch,
+  recordSportsFromTitle,
+  type LiveSportCategoryId,
+  type PublicSportsM3uChannel,
+} from '@/lib/sports-hub';
 
 const IMG_BUTTON_WRAPPER =
   'https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-wrapper-background.jpg';
@@ -348,6 +356,13 @@ const LIVETV_VIEWPORT_STYLES = `
 
 export const Route = createFileRoute('/live-tv')({
   component: LiveTvComponent,
+  validateSearch: (
+    search: Record<string, unknown>
+  ): { view?: 'channels' | 'sports'; sport?: string; matchId?: string } => ({
+    view: search.view === 'sports' ? 'sports' : search.view === 'channels' ? 'channels' : undefined,
+    sport: typeof search.sport === 'string' ? search.sport : undefined,
+    matchId: typeof search.matchId === 'string' ? search.matchId : undefined,
+  }),
 });
 
 export type ExtendedHealthStatus = 'online' | 'timeout' | 'offline' | 'checking';
@@ -1058,6 +1073,7 @@ const ChannelCard = memo(function ChannelCard({
         }}
         onClick={() => {
           bgAudio.pause();
+          recordSportsFromTitle(channel.title, 2);
           recordWatchHistory({
             id: channelId,
             title: channel.title,
@@ -1476,6 +1492,47 @@ const CustomChannelManagerModal = memo(function CustomChannelManagerModal({
 
 function LiveTvComponent() {
   const navigate = useNavigate();
+  const routeSearch = Route.useSearch();
+  const [activeMode, setActiveMode] = useState<'channels' | 'sports'>(() =>
+    routeSearch.view === 'sports' ? 'sports' : 'channels'
+  );
+  const initialSport: LiveSportCategoryId = useMemo(
+    () => normalizeSportCategoryId(routeSearch.sport),
+    [routeSearch.sport]
+  );
+
+  useEffect(() => {
+    if (routeSearch.view === 'sports' || routeSearch.view === 'channels') {
+      setActiveMode(routeSearch.view);
+    }
+  }, [routeSearch.view]);
+
+  const handlePlayPublicSportM3u8 = useCallback(
+    (ch: PublicSportsM3uChannel) => {
+      bgAudio.pause();
+      if (ch.sportTag !== 'all') {
+        recordSportWatch(ch.sportTag, 2.5, ch.name);
+      } else {
+        recordSportsFromTitle(ch.name, 2);
+      }
+      recordWatchHistory({
+        id: ch.id,
+        title: ch.name,
+        posterPath: ch.logo || '',
+        type: 'livetv',
+      });
+      navigate({
+        to: '/live-player',
+        search: {
+          url: ch.url,
+          title: ch.name,
+          logo: ch.logo || '',
+          channelId: ch.id,
+        },
+      });
+    },
+    [navigate]
+  );
 
   const [categories, setCategories] = useState<string[]>(['All']);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -2205,6 +2262,48 @@ function LiveTvComponent() {
             </div>
           </div>
 
+          {/* Primary Mode Switcher: Live TV Channels vs. Multi-Mirror Live Sports Games */}
+          <div className="relative z-10 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveMode('channels')}
+              className="rabtv-ltv-btn py-2.5 px-3 rounded-2xl text-xs sm:text-sm font-black text-white cursor-pointer"
+            >
+              <span
+                className="rabtv-ltv-btn-bg"
+                aria-hidden="true"
+                style={{
+                  backgroundImage: `url(${activeMode === 'channels' ? IMG_PILL_ACTIVE : IMG_PILL_INACTIVE})`,
+                  opacity: activeMode === 'channels' ? 0.98 : 0.86,
+                }}
+              />
+              <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
+              <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                📺 Live TV Channels ({ageSafeChannels.length})
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveMode('sports')}
+              className="rabtv-ltv-btn py-2.5 px-3 rounded-2xl text-xs sm:text-sm font-black text-white cursor-pointer"
+            >
+              <span
+                className="rabtv-ltv-btn-bg"
+                aria-hidden="true"
+                style={{
+                  backgroundImage: `url(${activeMode === 'sports' ? IMG_PILL_ACTIVE : IMG_PILL_INACTIVE})`,
+                  opacity: activeMode === 'sports' ? 0.98 : 0.86,
+                }}
+              />
+              <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
+              <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                🏆 Live Sports Games (NBA • NHL • NFL+)
+              </span>
+            </button>
+          </div>
+
+          {activeMode === 'channels' && (
+          <>
           {/* Responsive Armored Search / Sort / Density / Add / Refresh Toolbar */}
           <div
             className={`relative z-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b pb-4 ${tokens.dividerBorder}`}
@@ -2492,11 +2591,22 @@ function LiveTvComponent() {
               </button>
             </div>
           </div>
+          </>
+          )}
         </div>
       </header>
 
       {/* Main Content Wrapper */}
       <div className="max-w-7xl mx-auto box-border relative z-10 space-y-6 sm:space-y-7">
+        {activeMode === 'sports' ? (
+          <LiveSportsArena
+            appTheme={appTheme}
+            initialSport={initialSport}
+            autoOpenMatchId={routeSearch.matchId}
+            onPlayM3u8Channel={handlePlayPublicSportM3u8}
+          />
+        ) : (
+        <>
         {/* DEDICATED PINNED FAVORITE CHANNELS SHELF (100% Theme-Matched) */}
         {pinnedChannels.length > 0 && !pinnedOnly && !searchQuery.trim() && (
           <section className="space-y-3">
@@ -2696,6 +2806,8 @@ function LiveTvComponent() {
             </div>
           )}
         </section>
+        </>
+        )}
       </div>
 
       <CustomChannelManagerModal
