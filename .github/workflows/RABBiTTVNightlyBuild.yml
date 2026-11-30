@@ -1,4 +1,4 @@
-name: Build Global Android APK & Publish Nightly
+name: RABBiTTV
 
 on:
   push:
@@ -9,6 +9,8 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -507,6 +509,141 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare Interactive Web App Bundle for GitHub Pages
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - << 'PYEOF'
+          import os
+          import re
+          import shutil
+
+          src_dir = "dist/client"
+          out_dir = "/tmp/gh-pages-dist"
+          if os.path.exists(out_dir):
+              shutil.rmtree(out_dir)
+          shutil.copytree(src_dir, out_dir)
+
+          # Prevent Jekyll from stripping underscore-prefixed files on GitHub Pages
+          with open(os.path.join(out_dir, ".nojekyll"), "w", encoding="utf-8") as f:
+              f.write("")
+
+          # Copy optional static public assets & favicon if present
+          if os.path.isdir("public"):
+              for item in os.listdir("public"):
+                  s = os.path.join("public", item)
+                  d = os.path.join(out_dir, item)
+                  if not os.path.exists(d):
+                      if os.path.isdir(s):
+                          shutil.copytree(s, d)
+                      else:
+                          shutil.copy2(s, d)
+
+          for icon_candidate in ("assets/icon.png", "assets/RabbitIconV2.jpg"):
+              if os.path.exists(icon_candidate):
+                  ext = os.path.splitext(icon_candidate)[1].lower()
+                  shutil.copy2(icon_candidate, os.path.join(out_dir, f"favicon{ext}"))
+                  break
+
+          repo_full = os.environ.get("GH_REPO", "")
+          repo_name = repo_full.split("/")[-1].strip() if "/" in repo_full else repo_full.strip()
+          is_user_site = repo_name.lower().endswith(".github.io")
+          base_prefix = "" if (not repo_name or is_user_site) else f"/{repo_name}"
+
+          def rewrite_text_assets(txt: str, is_html: bool = False) -> str:
+              if not base_prefix:
+                  return txt
+              bp = base_prefix
+              marker = f"{bp}/assets/"
+              if is_html:
+                  txt = re.sub(
+                      r'((?:src|href)=["\'])(?:\./|/)assets/',
+                      rf'\1{marker}',
+                      txt,
+                  )
+              else:
+                  # Rewrite root-absolute "/assets/" & '/assets/' inside JS/CSS bundles
+                  txt = re.sub(
+                      r'(?<!' + re.escape(bp) + r')(["\'])/assets/',
+                      rf'\1{marker}',
+                      txt,
+                  )
+                  txt = re.sub(
+                      r'url\(\s*(["\']?)(?:\./|/)assets/',
+                      rf'url(\1{marker}',
+                      txt,
+                  )
+                  # Patch Vite's dynamic-import preload helper: function(e){return"/"+e}
+                  txt = re.sub(
+                      r'return\s*"/"\s*\+\s*([A-Za-z_$][A-Za-z0-9_$]*)',
+                      rf'return"{bp}/"+\1',
+                      txt,
+                  )
+                  txt = re.sub(
+                      r"return\s*'/'\s*\+\s*([A-Za-z_$][A-Za-z0-9_$]*)",
+                      rf"return'{bp}/'+\1",
+                      txt,
+                  )
+              return txt
+
+          # 1. Patch JS & CSS files inside /tmp/gh-pages-dist/assets
+          assets_dir = os.path.join(out_dir, "assets")
+          patched_files = 0
+          if os.path.isdir(assets_dir):
+              for root_dir, _, files in os.walk(assets_dir):
+                  for fn in files:
+                      if fn.endswith((".js", ".mjs", ".css")):
+                          fpath = os.path.join(root_dir, fn)
+                          orig = open(fpath, encoding="utf-8", errors="ignore").read()
+                          updated = rewrite_text_assets(orig, is_html=False)
+                          if updated != orig:
+                              with open(fpath, "w", encoding="utf-8") as f:
+                                  f.write(updated)
+                              patched_files += 1
+
+          # 2. Patch index.html + inject GitHub Pages SPA path-normalizer before app boots
+          index_path = os.path.join(out_dir, "index.html")
+          html = open(index_path, encoding="utf-8").read()
+          html = rewrite_text_assets(html, is_html=True)
+
+          favicon_tag = ""
+          if os.path.exists(os.path.join(out_dir, "favicon.png")):
+              favicon_tag = f'<link rel="icon" type="image/png" href="{base_prefix}/favicon.png" />'
+          elif os.path.exists(os.path.join(out_dir, "favicon.jpg")):
+              favicon_tag = f'<link rel="icon" type="image/jpeg" href="{base_prefix}/favicon.jpg" />'
+
+          spa_bootstrap = ""
+          if base_prefix:
+              spa_bootstrap = (
+                  "<script>"
+                  "(function(){"
+                  f"var bp={base_prefix!r};"
+                  "var p=window.location.pathname||'/';"
+                  "if(p===bp||p===bp+'/'||p.indexOf(bp+'/')===0){"
+                  "var next=p.slice(bp.length)||'/';"
+                  "if(next.charAt(0)!=='/')next='/'+next;"
+                  "try{window.history.replaceState(null,'',next+window.location.search+window.location.hash);}catch(e){}"
+                  "}"
+                  "})();"
+                  "</script>"
+              )
+
+          inject_head = f"{favicon_tag}{spa_bootstrap}"
+          if inject_head and "<head>" in html:
+              html = html.replace("<head>", "<head>\n    " + inject_head, 1)
+          elif inject_head:
+              html = inject_head + "\n" + html
+
+          with open(index_path, "w", encoding="utf-8") as f:
+              f.write(html)
+
+          # 3. Copy index.html -> 404.html so direct SPA deep links work on GitHub Pages
+          shutil.copy2(index_path, os.path.join(out_dir, "404.html"))
+
+          print(f"Prepared GitHub Pages bundle at {out_dir} (base={base_prefix or '/'}, patched {patched_files} asset files)")
+          PYEOF
+
       - name: Create Dummy www Folder for Capacitor Init
         run: |
           mkdir -p www
@@ -722,6 +859,7 @@ jobs:
           REL_VERSION: ${{ steps.version-extractor.outputs.version }}
           REL_APK_NAME: ${{ steps.version-extractor.outputs.apk_filename }}
           REL_APK_SIZE: ${{ steps.apk-prep.outputs.apk_size }}
+          REL_PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
         run: |
           python3 - << 'PYEOF'
           import datetime
@@ -731,6 +869,7 @@ jobs:
           version = os.environ.get("REL_VERSION", "2.6.0.0")
           apk_name = os.environ.get("REL_APK_NAME", f"rabbittv-v{version}-nightly.apk")
           apk_size = os.environ.get("REL_APK_SIZE", "")
+          pages_url = os.environ.get("REL_PAGES_URL", "")
           build_date = datetime.datetime.now(datetime.timezone.utc).strftime("%B %d, %Y")
 
           data = {}
@@ -801,7 +940,8 @@ jobs:
               "",
               f"**Release Date:** {build_date}  ",
               f"**Package:** `{apk_name}`" + (f" ({apk_size})" if apk_size else "") + "  ",
-              "**Channel:** Nightly Pre-Release (Android Phones, Tablets, Fire TV Sticks, Google/Android TV & Projectors)",
+              "**Channel:** Nightly Pre-Release (Android Phones, Tablets, Fire TV Sticks, Google/Android TV & Projectors)  ",
+              f"**Web App (Interactive):** [{pages_url}]({pages_url})" if pages_url else "",
               scope_md,
               "---",
               "",
@@ -887,3 +1027,25 @@ jobs:
           name: ${{ steps.version-extractor.outputs.artifact_name }}
           path: updates/${{ steps.version-extractor.outputs.apk_filename }}
           retention-days: 14
+
+      - name: Upload Interactive Web App Artifact for GitHub Pages
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: /tmp/gh-pages-dist
+
+  deploy-pages:
+    name: Deploy Interactive Web App to GitHub Pages
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
