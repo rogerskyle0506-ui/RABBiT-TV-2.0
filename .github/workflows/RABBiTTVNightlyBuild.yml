@@ -509,141 +509,6 @@ jobs:
             exit 1
           fi
 
-      - name: Prepare Interactive Web App Bundle for GitHub Pages
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        env:
-          GH_REPO: ${{ github.repository }}
-        run: |
-          python3 - << 'PYEOF'
-          import os
-          import re
-          import shutil
-
-          src_dir = "dist/client"
-          out_dir = "/tmp/gh-pages-dist"
-          if os.path.exists(out_dir):
-              shutil.rmtree(out_dir)
-          shutil.copytree(src_dir, out_dir)
-
-          # Prevent Jekyll from stripping underscore-prefixed files on GitHub Pages
-          with open(os.path.join(out_dir, ".nojekyll"), "w", encoding="utf-8") as f:
-              f.write("")
-
-          # Copy optional static public assets & favicon if present
-          if os.path.isdir("public"):
-              for item in os.listdir("public"):
-                  s = os.path.join("public", item)
-                  d = os.path.join(out_dir, item)
-                  if not os.path.exists(d):
-                      if os.path.isdir(s):
-                          shutil.copytree(s, d)
-                      else:
-                          shutil.copy2(s, d)
-
-          for icon_candidate in ("assets/icon.png", "assets/RabbitIconV2.jpg"):
-              if os.path.exists(icon_candidate):
-                  ext = os.path.splitext(icon_candidate)[1].lower()
-                  shutil.copy2(icon_candidate, os.path.join(out_dir, f"favicon{ext}"))
-                  break
-
-          repo_full = os.environ.get("GH_REPO", "")
-          repo_name = repo_full.split("/")[-1].strip() if "/" in repo_full else repo_full.strip()
-          is_user_site = repo_name.lower().endswith(".github.io")
-          base_prefix = "" if (not repo_name or is_user_site) else f"/{repo_name}"
-
-          def rewrite_text_assets(txt: str, is_html: bool = False) -> str:
-              if not base_prefix:
-                  return txt
-              bp = base_prefix
-              marker = f"{bp}/assets/"
-              if is_html:
-                  txt = re.sub(
-                      r'((?:src|href)=["\'])(?:\./|/)assets/',
-                      rf'\1{marker}',
-                      txt,
-                  )
-              else:
-                  # Rewrite root-absolute "/assets/" & '/assets/' inside JS/CSS bundles
-                  txt = re.sub(
-                      r'(?<!' + re.escape(bp) + r')(["\'])/assets/',
-                      rf'\1{marker}',
-                      txt,
-                  )
-                  txt = re.sub(
-                      r'url\(\s*(["\']?)(?:\./|/)assets/',
-                      rf'url(\1{marker}',
-                      txt,
-                  )
-                  # Patch Vite's dynamic-import preload helper: function(e){return"/"+e}
-                  txt = re.sub(
-                      r'return\s*"/"\s*\+\s*([A-Za-z_$][A-Za-z0-9_$]*)',
-                      rf'return"{bp}/"+\1',
-                      txt,
-                  )
-                  txt = re.sub(
-                      r"return\s*'/'\s*\+\s*([A-Za-z_$][A-Za-z0-9_$]*)",
-                      rf"return'{bp}/'+\1",
-                      txt,
-                  )
-              return txt
-
-          # 1. Patch JS & CSS files inside /tmp/gh-pages-dist/assets
-          assets_dir = os.path.join(out_dir, "assets")
-          patched_files = 0
-          if os.path.isdir(assets_dir):
-              for root_dir, _, files in os.walk(assets_dir):
-                  for fn in files:
-                      if fn.endswith((".js", ".mjs", ".css")):
-                          fpath = os.path.join(root_dir, fn)
-                          orig = open(fpath, encoding="utf-8", errors="ignore").read()
-                          updated = rewrite_text_assets(orig, is_html=False)
-                          if updated != orig:
-                              with open(fpath, "w", encoding="utf-8") as f:
-                                  f.write(updated)
-                              patched_files += 1
-
-          # 2. Patch index.html + inject GitHub Pages SPA path-normalizer before app boots
-          index_path = os.path.join(out_dir, "index.html")
-          html = open(index_path, encoding="utf-8").read()
-          html = rewrite_text_assets(html, is_html=True)
-
-          favicon_tag = ""
-          if os.path.exists(os.path.join(out_dir, "favicon.png")):
-              favicon_tag = f'<link rel="icon" type="image/png" href="{base_prefix}/favicon.png" />'
-          elif os.path.exists(os.path.join(out_dir, "favicon.jpg")):
-              favicon_tag = f'<link rel="icon" type="image/jpeg" href="{base_prefix}/favicon.jpg" />'
-
-          spa_bootstrap = ""
-          if base_prefix:
-              spa_bootstrap = (
-                  "<script>"
-                  "(function(){"
-                  f"var bp={base_prefix!r};"
-                  "var p=window.location.pathname||'/';"
-                  "if(p===bp||p===bp+'/'||p.indexOf(bp+'/')===0){"
-                  "var next=p.slice(bp.length)||'/';"
-                  "if(next.charAt(0)!=='/')next='/'+next;"
-                  "try{window.history.replaceState(null,'',next+window.location.search+window.location.hash);}catch(e){}"
-                  "}"
-                  "})();"
-                  "</script>"
-              )
-
-          inject_head = f"{favicon_tag}{spa_bootstrap}"
-          if inject_head and "<head>" in html:
-              html = html.replace("<head>", "<head>\n    " + inject_head, 1)
-          elif inject_head:
-              html = inject_head + "\n" + html
-
-          with open(index_path, "w", encoding="utf-8") as f:
-              f.write(html)
-
-          # 3. Copy index.html -> 404.html so direct SPA deep links work on GitHub Pages
-          shutil.copy2(index_path, os.path.join(out_dir, "404.html"))
-
-          print(f"Prepared GitHub Pages bundle at {out_dir} (base={base_prefix or '/'}, patched {patched_files} asset files)")
-          PYEOF
-
       - name: Create Dummy www Folder for Capacitor Init
         run: |
           mkdir -p www
@@ -852,6 +717,217 @@ jobs:
           APK_SIZE_MB=$(python3 -c 'import os, sys; print(f"{os.path.getsize(sys.argv[1]) / (1024 * 1024):.1f} MB")' "$APK_FILE")
           echo "apk_size=${APK_SIZE_MB}" >> $GITHUB_OUTPUT
           echo "Successfully saved APK as $APK_FILE ($APK_SIZE_MB)"
+
+      - name: Build Interactive Web App for GitHub Pages (Native Basepath + CSS)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_REPO: ${{ github.repository }}
+          CAPACITOR_BUILD: "true"
+          VITE_TMDB_API_KEY: ${{ secrets.VITE_TMDB_API_KEY }}
+          TMDB_ACCESS_TOKEN: ${{ secrets.TMDB_ACCESS_TOKEN }}
+          VITE_GH_PAT: ${{ secrets.GH_PAT }}
+          VITE_GIST_ID: ${{ secrets.VITE_GIST_ID }}
+        run: |
+          python3 - << 'PYEOF'
+          import os
+          import re
+          import shutil
+          import subprocess
+
+          repo_full = os.environ.get("GH_REPO", "")
+          repo_name = repo_full.split("/")[-1].strip() if "/" in repo_full else repo_full.strip()
+          is_user_site = repo_name.lower().endswith(".github.io")
+          base_prefix = "" if (not repo_name or is_user_site) else f"/{repo_name}"
+          base_slash = f"{base_prefix}/" if base_prefix else "/"
+
+          backups = {}
+
+          def backup_and_write(path: str, new_content: str):
+              if path not in backups:
+                  backups[path] = open(path, encoding="utf-8").read()
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(new_content)
+
+          try:
+              # 1. Configure TanStack Router `basepath` natively so Search, Live TV, Details & all links stay inside /<repo>/
+              router_patched = []
+              if base_prefix and os.path.isdir("src"):
+                  create_router_re = re.compile(r"\b(create(?:TanStack)?Router\s*\(\s*\{)")
+                  for root_dir, _, files in os.walk("src"):
+                      for fn in files:
+                          if not fn.endswith((".ts", ".tsx")) or fn == "routeTree.gen.ts":
+                              continue
+                          fpath = os.path.join(root_dir, fn)
+                          txt = open(fpath, encoding="utf-8", errors="ignore").read()
+                          if not create_router_re.search(txt):
+                              continue
+                          if re.search(r"\bbasepath\s*:", txt):
+                              updated = re.sub(
+                                  r"\bbasepath\s*:\s*[^,\n}]+",
+                                  f'basepath: "{base_prefix}"',
+                                  txt,
+                                  count=1,
+                              )
+                          else:
+                              updated = create_router_re.sub(
+                                  rf'\1 basepath: "{base_prefix}",',
+                                  txt,
+                                  count=1,
+                              )
+                          if updated != txt:
+                              backup_and_write(fpath, updated)
+                              router_patched.append(fpath)
+
+              print(f"Patched TanStack Router basepath={base_prefix or '/'} in: {router_patched or ['(none found)']}")
+
+              # 2. Configure Vite `base` in vite.config.* so CSS, JS chunks & preloaders resolve under /<repo>/assets/
+              vite_cfg_patched = []
+              if base_prefix:
+                  for cfg in ("vite.config.ts", "vite.config.mts", "vite.config.js", "vite.config.mjs"):
+                      if not os.path.exists(cfg):
+                          continue
+                      txt = open(cfg, encoding="utf-8", errors="ignore").read()
+                      if re.search(r"\bbase\s*:", txt):
+                          updated = re.sub(
+                              r"\bbase\s*:\s*[^,\n}]+",
+                              f'base: "{base_slash}"',
+                              txt,
+                              count=1,
+                          )
+                      elif re.search(r"defineConfig\s*\(\s*\{", txt):
+                          updated = re.sub(
+                              r"(defineConfig\s*\(\s*\{)",
+                              rf'\1\n  base: "{base_slash}",',
+                              txt,
+                              count=1,
+                          )
+                      else:
+                          updated = txt
+                      if updated != txt:
+                          backup_and_write(cfg, updated)
+                          vite_cfg_patched.append(cfg)
+                      break
+
+              print(f"Patched Vite config base={base_slash} in: {vite_cfg_patched or ['(using CLI --base only)']}")
+
+              # 3. Run clean Vite build for GitHub Pages (does NOT re-run scripts/bump-version.js)
+              cmd = ["npx", "vite", "build", f"--base={base_slash}"]
+              print("Running:", " ".join(cmd))
+              res = subprocess.run(cmd, check=False)
+              if res.returncode != 0:
+                  raise RuntimeError(f"GitHub Pages vite build failed with exit code {res.returncode}")
+
+              # 4. Copy built static SPA into /tmp/gh-pages-dist
+              src_dir = "dist/client" if os.path.isdir("dist/client") else "dist"
+              out_dir = "/tmp/gh-pages-dist"
+              if os.path.exists(out_dir):
+                  shutil.rmtree(out_dir)
+              shutil.copytree(src_dir, out_dir)
+
+              # Map TanStack Start _shell.html -> index.html
+              shell_html = os.path.join(out_dir, "_shell.html")
+              index_path = os.path.join(out_dir, "index.html")
+              if os.path.exists(shell_html):
+                  shutil.copy2(shell_html, index_path)
+
+              # Remove source maps from public Pages deployment
+              for root_dir, _, files in os.walk(out_dir):
+                  for fn in files:
+                      if fn.endswith(".map"):
+                          os.remove(os.path.join(root_dir, fn))
+
+              # Prevent Jekyll from ignoring files starting with _
+              with open(os.path.join(out_dir, ".nojekyll"), "w", encoding="utf-8") as f:
+                  f.write("")
+
+              # Copy static public assets & favicon if present
+              if os.path.isdir("public"):
+                  for item in os.listdir("public"):
+                      s = os.path.join("public", item)
+                      d = os.path.join(out_dir, item)
+                      if not os.path.exists(d):
+                          if os.path.isdir(s):
+                              shutil.copytree(s, d)
+                          else:
+                              shutil.copy2(s, d)
+
+              favicon_tag = ""
+              for icon_candidate in ("assets/icon.png", "assets/RabbitIconV2.jpg"):
+                  if os.path.exists(icon_candidate):
+                      ext = os.path.splitext(icon_candidate)[1].lower()
+                      shutil.copy2(icon_candidate, os.path.join(out_dir, f"favicon{ext}"))
+                      mime = "image/png" if ext == ".png" else "image/jpeg"
+                      favicon_tag = f'<link rel="icon" type="{mime}" href="{base_prefix}/favicon{ext}" />'
+                      break
+
+              # 5. Guarantee EVERY built CSS file in assets/ is linked in index.html & all /assets/ paths use base_prefix
+              html = open(index_path, encoding="utf-8").read()
+              if base_prefix:
+                  bp = base_prefix
+                  marker = f"{bp}/assets/"
+                  html = re.sub(
+                      r'((?:src|href)=["\'])(?:' + re.escape(bp) + r'/)?(?:\./|/)?assets/',
+                      rf'\1{marker}',
+                      html,
+                  )
+
+              css_tags = []
+              assets_dir = os.path.join(out_dir, "assets")
+              if os.path.isdir(assets_dir):
+                  for fn in sorted(os.listdir(assets_dir)):
+                      if fn.endswith(".css") and fn not in html:
+                          css_tags.append(
+                              f'<link rel="stylesheet" crossorigin href="{base_prefix}/assets/{fn}" />'
+                          )
+
+                  # Also rewrite any lingering root-absolute "/assets/" or "./assets/" in JS/CSS bundles
+                  if base_prefix:
+                      bp = base_prefix
+                      marker = f"{bp}/assets/"
+                      for root_dir, _, files in os.walk(assets_dir):
+                          for fn in files:
+                              if fn.endswith((".js", ".mjs", ".css")):
+                                  fpath = os.path.join(root_dir, fn)
+                                  orig = open(fpath, encoding="utf-8", errors="ignore").read()
+                                  updated = re.sub(
+                                      r'(?<!' + re.escape(bp) + r')(["\'])(?:\./|/)assets/',
+                                      rf'\1{marker}',
+                                      orig,
+                                  )
+                                  updated = re.sub(
+                                      r'url\(\s*(["\']?)(?:' + re.escape(bp) + r'/)?(?:\./|/)assets/',
+                                      rf'url(\1{marker}',
+                                      updated,
+                                  )
+                                  if updated != orig:
+                                      with open(fpath, "w", encoding="utf-8") as f:
+                                          f.write(updated)
+
+              inject_head = "\n    ".join([t for t in [favicon_tag] + css_tags if t])
+              if inject_head:
+                  if "</head>" in html:
+                      html = html.replace("</head>", f"    {inject_head}\n  </head>", 1)
+                  else:
+                      html = inject_head + "\n" + html
+
+              with open(index_path, "w", encoding="utf-8") as f:
+                  f.write(html)
+
+              # Mirror index.html -> 404.html so refreshing deep routes (/RABBiT-TV-2.0/search, /live-tv) loads the SPA cleanly
+              shutil.copy2(index_path, os.path.join(out_dir, "404.html"))
+
+              all_css = [f for f in os.listdir(assets_dir) if f.endswith(".css")] if os.path.isdir(assets_dir) else []
+              all_js = [f for f in os.listdir(assets_dir) if f.endswith((".js", ".mjs"))] if os.path.isdir(assets_dir) else []
+              print(f"GitHub Pages bundle ready at {out_dir} | base={base_slash} | CSS={all_css} | JS count={len(all_js)}")
+              print("index.html <head> preview:\n", html[:900])
+          finally:
+              # Restore original source & config files so git working tree & APK setup stay spotless
+              for path, orig_content in backups.items():
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(orig_content)
+              if backups:
+                  print(f"Restored {len(backups)} temporarily patched file(s).")
+          PYEOF
 
       - name: Generate Security-Filtered Public Release Notes
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
