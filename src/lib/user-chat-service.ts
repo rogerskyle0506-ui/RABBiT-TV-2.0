@@ -18,6 +18,7 @@ import {
   isUserChatAllowed,
   moderateCommunityText,
   sanitizeChatText,
+  SAFE_QUICK_REACTIONS,
 } from "./chat-moderation";
 
 export const OPEN_USER_CHAT_EVENT = "rabtv_open_user_chat";
@@ -60,6 +61,8 @@ export interface NetworkUserProfile {
   lastActiveAt: number;
   bio?: string;
   nowWatching?: string;
+  watchLaterNote?: string;
+  underageRemoved?: boolean;
 }
 
 export interface UserChatMessage {
@@ -70,6 +73,7 @@ export interface UserChatMessage {
   text: string;
   createdAt: number;
   mediaContext?: ChatMediaContext;
+  reactions?: Record<string, string[]>;
 }
 
 export interface UserChatThread {
@@ -374,9 +378,38 @@ function pruneNetworkDoc(doc: UserChatNetworkDoc): UserChatNetworkDoc {
 export async function syncMyNetworkProfile(options?: {
   dmPolicy?: DmPrivacyPolicy;
   bio?: string;
-}): Promise<{ ok: boolean; doc: UserChatNetworkDoc }> {
+  watchLaterNote?: string;
+}): Promise<{ ok: boolean; doc: UserChatNetworkDoc; error?: string }> {
   if (!isUserChatAllowed()) {
-    return { ok: false, doc: emptyNetworkDoc() };
+    return { ok: false, doc: emptyNetworkDoc(), error: "Chat is restricted." };
+  }
+
+  let safeBio: string | undefined = undefined;
+  if (options?.bio !== undefined) {
+    const trimmedBio = options.bio.trim();
+    if (trimmedBio) {
+      const bioMod = moderateCommunityText(trimmedBio);
+      if (!bioMod.allowed) {
+        return { ok: false, doc: cachedDoc || emptyNetworkDoc(), error: bioMod.reason };
+      }
+      safeBio = bioMod.cleanedText.slice(0, 110);
+    } else {
+      safeBio = "";
+    }
+  }
+
+  let safeWatchNote: string | undefined = undefined;
+  if (options?.watchLaterNote !== undefined) {
+    const trimmedNote = options.watchLaterNote.trim();
+    if (trimmedNote) {
+      const noteMod = moderateCommunityText(trimmedNote);
+      if (!noteMod.allowed) {
+        return { ok: false, doc: cachedDoc || emptyNetworkDoc(), error: noteMod.reason };
+      }
+      safeWatchNote = noteMod.cleanedText.slice(0, 80);
+    } else {
+      safeWatchNote = "";
+    }
   }
 
   const fetched = await fetchUserChatNetwork({ force: true });
@@ -399,8 +432,10 @@ export async function syncMyNetworkProfile(options?: {
     buddies: existing?.buddies || [],
     blockedIds: mergedBlocked,
     lastActiveAt: Date.now(),
-    bio: options?.bio !== undefined ? sanitizeChatText(options.bio).slice(0, 120) : existing?.bio,
+    bio: safeBio !== undefined ? safeBio : existing?.bio,
     nowWatching: existing?.nowWatching,
+    watchLaterNote: safeWatchNote !== undefined ? safeWatchNote : existing?.watchLaterNote,
+    underageRemoved: false,
   };
 
   pruneNetworkDoc(doc);
@@ -435,6 +470,9 @@ export function canMessageUser(
   if (targetProfile?.blockedIds?.includes(myUserId)) {
     return { allowed: false, reason: "This member is not accepting messages from you." };
   }
+  if (targetProfile?.underageRemoved) {
+    return { allowed: false, reason: "This account is not eligible for Community Chat." };
+  }
   if (targetProfile?.dmPolicy === "off") {
     return { allowed: false, reason: "This member currently has Direct Messages turned off." };
   }
@@ -461,6 +499,7 @@ export async function sendUserChatMessage(input: {
   thread?: UserChatThread;
   doc?: UserChatNetworkDoc;
   error?: string;
+  underageRemoved?: number;
 }> {
   if (!isUserChatAllowed()) {
     return { ok: false, error: "Community Chat is restricted to members aged 16+." };
@@ -473,6 +512,15 @@ export async function sendUserChatMessage(input: {
 
   const mod = moderateCommunityText(input.rawText);
   if (!mod.allowed) {
+    if (mod.severity === "underage_admission" && mod.detectedUnderage) {
+      // Also lock their cloud directory entry so nobody can message them
+      void lockCloudProfileForUnderage();
+      return {
+        ok: false,
+        error: mod.reason,
+        underageRemoved: mod.detectedUnderage,
+      };
+    }
     return { ok: false, error: mod.reason || "Message blocked by safety filter." };
   }
 
@@ -780,4 +828,66 @@ export function countUnreadUserMessages(doc: UserChatNetworkDoc): number {
     }
   }
   return unread;
+}
+
+async function lockCloudProfileForUnderage(): Promise<void> {
+  try {
+    const me = getMyChatIdentity();
+    if (!cachedDoc || !cachedDoc.users[me.userId]) return;
+    cachedDoc.users[me.userId].dmPolicy = "off";
+    cachedDoc.users[me.userId].underageRemoved = true;
+    cachedDoc.users[me.userId].lastActiveAt = Date.now();
+    await patchGistFile(CHAT_GIST_FILE, JSON.stringify(cachedDoc));
+  } catch {
+    // local lockout is already strictly active
+  }
+}
+
+/**
+ * Messenger-style 1-tap safe emoji reaction on a chat message.
+ * Strictly validates against `SAFE_QUICK_REACTIONS` so no suggestive emojis can ever be injected.
+ */
+export async function toggleMessageReaction(input: {
+  threadId: string;
+  messageId: string;
+  emoji: string;
+}): Promise<{ ok: boolean; doc?: UserChatNetworkDoc }> {
+  if (!isUserChatAllowed()) return { ok: false };
+  if (!SAFE_QUICK_REACTIONS.includes(input.emoji)) return { ok: false };
+
+  const fetched = await fetchUserChatNetwork({ force: true });
+  if (!fetched.ok) return { ok: false };
+
+  const doc = fetched.doc;
+  const thread = doc.threads[input.threadId];
+  if (!thread) return { ok: false };
+
+  const me = getMyChatIdentity();
+  if (!thread.participants.includes(me.userId)) return { ok: false };
+
+  const msg = thread.messages.find((m) => m.id === input.messageId);
+  if (!msg) return { ok: false };
+
+  const nextReactions: Record<string, string[]> = { ...(msg.reactions || {}) };
+  const usersForEmoji = new Set(nextReactions[input.emoji] || []);
+  if (usersForEmoji.has(me.userId)) {
+    usersForEmoji.delete(me.userId);
+  } else {
+    usersForEmoji.add(me.userId);
+  }
+  if (usersForEmoji.size === 0) {
+    delete nextReactions[input.emoji];
+  } else {
+    nextReactions[input.emoji] = Array.from(usersForEmoji);
+  }
+  msg.reactions = nextReactions;
+  doc.updatedAt = Date.now();
+
+  const save = await patchGistFile(CHAT_GIST_FILE, JSON.stringify(doc));
+  if (save.ok) {
+    cachedDoc = doc;
+    cachedFetchedAt = Date.now();
+    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+  }
+  return { ok: save.ok, doc };
 }
