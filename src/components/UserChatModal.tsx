@@ -21,12 +21,17 @@ import { MascotAvatar } from "@/components/MascotAvatar";
 import type { AppTheme } from "@/lib/settings";
 import {
   isUserChatAllowed,
+  getUserChatAgeStatus,
+  MIN_CHAT_AGE,
   MAX_CHAT_MESSAGE_LENGTH,
   SAFE_CHAT_EMOJIS,
   SAFE_QUICK_REACTIONS,
 } from "@/lib/chat-moderation";
+import { saveWebAccountAge } from "@/lib/web-auth-client";
 import {
   fetchUserChatNetwork,
+  fetchGlobalUserDirectory,
+  searchDirectoryUsers,
   syncMyNetworkProfile,
   sendUserChatMessage,
   toggleMessageReaction,
@@ -337,7 +342,20 @@ export function UserChatModal({
   onClose: () => void;
 }) {
   // FAIL-CLOSED 16+ & KIDS-LOCK GUARD
-  const chatAllowed = isUserChatAllowed();
+  const [ageStatus, setAgeStatus] = useState(() => getUserChatAgeStatus());
+  const chatAllowed = ageStatus.allowed;
+  const needsWebAgePrompt = !chatAllowed && ageStatus.reason === "age_missing";
+  const [agePromptInput, setAgePromptInput] = useState("");
+  const [agePromptError, setAgePromptError] = useState<string | null>(null);
+  const [agePromptSaving, setAgePromptSaving] = useState(false);
+
+  const [globalDirectory, setGlobalDirectory] = useState<NetworkUserProfile[]>([]);
+  const [railSearch, setRailSearch] = useState("");
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setAgeStatus(getUserChatAgeStatus());
+  }, [isOpen]);
 
   const [tab, setTab] = useState<"chats" | "network" | "safety">("chats");
   const [doc, setDoc] = useState<UserChatNetworkDoc>({
@@ -460,7 +478,13 @@ export function UserChatModal({
       if (cancelled) return;
       setDoc(res.doc);
       setSyncError(res.ok ? null : res.error || null);
-      setLoading(false);
+      const dir = await fetchGlobalUserDirectory({ force, existingDoc: res.doc }).catch(
+        () => Object.values(res.doc.users || {})
+      );
+      if (!cancelled) {
+        setGlobalDirectory(dir);
+        setLoading(false);
+      }
     };
 
     void syncMyNetworkProfile().then((r) => {
@@ -515,26 +539,39 @@ export function UserChatModal({
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [isOpen, activeThread?.id, activeThread?.messages?.length]);
 
+  const mergedDirectoryMap = useMemo(() => {
+    const map = new Map<string, NetworkUserProfile>();
+    for (const u of globalDirectory) {
+      if (u?.userId) map.set(u.userId, u);
+    }
+    for (const u of Object.values(doc.users || {})) {
+      if (!u?.userId) continue;
+      const prev = map.get(u.userId);
+      map.set(u.userId, prev ? { ...prev, ...u } : u);
+    }
+    return map;
+  }, [globalDirectory, doc.users]);
+
   const networkDirectory = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return Object.values(doc.users || {})
-      .filter((u) => {
-        if (!u.userId || u.userId === me.userId || u.underageRemoved) return false;
-        if (blockedSet.has(u.userId)) return false;
-        if (!q) return true;
-        return (
-          u.displayName.toLowerCase().includes(q) ||
-          (u.watchLaterNote || "").toLowerCase().includes(q) ||
-          (u.bio || "").toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => {
-        const aBuddy = myBuddiesSet.has(a.userId) ? 1 : 0;
-        const bBuddy = myBuddiesSet.has(b.userId) ? 1 : 0;
-        if (aBuddy !== bBuddy) return bBuddy - aBuddy;
-        return (b.lastActiveAt || 0) - (a.lastActiveAt || 0);
-      });
-  }, [doc.users, me.userId, blockedSet, myBuddiesSet, searchTerm]);
+    return searchDirectoryUsers(
+      Array.from(mergedDirectoryMap.values()),
+      searchTerm,
+      me.userId,
+      blockedSet,
+      myBuddiesSet
+    );
+  }, [mergedDirectoryMap, me.userId, blockedSet, myBuddiesSet, searchTerm]);
+
+  const railQuickMatches = useMemo(() => {
+    if (!railSearch.trim()) return [];
+    return searchDirectoryUsers(
+      Array.from(mergedDirectoryMap.values()),
+      railSearch,
+      me.userId,
+      blockedSet,
+      myBuddiesSet
+    ).slice(0, 8);
+  }, [mergedDirectoryMap, railSearch, me.userId, blockedSet, myBuddiesSet]);
 
   const activeStripMembers = useMemo(() => {
     return networkDirectory.slice(0, 14);
@@ -548,8 +585,102 @@ export function UserChatModal({
     }));
   }, [blockedSet, doc.users]);
 
-  if (!isOpen || !chatAllowed) {
+  if (!isOpen || (!chatAllowed && !needsWebAgePrompt)) {
     return null;
+  }
+
+  const handleConfirmWebAge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (agePromptSaving) return;
+    const parsed = parseInt(agePromptInput.trim(), 10);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 120) {
+      setAgePromptError("Please enter a valid age between 1 and 120.");
+      return;
+    }
+    setAgePromptSaving(true);
+    setAgePromptError(null);
+    try {
+      try {
+        localStorage.setItem("rabtv_user_age", String(parsed));
+      } catch {
+        // ignore
+      }
+      await saveWebAccountAge(parsed);
+      window.dispatchEvent(new Event("rabtv_settings_updated"));
+      const nextStatus = getUserChatAgeStatus();
+      setAgeStatus(nextStatus);
+      if (!nextStatus.allowed) {
+        setAgePromptError(
+          `Community Chat requires members to be at least ${MIN_CHAT_AGE} years old. Closing chat for your safety.`
+        );
+        window.setTimeout(() => onClose(), 1800);
+      }
+    } finally {
+      setAgePromptSaving(false);
+    }
+  };
+
+  if (needsWebAgePrompt) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Confirm Age for Rabbit Messenger"
+        data-theme={appTheme}
+        className="rabtv-msg-backdrop"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <style>{MESSENGER_VIEWPORT_STYLES}</style>
+        <div className="w-full max-w-md rounded-3xl border border-white/20 bg-zinc-950 p-6 text-white shadow-2xl space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <img src={ASSETS.logo} alt="RABBiT TV" className="h-8 w-auto" />
+              <h2 className="text-base font-black uppercase tracking-wide text-cyan-300">
+                16+ Age Confirmation
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+          <p className="text-xs text-zinc-300 leading-relaxed">
+            Rabbit Messenger &amp; Movie Club Chat is strictly for members aged{" "}
+            <strong className="text-amber-300">{MIN_CHAT_AGE}+</strong>. Confirm your age once to save it to your account and unlock Community Chat across your devices.
+          </p>
+          {agePromptError && (
+            <div className="rounded-xl border border-red-400/60 bg-red-950/85 px-3 py-2 text-xs font-bold text-red-100">
+              {agePromptError}
+            </div>
+          )}
+          <form onSubmit={handleConfirmWebAge} className="space-y-3">
+            <input
+              type="number"
+              min={1}
+              max={120}
+              inputMode="numeric"
+              value={agePromptInput}
+              onChange={(e) => setAgePromptInput(e.target.value)}
+              placeholder="Enter your age (e.g. 28)"
+              className="w-full h-12 rounded-xl border border-white/20 bg-black/85 px-4 text-base font-bold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+              required
+            />
+            <button
+              type="submit"
+              disabled={agePromptSaving}
+              className="w-full h-12 rounded-2xl bg-gradient-to-r from-red-600 via-rose-600 to-amber-500 hover:brightness-110 text-xs font-black uppercase tracking-wider text-white cursor-pointer disabled:opacity-50"
+            >
+              {agePromptSaving ? "Verifying..." : "✓ Save Age & Open Messenger"}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
   }
 
   const openConversation = (
@@ -749,7 +880,12 @@ export function UserChatModal({
   };
 
   const handleBuddyToggle = async (targetId: string, targetName: string) => {
-    const res = await toggleWatchBuddy(targetId);
+    const found = mergedDirectoryMap.get(targetId);
+    const res = await toggleWatchBuddy(targetId, {
+      displayName: found?.displayName || targetName,
+      username: found?.username || targetName,
+      mascot: found?.mascot || "🐰",
+    });
     if (res.doc) setDoc(res.doc);
     if (res.ok) {
       flashToast(
@@ -788,7 +924,7 @@ export function UserChatModal({
     : { allowed: false };
 
   const viewedProfile: NetworkUserProfile | null = viewingProfileId
-    ? doc.users[viewingProfileId] || null
+    ? mergedDirectoryMap.get(viewingProfileId) || doc.users[viewingProfileId] || null
     : null;
 
   return (
@@ -1053,7 +1189,7 @@ export function UserChatModal({
                     type="search"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="Search friends by name or movie interest..."
+                    placeholder="Search ANY username across the entire RABBiT TV database..."
                     className="flex-1 min-w-0 h-11 rounded-xl border border-white/20 bg-black/80 px-4 text-base font-bold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-cyan-400"
                   />
                   <span className="text-[11px] font-bold text-amber-300 px-1 shrink-0">
@@ -1100,7 +1236,14 @@ export function UserChatModal({
                               <p className="text-[10.5px] text-zinc-400 truncate">
                                 {u.watchLaterNote
                                   ? `🍿 ${u.watchLaterNote}`
-                                  : u.bio || (online ? "Active now" : `Seen ${formatShortTime(u.lastActiveAt)}`)}
+                                  : u.bio ||
+                                    (online
+                                      ? `🟢 Active now${u.platformLabel ? ` • ${u.platformLabel}` : ""}`
+                                      : u.source === "web"
+                                        ? `🌐 Web Member${u.platformLabel ? ` • ${u.platformLabel}` : ""}`
+                                        : u.source === "movie_club"
+                                          ? "🎬 Movie Club Member"
+                                          : `Seen ${formatShortTime(u.lastActiveAt)}`)}
                               </p>
                             </div>
                           </button>
@@ -1184,17 +1327,69 @@ export function UserChatModal({
                   </div>
                 )}
 
-                <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-zinc-300">
-                    Messages
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setTab("network")}
-                    className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[10.5px] font-black text-cyan-300 cursor-pointer"
-                  >
-                    + Add Friend
-                  </button>
+                <div className="px-3 py-2 border-b border-white/10 space-y-2 shrink-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-zinc-300">
+                      Messages
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTab("network")}
+                      className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[10.5px] font-black text-cyan-300 cursor-pointer"
+                    >
+                      + All Users ({mergedDirectoryMap.size})
+                    </button>
+                  </div>
+                  <input
+                    type="search"
+                    value={railSearch}
+                    onChange={(e) => setRailSearch(e.target.value)}
+                    placeholder="Find any username to chat or add..."
+                    className="w-full h-9 rounded-xl border border-white/15 bg-black/75 px-3 text-xs font-bold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                  />
+                  {railQuickMatches.length > 0 && (
+                    <div className="space-y-1 max-h-44 overflow-y-auto pt-1">
+                      {railQuickMatches.map((u) => {
+                        const isBuddy = myBuddiesSet.has(u.userId);
+                        return (
+                          <div
+                            key={`rq-${u.userId}`}
+                            className="flex items-center justify-between gap-1.5 rounded-xl border border-cyan-400/25 bg-cyan-950/35 px-2.5 py-1.5"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                openMemberProfile(u.userId, u.displayName, u.mascot);
+                              }}
+                              className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
+                            >
+                              <MascotAvatar mascot={u.mascot} size="sm" rounded="full" />
+                              <span className="text-xs font-black text-white truncate">
+                                {u.displayName} {isBuddy ? "⭐" : ""}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleBuddyToggle(u.userId, u.displayName)}
+                              className="rounded-lg border border-white/15 bg-black/60 px-2 py-1 text-[10px] font-black text-amber-300 cursor-pointer shrink-0"
+                            >
+                              {isBuddy ? "★" : "+ Friend"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRailSearch("");
+                                openConversation(u.userId, u.displayName, u.mascot, null);
+                              }}
+                              className="rounded-lg bg-red-600/90 hover:bg-red-500 px-2 py-1 text-[10px] font-black text-white cursor-pointer shrink-0"
+                            >
+                              💬
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div className="rabtv-msg-scroll p-2 space-y-1.5">
