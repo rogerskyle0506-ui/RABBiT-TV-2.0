@@ -7,7 +7,7 @@
  * media is playing — BOTH in fullscreen AND non-fullscreen.
  */
 
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 
 export const PLAYBACK_KEEPALIVE_EVENT = "rabtv_playback_keepalive";
 
@@ -25,8 +25,8 @@ export interface PlaybackKeepAliveOptions {
 }
 
 let activeHolders = 0;
-let wakeLockSentinel: WakeLockSentinel | null = null;
-let wakeLockRequestInFlight: Promise<WakeLockSentinel | null> | null = null;
+let wakeLockSentinel: any = null;
+let wakeLockRequestInFlight: Promise<any> | null = null;
 
 function setGlobalPlaybackFlags(isActive: boolean, source: string): void {
   if (typeof window === "undefined" || typeof document === "undefined") return;
@@ -49,34 +49,39 @@ async function acquireScreenWakeLock(): Promise<void> {
   if (wakeLockSentinel) return;
   if (wakeLockRequestInFlight) return;
 
-  wakeLockRequestInFlight = (async () => {
+  const request = (async () => {
     try {
       const sentinel = await (navigator as any).wakeLock.request("screen");
       sentinel?.addEventListener?.("release", () => {
         if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
       });
-      return sentinel as WakeLockSentinel;
+      return sentinel;
     } catch {
       return null;
     }
   })();
+  wakeLockRequestInFlight = request;
 
   try {
-    const sentinel = await wakeLockRequestInFlight;
+    const sentinel = await request;
     if (document.visibilityState === "visible" && activeHolders > 0) {
       wakeLockSentinel = sentinel;
     } else if (sentinel) {
       await sentinel.release();
     }
   } finally {
-    wakeLockRequestInFlight = null;
+    // Do not clear a newer request if a previous request completed late.
+    if (wakeLockRequestInFlight === request) {
+      wakeLockRequestInFlight = null;
+    }
   }
 }
 
 async function releaseScreenWakeLock(): Promise<void> {
   const current = wakeLockSentinel;
   wakeLockSentinel = null;
-  wakeLockRequestInFlight = null;
+  // Leave any in-flight request tracked. Its completion checks activeHolders
+  // and releases the sentinel if all playback consumers have already unmounted.
   if (!current) return;
   try {
     await current.release();
@@ -109,8 +114,6 @@ export function usePlaybackKeepAlive({
   videoRef,
   intervalMs = 20000,
 }: PlaybackKeepAliveOptions): void {
-  const lastResourceCountRef = useRef<number>(0);
-
   useEffect(() => {
     if (typeof window === "undefined" || !active) return;
 
@@ -122,28 +125,13 @@ export function usePlaybackKeepAlive({
     const checkAndPulse = () => {
       if (document.visibilityState !== "visible") return;
 
+      // Native video refs can confirm when playback has stopped. For iframes,
+      // cross-origin inspection is unavailable, so rely on the caller's active flag.
       const vid = videoRef?.current;
       if (vid && (vid.paused || vid.ended)) return;
 
-      const iframeEl = iframeRef?.current;
-      const iframeFocused = Boolean(iframeEl && document.activeElement === iframeEl);
-      const isFs = Boolean(
-        document.fullscreenElement || (document as any).webkitFullscreenElement
-      );
-
-      let networkActive = false;
-      try {
-        const resEntries = performance.getEntriesByType?.("resource") || [];
-        if (resEntries.length > lastResourceCountRef.current) networkActive = true;
-        lastResourceCountRef.current = resEntries.length;
-      } catch {
-        // ignore performance API restrictions
-      }
-
-      if (active || iframeFocused || isFs || networkActive) {
-        setGlobalPlaybackFlags(true, source);
-        pulseScreensaverKeepAlive(source);
-      }
+      setGlobalPlaybackFlags(true, source);
+      pulseScreensaverKeepAlive(source);
     };
 
     const timer = window.setInterval(checkAndPulse, Math.max(5000, intervalMs));
@@ -156,10 +144,11 @@ export function usePlaybackKeepAlive({
     };
 
     const onFsChange = () => {
-      if (
-        document.fullscreenElement ||
-        (document as any).webkitFullscreenElement
-      ) {
+      const iframeEl = iframeRef?.current;
+      const isPlayerFullscreen = Boolean(
+        document.fullscreenElement || (document as any).webkitFullscreenElement
+      );
+      if (isPlayerFullscreen || (iframeEl && document.activeElement === iframeEl)) {
         void acquireScreenWakeLock();
         pulseScreensaverKeepAlive(source);
       }
