@@ -12,7 +12,9 @@ import {
   getSavedPayoutMethod,
   getSavedPayoutInfo,
   getClaimedReferralCode,
+  getSelfHealedClaimedReferralCode,
   fetchReferralSystemData,
+  resolveAndBindMyReferrerProfile,
   registerOrUpdateMyReferrerProfile,
   submitReferralClaim,
   computeReferrerSummary,
@@ -453,6 +455,7 @@ export function ReferralModal({ isOpen, onClose }: ReferralModalProps) {
   const [claimContactInput, setClaimContactInput] = useState<string>("");
   const [claimedCode, setClaimedCode] = useState<string>("");
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
 
   const [appTheme, setAppTheme] = useState<AppTheme>(() => getSavedTheme());
   const [largeButtons, setLargeButtons] = useState<boolean>(() =>
@@ -478,38 +481,52 @@ export function ReferralModal({ isOpen, onClose }: ReferralModalProps) {
         (typeof window !== "undefined"
           ? localStorage.getItem("rabtv_profile_name")
           : "") || "Member";
-      const code = getOrCreateMyReferralCode(savedName);
       const savedMethod = getSavedPayoutMethod();
       const savedPayout = getSavedPayoutInfo();
 
       setProfileName(savedName);
-      setMyCode(code);
       setPayoutMethod(savedMethod);
       setPayoutInfo(savedPayout);
-      setClaimedCode(getClaimedReferralCode());
 
-      const data = await fetchReferralSystemData(force);
+      // Cloud-authoritative permanent identity resolution (recovers original code & merges duplicates!)
+      const resolved = await resolveAndBindMyReferrerProfile({
+        name: savedName,
+        forceCloud: true,
+      });
 
-      if (!data.profiles[code]) {
-        await registerOrUpdateMyReferrerProfile({
-          name: savedName,
-          payoutMethod: savedMethod,
-          payoutInfo: savedPayout,
-        });
-        const refreshed = await fetchReferralSystemData(true);
-        setSystemData(refreshed);
-      } else {
-        setSystemData(data);
-        const cloudProfile = data.profiles[code];
-        if (cloudProfile?.payoutMethod) {
-          setPayoutMethod(cloudProfile.payoutMethod);
-        }
-        if (!savedPayout && cloudProfile?.payoutInfo) {
-          setPayoutInfo(cloudProfile.payoutInfo);
-        }
+      const canonicalCode = resolved.code || getOrCreateMyReferralCode(savedName);
+      setMyCode(canonicalCode);
+      setSystemData(resolved.data);
+
+      const healedClaim =
+        (await getSelfHealedClaimedReferralCode()) || getClaimedReferralCode();
+      setClaimedCode(healedClaim);
+
+      if (resolved.mergedCodes.length > 0 || resolved.recoveredFromCode) {
+        const oldList = Array.from(
+          new Set([
+            ...resolved.mergedCodes,
+            ...(resolved.recoveredFromCode ? [resolved.recoveredFromCode] : []),
+          ])
+        );
+        setRecoveryNotice(
+          `🔒 Restored your permanent referral code ${canonicalCode} and merged ${oldList.join(", ")} automatically so zero referrals were lost.`
+        );
+      } else if (force) {
+        setRecoveryNotice(null);
+      }
+
+      const cloudProfile = resolved.data.profiles[canonicalCode];
+      if (cloudProfile?.payoutMethod) {
+        setPayoutMethod(cloudProfile.payoutMethod);
+      }
+      if (!savedPayout && cloudProfile?.payoutInfo) {
+        setPayoutInfo(cloudProfile.payoutInfo);
       }
     } catch (err) {
       console.error("Failed to load referral portal:", err);
+      const fallback = await fetchReferralSystemData(force);
+      setSystemData(fallback);
     } finally {
       setLoading(false);
     }
@@ -790,6 +807,12 @@ export function ReferralModal({ isOpen, onClose }: ReferralModalProps) {
                       </span>
                     </div>
 
+                    {recoveryNotice && (
+                      <div className="rounded-xl border border-emerald-400/55 bg-emerald-950/75 px-3 py-2 text-[11px] font-bold text-emerald-200 text-left leading-snug">
+                        {recoveryNotice}
+                      </div>
+                    )}
+
                     {/* Dedicated Amber-Trimmed Steel Vault Display Window */}
                     <div className="rabtv-ref-code-vault">
                       <div
@@ -808,6 +831,20 @@ export function ReferralModal({ isOpen, onClose }: ReferralModalProps) {
                       >
                         {myCode}
                       </span>
+                    </div>
+
+                    <div className="flex items-center justify-center gap-2 flex-wrap text-[10px] font-bold">
+                      <span className="rounded-full border border-emerald-400/40 bg-emerald-950/55 px-2.5 py-0.5 text-emerald-300">
+                        🔒 Permanently Hardwired • Never Changes on Updates
+                      </span>
+                      <span className="rounded-full border border-cyan-400/35 bg-cyan-950/50 px-2.5 py-0.5 text-cyan-200">
+                        🛡️ SHA-256 Backup Ledger Protected
+                      </span>
+                      {mySummary && mySummary.aliasCodes.length > 0 && (
+                        <span className="rounded-full border border-amber-400/35 bg-amber-950/50 px-2.5 py-0.5 text-amber-200 font-mono">
+                          🔗 Linked Alias: {mySummary.aliasCodes.join(", ")}
+                        </span>
+                      )}
                     </div>
 
                     {/* Armored Primary & Emerald WhatsApp Action Buttons */}
@@ -1185,9 +1222,16 @@ export function ReferralModal({ isOpen, onClose }: ReferralModalProps) {
                                   </span>
                                 )}
                               </p>
-                              <span className="text-[10px] text-zinc-400">
+                              <span className="text-[10px] text-zinc-400 block">
                                 {new Date(r.createdAt).toLocaleDateString()} •{" "}
                                 {formatAppTime(r.createdAt, clockFormat)}
+                                {r.referredPlatform ? ` • ${r.referredPlatform}` : ""}
+                              </span>
+                              <span className="text-[9.5px] font-mono text-cyan-300/85 block">
+                                {r.auditHash
+                                  ? `🛡️ Backup Sealed (${r.auditHash.slice(0, 8)})`
+                                  : "🛡️ Logged in Cloud"}
+                                {r.reinstatedAt ? " • ♻️ Reinstated" : ""}
                               </span>
                             </div>
 
