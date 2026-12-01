@@ -13,9 +13,13 @@
 
 import { getOrCreateDeviceId } from "./settings";
 import { getActiveMascotBadge } from "./mascots";
-import { getCurrentWebSession } from "./web-auth-client";
+import {
+  getCurrentWebSession,
+  fetchPublicWebDirectoryUsers,
+} from "./web-auth-client";
 import {
   isUserChatAllowed,
+  isUserChatLauncherVisible,
   moderateCommunityText,
   sanitizeChatText,
   SAFE_QUICK_REACTIONS,
@@ -54,6 +58,8 @@ export interface OpenUserChatPayload {
 export interface NetworkUserProfile {
   userId: string;
   displayName: string;
+  username?: string;
+  aliases?: string[];
   mascot: string;
   dmPolicy: DmPrivacyPolicy;
   buddies: string[];
@@ -62,6 +68,8 @@ export interface NetworkUserProfile {
   bio?: string;
   nowWatching?: string;
   watchLaterNote?: string;
+  platformLabel?: string;
+  source?: "messenger" | "web" | "movie_club" | "member";
   underageRemoved?: boolean;
   chatBanned?: boolean;
 }
@@ -114,7 +122,7 @@ export interface UserChatReport {
 
 export function triggerOpenUserChat(payload?: OpenUserChatPayload): void {
   if (typeof window === "undefined") return;
-  if (!isUserChatAllowed()) return; // Hard 16+ & Kids Lock guard
+  if (!isUserChatLauncherVisible()) return; // Hard under-16 & Kids Lock guard (allows 1-time web age check)
   window.dispatchEvent(
     new CustomEvent<OpenUserChatPayload>(OPEN_USER_CHAT_EVENT, {
       detail: payload || {},
@@ -127,6 +135,7 @@ export function triggerOpenUserChat(payload?: OpenUserChatPayload): void {
 export function getMyChatIdentity(): {
   userId: string;
   displayName: string;
+  username: string;
   mascot: string;
   isAdmin: boolean;
 } {
@@ -146,6 +155,7 @@ export function getMyChatIdentity(): {
   return {
     userId: cleanId,
     displayName: savedName.trim().slice(0, 28) || "Member",
+    username: webUser || savedName.trim().slice(0, 28) || "Member",
     mascot: getActiveMascotBadge(),
     isAdmin,
   };
@@ -425,10 +435,24 @@ export async function syncMyNetworkProfile(options?: {
   );
   saveLocalBlockedUserIds(mergedBlocked);
 
+  const mergedAliases = Array.from(
+    new Set(
+      [
+        ...(existing?.aliases || []),
+        me.displayName,
+        me.username,
+        me.isAdmin ? "admin" : "",
+      ].filter(Boolean)
+    )
+  );
+
   doc.users[me.userId] = {
     userId: me.userId,
     displayName: me.displayName,
+    username: me.username,
+    aliases: mergedAliases,
     mascot: me.mascot,
+    source: "messenger",
     dmPolicy: policy,
     buddies: existing?.buddies || [],
     blockedIds: mergedBlocked,
@@ -712,27 +736,43 @@ export async function unblockChatUser(
 }
 
 export async function toggleWatchBuddy(
-  targetUserId: string
+  targetUserId: string,
+  targetSeed?: { displayName?: string; username?: string; mascot?: string }
 ): Promise<{ ok: boolean; isBuddy: boolean; doc?: UserChatNetworkDoc }> {
   if (!isUserChatAllowed() || !targetUserId) return { ok: false, isBuddy: false };
   const fetched = await fetchUserChatNetwork({ force: true });
   const doc = fetched.doc;
   const me = getMyChatIdentity();
+  const now = Date.now();
   const cur = doc.users[me.userId] || {
     userId: me.userId,
     displayName: me.displayName,
+    username: me.username,
     mascot: me.mascot,
     dmPolicy: getLocalDmPolicy(),
     buddies: [],
     blockedIds: getLocalBlockedUserIds(),
-    lastActiveAt: Date.now(),
+    lastActiveAt: now,
   };
+
+  if (!doc.users[targetUserId] && targetSeed?.displayName) {
+    doc.users[targetUserId] = {
+      userId: targetUserId,
+      displayName: targetSeed.displayName.trim().slice(0, 28) || "Member",
+      username: targetSeed.username || targetSeed.displayName,
+      mascot: targetSeed.mascot || "🐰",
+      dmPolicy: "everyone",
+      buddies: [],
+      blockedIds: [],
+      lastActiveAt: now,
+    };
+  }
 
   const exists = (cur.buddies || []).includes(targetUserId);
   cur.buddies = exists
     ? cur.buddies.filter((id) => id !== targetUserId)
     : Array.from(new Set([...(cur.buddies || []), targetUserId]));
-  cur.lastActiveAt = Date.now();
+  cur.lastActiveAt = now;
   doc.users[me.userId] = cur;
 
   const save = await patchGistFile(CHAT_GIST_FILE, JSON.stringify(doc));
@@ -1023,4 +1063,322 @@ export async function adminSetUserChatBanned(input: {
   }
 
   return { ok: true };
+}
+
+// ─── UNIFIED GLOBAL USER DATABASE DIRECTORY (ALL WEB, APP & CLUB USERS) ──────
+
+let cachedGlobalDirectory: NetworkUserProfile[] = [];
+let cachedGlobalDirectoryAt = 0;
+
+function normalizeMatchKey(raw?: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, "")
+    .trim();
+}
+
+/**
+ * Queries the ENTIRE RABBiT TV user database inside your GitHub Gist so ANY user
+ * can be found by username or display name even if they haven't added you or opened
+ * Chat yet:
+ *   1. `user_chats_network.json` (Messenger profiles, bios, Watch Later notes)
+ *   2. `web_users_vault.json` (ALL registered Web accounts like "Bugs")
+ *   3. Movie Club / Community profiles (any community JSON file in the Gist)
+ *   4. `referrals.json` (registered app member profiles)
+ *   5. `trial_devices.json` & `activation_requests.json` (active app members)
+ */
+export async function fetchGlobalUserDirectory(options?: {
+  force?: boolean;
+  existingDoc?: UserChatNetworkDoc;
+}): Promise<NetworkUserProfile[]> {
+  if (!isUserChatAllowed()) return [];
+
+  const now = Date.now();
+  if (
+    !options?.force &&
+    cachedGlobalDirectory.length > 0 &&
+    now - cachedGlobalDirectoryAt < 25_000
+  ) {
+    return cachedGlobalDirectory;
+  }
+
+  const byId = new Map<string, NetworkUserProfile>();
+
+  const upsert = (candidate: NetworkUserProfile) => {
+    if (!candidate.userId || !candidate.displayName) return;
+    if (candidate.underageRemoved || candidate.chatBanned) return;
+    const prev = byId.get(candidate.userId);
+    if (!prev) {
+      byId.set(candidate.userId, {
+        ...candidate,
+        aliases: Array.from(
+          new Set(
+            [
+              ...(candidate.aliases || []),
+              candidate.displayName,
+              candidate.username || "",
+            ].filter(Boolean)
+          )
+        ),
+      });
+      return;
+    }
+
+    const mergedAliases = Array.from(
+      new Set(
+        [
+          ...(prev.aliases || []),
+          ...(candidate.aliases || []),
+          prev.displayName,
+          candidate.displayName,
+          prev.username || "",
+          candidate.username || "",
+        ].filter(Boolean)
+      )
+    );
+
+    byId.set(candidate.userId, {
+      ...candidate,
+      ...prev,
+      displayName: prev.displayName || candidate.displayName,
+      username: prev.username || candidate.username,
+      mascot: prev.mascot && prev.mascot !== "🐰" ? prev.mascot : candidate.mascot || prev.mascot,
+      bio: prev.bio || candidate.bio,
+      watchLaterNote: prev.watchLaterNote || candidate.watchLaterNote,
+      platformLabel: prev.platformLabel || candidate.platformLabel,
+      lastActiveAt: Math.max(prev.lastActiveAt || 0, candidate.lastActiveAt || 0),
+      aliases: mergedAliases,
+    });
+  };
+
+  // 1. Seed from Messenger network doc first (highest priority)
+  const baseDoc =
+    options?.existingDoc ||
+    (await fetchUserChatNetwork({ force: Boolean(options?.force) })).doc;
+  for (const u of Object.values(baseDoc.users || {})) {
+    if (u && u.userId) {
+      upsert({ ...u, source: u.source || "messenger" });
+    }
+  }
+
+  // 2. Merge ALL Web Login accounts from web_users_vault.json (safe public fields only)
+  try {
+    const webUsers = await fetchPublicWebDirectoryUsers(Boolean(options?.force));
+    for (const wu of webUsers) {
+      upsert({
+        userId: wu.userId,
+        displayName: wu.username,
+        username: wu.username,
+        aliases: [wu.username, wu.userId],
+        mascot: "🐰",
+        dmPolicy: "everyone",
+        buddies: [],
+        blockedIds: [],
+        lastActiveAt: wu.lastSeenAt || now,
+        platformLabel: wu.platformLabel,
+        source: "web",
+      });
+    }
+  } catch {
+    // non-fatal
+  }
+
+  // 3. Single Gist read to pull Movie Club profiles + Referrals + Trials + Activations
+  const { pat, gistId } = getGistCredentials();
+  if (pat && gistId) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 11_000);
+    try {
+      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${pat}`,
+          Accept: "application/vnd.github+json",
+        },
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const gist = await res.json();
+        const files = (gist?.files || {}) as Record<string, { content?: string }>;
+
+        // 3A. Movie Club / Community profiles
+        for (const [fname, fobj] of Object.entries(files)) {
+          const fl = fname.toLowerCase();
+          if (!fobj?.content) continue;
+          if (fl.includes("community") || fl.includes("club")) {
+            try {
+              const parsed = JSON.parse(fobj.content);
+              const profMap =
+                parsed?.profiles && typeof parsed.profiles === "object"
+                  ? Object.values(parsed.profiles)
+                  : Array.isArray(parsed)
+                    ? parsed
+                    : [];
+              for (const p of profMap as any[]) {
+                const pid = String(p?.publicId || p?.id || p?.authorId || "").trim();
+                const handle = String(p?.handle || p?.publicHandle || p?.name || "").trim();
+                if (!pid || !handle) continue;
+                upsert({
+                  userId: pid,
+                  displayName: handle,
+                  username: handle,
+                  mascot: String(p?.mascot || "🎬"),
+                  dmPolicy: "everyone",
+                  buddies: [],
+                  blockedIds: [],
+                  lastActiveAt: Number(p?.updatedAt || p?.lastActiveAt || 0) || now - 3600_000,
+                  bio: typeof p?.bio === "string" ? p.bio : undefined,
+                  source: "movie_club",
+                });
+              }
+            } catch {
+              // ignore malformed community file
+            }
+          }
+        }
+
+        // 3B. Referrals profiles (`referrals.json`)
+        if (files["referrals.json"]?.content) {
+          try {
+            const refData = JSON.parse(files["referrals.json"].content);
+            for (const p of Object.values((refData?.profiles || {}) as Record<string, any>)) {
+              const devId = String(p?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
+              const name = String(p?.name || "").trim();
+              if (!devId || !name) continue;
+              const userId = p?.webUsername
+                ? `web_${String(p.webUsername).toLowerCase().replace(/[^a-z0-9._-]/g, "")}`
+                : `usr_${devId}`;
+              upsert({
+                userId,
+                displayName: name,
+                username: String(p?.webUsername || name),
+                aliases: [name, String(p?.webUsername || ""), p?.isAdminAccount ? "admin" : ""].filter(Boolean),
+                mascot: p?.isAdminAccount ? "👑" : "🐰",
+                dmPolicy: "everyone",
+                buddies: [],
+                blockedIds: [],
+                lastActiveAt: Number(p?.lastSyncedAt || p?.createdAt || 0) || now - 7200_000,
+                platformLabel: typeof p?.platformLabel === "string" ? p.platformLabel : "Android APK",
+                source: "member",
+              });
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        // 3C. Trial & Activation records (`trial_devices.json`, `activation_requests.json`)
+        for (const fn of ["trial_devices.json", "activation_requests.json"]) {
+          if (!files[fn]?.content) continue;
+          try {
+            const parsed = JSON.parse(files[fn].content);
+            const arr: any[] = Array.isArray(parsed)
+              ? parsed
+              : Array.isArray(parsed?.records)
+                ? parsed.records
+                : Array.isArray(parsed?.threads)
+                  ? parsed.threads
+                  : [];
+            for (const item of arr) {
+              const devId = String(item?.deviceId || "")
+                .replace(/[^a-zA-Z0-9_-]/g, "")
+                .slice(0, 28);
+              const name = String(item?.name || item?.requesterName || "").trim();
+              const ageVal = Number(item?.age || 0);
+              if (ageVal > 0 && ageVal < 16) continue;
+              if (!devId || !name) continue;
+              upsert({
+                userId: `usr_${devId}`,
+                displayName: name,
+                username: name,
+                mascot: "🐰",
+                dmPolicy: "everyone",
+                buddies: [],
+                blockedIds: [],
+                lastActiveAt: Number(item?.updatedAt || item?.lastSeenAt || item?.startedAt || 0) || now - 86400_000,
+                platformLabel: "App Member",
+                source: "member",
+              });
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch {
+      // keep gathered profiles
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  const list = Array.from(byId.values());
+  cachedGlobalDirectory = list;
+  cachedGlobalDirectoryAt = now;
+  return list;
+}
+
+/**
+ * Searches ANY user in the global directory by username, display name, alias, userId,
+ * bio, or Watch Later title — works even if the user is NOT a friend yet!
+ */
+export function searchDirectoryUsers(
+  directory: NetworkUserProfile[],
+  rawQuery: string,
+  myUserId: string,
+  blockedSet: Set<string>,
+  myBuddiesSet: Set<string>
+): NetworkUserProfile[] {
+  const q = rawQuery.trim().toLowerCase();
+  const qNorm = normalizeMatchKey(rawQuery);
+
+  return directory
+    .filter((u) => {
+      if (!u.userId || u.userId === myUserId) return false;
+      if (u.underageRemoved || u.chatBanned) return false;
+      if (blockedSet.has(u.userId)) return false;
+      if (!q) return true;
+
+      const haystack = [
+        u.displayName,
+        u.username || "",
+        u.userId,
+        ...(u.aliases || []),
+        u.watchLaterNote || "",
+        u.bio || "",
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      if (haystack.includes(q)) return true;
+      if (qNorm && normalizeMatchKey(haystack).includes(qNorm)) return true;
+      return false;
+    })
+    .sort((a, b) => {
+      if (q) {
+        const aExact =
+          a.displayName.toLowerCase() === q ||
+          (a.username || "").toLowerCase() === q
+            ? 2
+            : a.displayName.toLowerCase().startsWith(q) ||
+                (a.username || "").toLowerCase().startsWith(q)
+              ? 1
+              : 0;
+        const bExact =
+          b.displayName.toLowerCase() === q ||
+          (b.username || "").toLowerCase() === q
+            ? 2
+            : b.displayName.toLowerCase().startsWith(q) ||
+                (b.username || "").toLowerCase().startsWith(q)
+              ? 1
+              : 0;
+        if (bExact !== aExact) return bExact - aExact;
+      }
+
+      const aBuddy = myBuddiesSet.has(a.userId) ? 1 : 0;
+      const bBuddy = myBuddiesSet.has(b.userId) ? 1 : 0;
+      if (bBuddy !== aBuddy) return bBuddy - aBuddy;
+      return (b.lastActiveAt || 0) - (a.lastActiveAt || 0);
+    });
 }
