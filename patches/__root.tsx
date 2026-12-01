@@ -90,6 +90,7 @@ import {
   triggerOpenUserChat,
   fetchUserChatNetwork,
   countUnreadUserMessages,
+  fetchChatReportsForAdmin,
   type OpenUserChatPayload,
 } from "@/lib/user-chat-service";
 import "@/styles.css";
@@ -1403,7 +1404,7 @@ function RootComponent() {
   const [trialDaysRemaining, setTrialDaysRemaining] = useState(0);
   const [isAdmin, setIsAdmin] = useState(false);
   const [showAdminInbox, setShowAdminInbox] = useState(false);
-  const [adminInboxTab, setAdminInboxTab] = useState<AdminInboxTab>("chats");
+  const [adminInboxTab, setAdminInboxTab] = useState<AdminInboxTab | "reports">("chats");
   const [adminInboxThreadId, setAdminInboxThreadId] = useState<string | undefined>(undefined);
   const [showAdminTrials, setShowAdminTrials] = useState(false);
   const [showTrialUpgradeChat, setShowTrialUpgradeChat] = useState(false);
@@ -1417,6 +1418,7 @@ function RootComponent() {
   const [adminStartupCatchup, setAdminStartupCatchup] = useState<{
     unreadChats: number;
     flaggedTrials: number;
+    chatReports: number;
   } | null>(null);
 
   const sleepTimerRef = useRef<number | null>(null);
@@ -1828,7 +1830,7 @@ function RootComponent() {
     };
 
     const handleOpenAdminInbox = (event: Event) => {
-      const custom = event as CustomEvent<{ tab?: AdminInboxTab; threadId?: string }>;
+      const custom = event as CustomEvent<{ tab?: AdminInboxTab | "reports"; threadId?: string }>;
       setShowProfileMenu(false);
       setAdminInboxTab(custom.detail?.tab || "chats");
       setAdminInboxThreadId(custom.detail?.threadId);
@@ -2019,30 +2021,38 @@ function RootComponent() {
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
-        const [threads, trlRep] = await Promise.all([
+        const [threads, trlRep, repList] = await Promise.all([
           fetchActivationThreads({ force: true }).catch(() => []),
           fetchTrialMonitorReport(true).catch(() => null),
+          fetchChatReportsForAdmin(true).catch(() => []),
         ]);
         if (cancelled) return;
         const unreadChats = threads.filter((t) => !t.closed && t.unreadByAdmin).length;
         const flaggedTrials =
           (trlRep?.criticalCount || 0) + (trlRep?.suspiciousCount || 0);
-        if (unreadChats > 0 || flaggedTrials > 0) {
-          setAdminStartupCatchup({ unreadChats, flaggedTrials });
+        const chatReports = repList.filter((r) => r.status === "open").length;
+        if (unreadChats > 0 || flaggedTrials > 0 || chatReports > 0) {
+          setAdminStartupCatchup({ unreadChats, flaggedTrials, chatReports });
         }
       } catch {
         // silent
       }
     }, 3500);
 
-    // Continuous background poller for Admin while app is open OR minimized
+    // Continuous background poller for Admin while app is open OR minimized (Chats + Reported Chats)
     const adminBgSeenKey = "rabtv_admin_bg_last_notified_v1";
+    const adminRepSeenKey = "rabtv_admin_bg_last_report_v1";
     const pollAdminBackgroundAlerts = async () => {
       if (cancelled) return;
       try {
-        const threads = await fetchActivationThreads({ force: false, maxAgeMs: 22000 });
+        const [threads, repList] = await Promise.all([
+          fetchActivationThreads({ force: false, maxAgeMs: 22000 }).catch(() => []),
+          fetchChatReportsForAdmin(false).catch(() => []),
+        ]);
         if (cancelled) return;
         const unread = threads.filter((t) => !t.closed && t.unreadByAdmin);
+        const openReps = repList.filter((r) => r.status === "open");
+
         if (unread.length > 0) {
           const newest = [...unread].sort(
             (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
@@ -2054,12 +2064,33 @@ function RootComponent() {
             setAdminStartupCatchup((prev) => ({
               unreadChats: unread.length,
               flaggedTrials: prev?.flaggedTrials || 0,
+              chatReports: openReps.length,
             }));
             if (document.hidden) {
               const lastMsg = newest.messages?.[newest.messages.length - 1]?.text || "New customer message";
               void sendBackgroundSystemNotification(
                 `👑 RABBiT TV Inbox (${unread.length} Unread)`,
                 `${newest.requesterName || "Customer"}: ${lastMsg.slice(0, 90)}`
+              );
+            }
+          }
+        }
+
+        if (openReps.length > 0) {
+          const newestRep = openReps[0];
+          const repSig = `${newestRep.id}:${openReps.length}`;
+          const prevRepSig = localStorage.getItem(adminRepSeenKey) || "";
+          if (repSig !== prevRepSig) {
+            localStorage.setItem(adminRepSeenKey, repSig);
+            setAdminStartupCatchup((prev) => ({
+              unreadChats: prev?.unreadChats || unread.length,
+              flaggedTrials: prev?.flaggedTrials || 0,
+              chatReports: openReps.length,
+            }));
+            if (document.hidden) {
+              void sendBackgroundSystemNotification(
+                `🚨 RABBiT TV Chat Report (${openReps.length} Open)`,
+                `${newestRep.reportedUserName} reported for ${newestRep.reason}`
               );
             }
           }
@@ -2548,12 +2579,17 @@ function RootComponent() {
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="font-black text-amber-300">📥 Admin Catch-Up Ready</p>
                 <p className="text-[11px] text-zinc-200">
+                  {adminStartupCatchup.chatReports > 0 && (
+                    <span className="text-red-300 font-extrabold">
+                      🚨 {adminStartupCatchup.chatReports} chat report(s){" "}
+                    </span>
+                  )}
                   {adminStartupCatchup.unreadChats > 0 && (
                     <span>💬 {adminStartupCatchup.unreadChats} unread chat(s) </span>
                   )}
                   {adminStartupCatchup.flaggedTrials > 0 && (
-                    <span className="text-red-300 font-extrabold">
-                      🚨 {adminStartupCatchup.flaggedTrials} trial alert(s)
+                    <span className="text-amber-300 font-extrabold">
+                      ⏳ {adminStartupCatchup.flaggedTrials} trial alert(s)
                     </span>
                   )}
                 </p>
@@ -2562,11 +2598,15 @@ function RootComponent() {
                 <button
                   type="button"
                   onClick={() => {
+                    const goReports = adminStartupCatchup.chatReports > 0;
                     const goTrials =
+                      !goReports &&
                       adminStartupCatchup.unreadChats === 0 &&
                       adminStartupCatchup.flaggedTrials > 0;
                     setAdminStartupCatchup(null);
-                    if (goTrials) {
+                    if (goReports) {
+                      triggerOpenAdminUnifiedInbox("reports" as any);
+                    } else if (goTrials) {
                       triggerOpenAdminTrialsModal();
                     } else {
                       triggerOpenAdminUnifiedInbox("chats");
