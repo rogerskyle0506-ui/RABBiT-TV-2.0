@@ -73,7 +73,11 @@ import {
   sendBackgroundSystemNotification,
 } from "@/lib/background-keepalive";
 import { WebAuthGate } from "@/components/WebAuthGate";
-import { isWebAuthEnforced } from "@/lib/web-auth-client";
+import {
+  isWebAuthEnforced,
+  getCurrentWebSession,
+  WEB_AUTH_UPDATED_EVENT,
+} from "@/lib/web-auth-client";
 import { initUniversalInputNav } from "@/lib/universal-input-nav";
 import "@/styles.css";
 import { StatusBar, Style } from "@capacitor/status-bar";
@@ -1358,8 +1362,22 @@ function RootComponent() {
     );
 
   const [userAgeInput, setUserAgeInput] = useState<string>("");
-  const [profileNameInput, setProfileNameInput] = useState<string>("");
-  const [savedProfileName, setSavedProfileName] = useState<string>("");
+  const [profileNameInput, setProfileNameInput] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    return (
+      localStorage.getItem("rabtv_profile_name") ||
+      getCurrentWebSession()?.username ||
+      ""
+    );
+  });
+  const [savedProfileName, setSavedProfileName] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    return (
+      localStorage.getItem("rabtv_profile_name") ||
+      getCurrentWebSession()?.username ||
+      (isWebAuthEnforced() ? "Menu" : "")
+    );
+  });
 
   const [bgMusicState, setBgMusicState] = useState<string>(() => {
     if (typeof window !== "undefined") {
@@ -1512,6 +1530,19 @@ function RootComponent() {
     });
     return cleanup;
   }, [showFirstStartModal]);
+
+  // Sync header/sidebar display name as soon as WebAuthGate authenticates
+  useEffect(() => {
+    if (!webAuthenticated || typeof window === "undefined") return;
+    const resolved =
+      localStorage.getItem("rabtv_profile_name") ||
+      getCurrentWebSession()?.username ||
+      (isWebAuthEnforced() ? "Menu" : "");
+    if (resolved) {
+      if (resolved !== "Menu") setProfileNameInput(resolved);
+      setSavedProfileName(resolved);
+    }
+  }, [webAuthenticated]);
 
   // Background lobby audio lifecycle synced with ActivationModal, SplashIntro, route & native Foreground Service
   useEffect(() => {
@@ -1723,9 +1754,14 @@ function RootComponent() {
       const updatedAge = localStorage.getItem("rabtv_user_age");
       if (updatedAge) setUserAgeInput(updatedAge);
 
-      const updatedName = localStorage.getItem("rabtv_profile_name");
+      const updatedName =
+        localStorage.getItem("rabtv_profile_name") ||
+        getCurrentWebSession()?.username ||
+        (isWebAuthEnforced() ? "Menu" : "");
       if (updatedName) {
-        setProfileNameInput(updatedName);
+        if (updatedName !== "Menu") {
+          setProfileNameInput(updatedName);
+        }
         setSavedProfileName(updatedName);
       }
 
@@ -1794,6 +1830,7 @@ function RootComponent() {
 
     syncRootStateFromSettings();
     window.addEventListener("rabtv_settings_updated", syncRootStateFromSettings);
+    window.addEventListener(WEB_AUTH_UPDATED_EVENT, syncRootStateFromSettings);
     window.addEventListener(PROFILES_UPDATED_EVENT, syncRootStateFromSettings);
     window.addEventListener(MASCOT_UPDATED_EVENT, syncRootStateFromSettings);
     window.addEventListener(SIDEBAR_TOGGLE_EVENT, handleSidebarToggleEvent);
@@ -1808,6 +1845,7 @@ function RootComponent() {
         "rabtv_settings_updated",
         syncRootStateFromSettings
       );
+      window.removeEventListener(WEB_AUTH_UPDATED_EVENT, syncRootStateFromSettings);
       window.removeEventListener(PROFILES_UPDATED_EVENT, syncRootStateFromSettings);
       window.removeEventListener(MASCOT_UPDATED_EVENT, syncRootStateFromSettings);
       window.removeEventListener(SIDEBAR_TOGGLE_EVENT, handleSidebarToggleEvent);
@@ -2129,7 +2167,7 @@ function RootComponent() {
             <div className="relative z-10 rabtv-hdr-inner">
               {/* LEFT: Viewport-Locked Sidebar Menu / Profile Pill + Optional TV Badges */}
               <div className="rabtv-hdr-profile-wrap">
-                {savedProfileName && !showFirstStartModal && (
+                {!showFirstStartModal && (savedProfileName || isWebAuthEnforced()) && (
                   <>
                     <button
                       type="button"
@@ -2150,11 +2188,11 @@ function RootComponent() {
                           size="sm"
                           rounded="full"
                           className="!w-full !h-full !border-0 !bg-transparent !shadow-none !rounded-[50%] [&_img]:w-full [&_img]:h-full [&_img]:object-cover [&_img]:scale-[1.12]"
-                          alt={savedProfileName}
+                          alt={savedProfileName || "Menu"}
                         />
                       </div>
                       <span className="rabtv-hdr-profile-label relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                        <strong className="text-white">{savedProfileName}</strong>
+                        <strong className="text-white">{savedProfileName || "Menu"}</strong>
                         {isAdmin
                           ? " 👑"
                           : isTrialActive
