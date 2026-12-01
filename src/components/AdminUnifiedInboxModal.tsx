@@ -38,6 +38,12 @@ import {
   formatTrialRemaining,
   type TrialMonitorReport,
 } from "@/lib/trial-monitor";
+import {
+  fetchChatReportsForAdmin,
+  updateChatReportStatus,
+  adminSetUserChatBanned,
+  type UserChatReport,
+} from "@/lib/user-chat-service";
 
 const IMG_INBOX_FRAME =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg";
@@ -143,9 +149,11 @@ const ADMIN_INBOX_STYLES = `
   }
 `;
 
+export type UnifiedInboxTab = AdminInboxTab | "reports";
+
 interface AdminUnifiedInboxModalProps {
   isOpen: boolean;
-  initialTab?: AdminInboxTab;
+  initialTab?: UnifiedInboxTab;
   initialThreadId?: string;
   appTheme?: AppTheme;
   onClose: () => void;
@@ -153,6 +161,7 @@ interface AdminUnifiedInboxModalProps {
 
 type ChatFilter = "unread" | "open" | "closed" | "all";
 type BugFilter = "pending" | "in_progress" | "completed" | "all";
+type ReportFilter = "open" | "reviewed" | "all";
 
 function formatShortTime(tsOrIso: string | number | undefined, clockFormat: "12h" | "24h"): string {
   if (!tsOrIso) return "Recent";
@@ -226,7 +235,7 @@ export function AdminUnifiedInboxModal({
   appTheme: propTheme,
   onClose,
 }: AdminUnifiedInboxModalProps) {
-  const [activeTab, setActiveTab] = useState<AdminInboxTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<UnifiedInboxTab>(initialTab);
   const [appTheme, setAppTheme] = useState<AppTheme>(() => propTheme || getSavedTheme());
   const [clockFormat, setClockFormat] = useState(() => getClockFormat());
   const [isLowRam, setIsLowRam] = useState(() => getHardwareLimits().effectiveMode === "low");
@@ -253,6 +262,10 @@ export function AdminUnifiedInboxModal({
   // Tab 4: Live Trials & Anti-Bypass Summary
   const [trialReport, setTrialReport] = useState<TrialMonitorReport | null>(null);
 
+  // Tab 5: Reported User-to-User Chats (Harassment, Sexuality, Phone/Link Violations)
+  const [chatReports, setChatReports] = useState<UserChatReport[]>([]);
+  const [reportFilter, setReportFilter] = useState<ReportFilter>("open");
+
   const showToast = useCallback((ok: boolean, text: string) => {
     setToast({ ok, text });
     window.setTimeout(() => setToast(null), 3800);
@@ -261,11 +274,12 @@ export function AdminUnifiedInboxModal({
   const syncAllInboxes = useCallback(async (force = false) => {
     setLoading(true);
     try {
-      const [chatList, bugSys, refSys, trlRep] = await Promise.all([
+      const [chatList, bugSys, refSys, trlRep, reportedChats] = await Promise.all([
         fetchActivationThreads({ force, maxAgeMs: force ? 0 : 8000 }).catch(() => []),
         fetchBugSystemData(force).catch(() => ({ reports: [] as BugReport[] })),
         fetchReferralSystemData(force).catch(() => null),
         fetchTrialMonitorReport(force).catch(() => null),
+        fetchChatReportsForAdmin(force).catch(() => [] as UserChatReport[]),
       ]);
 
       setThreads(chatList);
@@ -275,6 +289,7 @@ export function AdminUnifiedInboxModal({
       setBugReports(sortedBugs);
       setReferralData(refSys);
       setTrialReport(trlRep);
+      setChatReports(reportedChats);
 
       setSelectedThreadId((prev) => {
         if (prev && chatList.some((t) => t.id === prev)) return prev;
@@ -314,6 +329,10 @@ export function AdminUnifiedInboxModal({
   const pendingBugsCount = useMemo(
     () => bugReports.filter((b) => b.status === "pending").length,
     [bugReports]
+  );
+  const openChatReportsCount = useMemo(
+    () => chatReports.filter((r) => r.status === "open").length,
+    [chatReports]
   );
 
   const referralSummaries = useMemo(() => {
@@ -389,6 +408,11 @@ export function AdminUnifiedInboxModal({
     if (bugFilter === "all") return bugReports;
     return bugReports.filter((b) => b.status === bugFilter);
   }, [bugReports, bugFilter]);
+
+  const filteredChatReports = useMemo(() => {
+    if (reportFilter === "all") return chatReports;
+    return chatReports.filter((r) => r.status === reportFilter);
+  }, [chatReports, reportFilter]);
 
   if (!isOpen || typeof document === "undefined") return null;
 
@@ -484,6 +508,64 @@ export function AdminUnifiedInboxModal({
     }
   };
 
+  const handleChatReportStatus = async (
+    reportId: string,
+    nextStatus: "open" | "reviewed"
+  ) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const ok = await updateChatReportStatus(reportId, nextStatus);
+      if (ok) {
+        setChatReports((prev) =>
+          prev.map((r) => (r.id === reportId ? { ...r, status: nextStatus } : r))
+        );
+        showToast(
+          true,
+          nextStatus === "reviewed"
+            ? "✓ Chat report marked as reviewed."
+            : "↺ Chat report reopened."
+        );
+      } else {
+        showToast(false, "⚠️ Could not update chat report status.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBanReportedUserFromChat = async (
+    rep: UserChatReport,
+    purgeThread = false
+  ) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await adminSetUserChatBanned({
+        targetUserId: rep.reportedUserId,
+        targetUserName: rep.reportedUserName,
+        banned: true,
+        purgeThreadId: purgeThread ? rep.threadId : undefined,
+        resolveReportId: rep.id,
+      });
+      if (res.ok) {
+        setChatReports((prev) =>
+          prev.map((r) => (r.id === rep.id ? { ...r, status: "reviewed" } : r))
+        );
+        showToast(
+          true,
+          purgeThread
+            ? `⛔ Banned ${rep.reportedUserName} from Community Chat & purged thread.`
+            : `⛔ Banned ${rep.reportedUserName} from Community Chat.`
+        );
+      } else {
+        showToast(false, res.error || "Could not ban user from chat.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const portalHost =
     document.fullscreenElement ||
     (document as any).webkitFullscreenElement ||
@@ -515,9 +597,9 @@ export function AdminUnifiedInboxModal({
                 <h2 className="text-base sm:text-xl font-black uppercase tracking-tight text-amber-300 truncate">
                   📥 Admin Command Inbox
                 </h2>
-                {unreadChatsCount + pendingBugsCount + referralSummaries.pendingClaims > 0 && (
+                {unreadChatsCount + openChatReportsCount + pendingBugsCount + referralSummaries.pendingClaims > 0 && (
                   <span className="rounded-full bg-red-600/90 border border-red-300/60 px-2 py-0.5 text-[10px] font-black text-white">
-                    {unreadChatsCount + pendingBugsCount + referralSummaries.pendingClaims} ACTIONABLE
+                    {unreadChatsCount + openChatReportsCount + pendingBugsCount + referralSummaries.pendingClaims} ACTIONABLE
                   </span>
                 )}
               </div>
@@ -549,27 +631,34 @@ export function AdminUnifiedInboxModal({
             </div>
           </div>
 
-          {/* 4 Main Inbox Tabs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
+          {/* 5 Main Inbox Tabs (Includes Reported Chats Moderation) */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2 shrink-0">
             {(
               [
                 {
-                  id: "chats" as AdminInboxTab,
+                  id: "chats" as UnifiedInboxTab,
                   label: `💬 Chats (${unreadChatsCount > 0 ? `${unreadChatsCount} New` : openChatsCount})`,
                 },
                 {
-                  id: "trials" as AdminInboxTab,
+                  id: "reports" as UnifiedInboxTab,
+                  label:
+                    openChatReportsCount > 0
+                      ? `🚨 Reports (${openChatReportsCount})`
+                      : `🛡️ Reports (${chatReports.length})`,
+                },
+                {
+                  id: "trials" as UnifiedInboxTab,
                   label:
                     (trialReport?.criticalCount || 0) + (trialReport?.suspiciousCount || 0) > 0
                       ? `⏳ Trials (🚨 ${(trialReport?.criticalCount || 0) + (trialReport?.suspiciousCount || 0)})`
                       : `⏳ Trials (${trialReport?.activeCount ?? 0})`,
                 },
                 {
-                  id: "bugs" as AdminInboxTab,
-                  label: `🐞 Bugs (${pendingBugsCount} Open)`,
+                  id: "bugs" as UnifiedInboxTab,
+                  label: `🐞 Bugs (${pendingBugsCount})`,
                 },
                 {
-                  id: "referrals" as AdminInboxTab,
+                  id: "referrals" as UnifiedInboxTab,
                   label: `💸 Referrals (${referralSummaries.pendingClaims})`,
                 },
               ]
@@ -841,6 +930,145 @@ export function AdminUnifiedInboxModal({
                     <p className="font-bold text-zinc-200">Select a user conversation on the left</p>
                     <p>You can read messages sent while offline, reply directly, and push lifetime unlock keys in 1 tap.</p>
                   </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: REPORTED USER-TO-USER CHATS (HARASSMENT & SAFETY MODERATION) */}
+          {activeTab === "reports" && (
+            <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(
+                    [
+                      { id: "open" as ReportFilter, label: `🚨 Open (${openChatReportsCount})` },
+                      { id: "reviewed" as ReportFilter, label: "✓ Reviewed" },
+                      { id: "all" as ReportFilter, label: `All (${chatReports.length})` },
+                    ]
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setReportFilter(f.id)}
+                      className={`rounded-lg border px-2.5 py-1 text-[10.5px] font-extrabold cursor-pointer ${
+                        reportFilter === f.id
+                          ? "bg-red-500/25 border-red-400 text-red-200"
+                          : "bg-black/65 border-white/15 text-zinc-300 hover:bg-white/10"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[10px] font-bold text-zinc-400">
+                  Source: user_chat_reports.json
+                </span>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5 scrollbar-none">
+                {filteredChatReports.length === 0 ? (
+                  <div className="rounded-2xl border border-white/10 bg-black/60 p-8 text-center text-xs text-zinc-400 space-y-1">
+                    <p className="text-2xl">🛡️</p>
+                    <p className="font-bold text-zinc-200">No reported chats in this view.</p>
+                    <p>Any harassment, sexual content, phone/link, or underage reports filed in Rabbit Messenger appear here immediately.</p>
+                  </div>
+                ) : (
+                  filteredChatReports.map((rep) => (
+                    <div
+                      key={rep.id}
+                      className={`rabtv-ainb-card rounded-2xl ${
+                        rep.status === "open" ? "ring-2 ring-red-500/75" : ""
+                      }`}
+                    >
+                      <div className="rabtv-ainb-card-bg" aria-hidden="true" />
+                      <div className="relative z-10 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-black text-red-300">
+                              🚨 Reported: {rep.reportedUserName}
+                            </span>{" "}
+                            <span className="font-mono text-[10px] text-zinc-400">
+                              ({rep.reportedUserId})
+                            </span>
+                          </div>
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[9.5px] font-black uppercase ${
+                              rep.status === "open"
+                                ? "bg-red-950/90 border-red-400/70 text-red-200"
+                                : "bg-emerald-950/80 border-emerald-400/50 text-emerald-200"
+                            }`}
+                          >
+                            {rep.status === "open" ? "Open Alert" : "✓ Reviewed"}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-zinc-300">
+                          <span>
+                            Filed by <strong className="text-white">{rep.reporterName}</strong> • Reason:{" "}
+                            <strong className="text-amber-300">{rep.reason}</strong>
+                          </span>
+                          <span className="text-zinc-400">
+                            {formatShortTime(rep.createdAt, clockFormat)}
+                          </span>
+                        </div>
+
+                        {rep.messageSnippet && (
+                          <p className="rounded-xl bg-black/80 border border-red-400/35 p-2.5 text-xs font-semibold text-zinc-100 break-words italic">
+                            &ldquo;{rep.messageSnippet}&rdquo;
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleBanReportedUserFromChat(rep, false)}
+                            className="rounded-lg bg-red-600/90 hover:bg-red-500 border border-red-300/60 px-2.5 py-1 text-[10.5px] font-black text-white cursor-pointer disabled:opacity-45"
+                          >
+                            ⛔ Ban User from Chat
+                          </button>
+                          {rep.threadId && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleBanReportedUserFromChat(rep, true)}
+                              className="rounded-lg bg-red-950/90 hover:bg-red-700 border border-red-400/60 px-2.5 py-1 text-[10.5px] font-extrabold text-red-100 cursor-pointer disabled:opacity-45"
+                            >
+                              🗑️ Ban &amp; Purge Thread
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleChatReportStatus(
+                                rep.id,
+                                rep.status === "open" ? "reviewed" : "open"
+                              )
+                            }
+                            className="rounded-lg bg-emerald-600/25 hover:bg-emerald-600/45 border border-emerald-400/50 px-2.5 py-1 text-[10.5px] font-extrabold text-emerald-200 cursor-pointer disabled:opacity-45"
+                          >
+                            {rep.status === "open" ? "✓ Mark Reviewed" : "↺ Reopen"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                void navigator.clipboard?.writeText(rep.reportedUserId);
+                                showToast(true, `📋 Copied user ID: ${rep.reportedUserId}`);
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                            className="rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 px-2 py-1 text-[10px] font-extrabold text-cyan-200 cursor-pointer"
+                          >
+                            📋 Copy ID
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))
                 )}
               </div>
             </div>
