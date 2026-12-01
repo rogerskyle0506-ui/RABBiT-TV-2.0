@@ -72,6 +72,9 @@ import {
   syncBackgroundRadioState,
   sendBackgroundSystemNotification,
 } from "@/lib/background-keepalive";
+import { WebAuthGate } from "@/components/WebAuthGate";
+import { isWebAuthEnforced } from "@/lib/web-auth-client";
+import { initUniversalInputNav } from "@/lib/universal-input-nav";
 import "@/styles.css";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { checkForAppUpdates } from "@/lib/updater";
@@ -1312,7 +1315,9 @@ function RootComponent() {
   );
   const [showProfileSwitcher, setShowProfileSwitcher] = useState(false);
   const [showFirstStartModal, setShowFirstStartModal] = useState<boolean>(() =>
-    typeof window !== "undefined" ? !verifyCurrentAccess() : false
+    typeof window !== "undefined" && !isWebAuthEnforced()
+      ? !verifyCurrentAccess()
+      : false
   );
   const [showBugModal, setShowBugModal] = useState(false);
   const [showBugFeedModal, setShowBugFeedModal] = useState(false);
@@ -1468,6 +1473,11 @@ function RootComponent() {
         bgAudio.setStation(defaultHeartbeat);
       }
     }
+  }, []);
+
+  // Initialize universal D-Pad, Xbox/PlayStation Gamepad, Mouse & Keyboard navigation
+  useEffect(() => {
+    return initUniversalInputNav();
   }, []);
 
   // Initialize native Android always-alive background service, MediaSession & Back-to-minimize
@@ -1631,7 +1641,7 @@ function RootComponent() {
       }
     }
 
-    const authorized = verifyCurrentAccess();
+    const authorized = isWebAuthEnforced() || verifyCurrentAccess();
     if (!authorized) {
       setShowSplashIntro(false);
       setShowFirstStartModal(true);
@@ -2032,6 +2042,7 @@ function RootComponent() {
         {remoteBranding.holidayOverlayEnabled !== false && <HolidayOverlay />}
         <AppWallpaper />
         <Screensaver />
+        <WebAuthGate>
         <AuthProvider>
           {/* Account Ban / Suspension Full-Screen Enforcement Lock (Never locks Admin devices) */}
           {!isAdmin &&
@@ -2528,6 +2539,7 @@ function RootComponent() {
             onToggleSidebar={(open) => setShowProfileMenu(open)}
           />
         </AuthProvider>
+        </WebAuthGate>
         <Scripts />
       </body>
     </html>
