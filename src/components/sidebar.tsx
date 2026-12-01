@@ -9,6 +9,7 @@ import {
   type BrandingAndFlagsConfig,
 } from "@/lib/admin-store";
 import { ReferralModal } from "@/components/ReferralModal";
+import { AdminAccountManagerModal } from "@/components/AdminAccountManagerModal";
 import {
   triggerOpenAdminUnifiedInbox,
   triggerOpenTrialUpgradeChat,
@@ -35,6 +36,7 @@ import {
   fetchUserChatNetwork,
   countUnreadUserMessages,
   fetchChatReportsForAdmin,
+  fetchAllRawAccountsForAdmin,
 } from "@/lib/user-chat-service";
 import {
   SIDEBAR_SECTION_EVENT,
@@ -622,6 +624,8 @@ export function Sidebar({
     useState<ConsolidatedSection>(null);
   const [isReferralModalOpen, setIsReferralModalOpen] =
     useState<boolean>(false);
+  const [isAccountManagerOpen, setIsAccountManagerOpen] =
+    useState<boolean>(false);
 
   // Synced Settings States
   const [screensaverTimeoutMs, setScreensaverTimeoutMs] = useState<number>(() =>
@@ -798,6 +802,7 @@ export function Sidebar({
   const [adminOpenChatReports, setAdminOpenChatReports] = useState<number>(0);
   const [adminActiveTrials, setAdminActiveTrials] = useState<number>(0);
   const [adminFlaggedTrials, setAdminFlaggedTrials] = useState<number>(0);
+  const [adminDuplicateAccounts, setAdminDuplicateAccounts] = useState<number>(0);
   const [userChatAllowed, setUserChatAllowed] = useState<boolean>(() =>
     isUserChatLauncherVisible()
   );
@@ -869,13 +874,19 @@ export function Sidebar({
         fetchActivationThreads({ force: false, maxAgeMs: 12000 }).catch(() => []),
         fetchTrialMonitorReport(false).catch(() => null),
         fetchChatReportsForAdmin(false).catch(() => []),
-      ]).then(([threadsList, trlRep, repList]) => {
+        fetchAllRawAccountsForAdmin(false).catch(() => ({ ok: false, records: [] })),
+      ]).then(([threadsList, trlRep, repList, acctRes]) => {
         setAdminUnreadChats(
           threadsList.filter((t) => !t.closed && t.unreadByAdmin).length
         );
         setAdminOpenChatReports(
           repList.filter((r) => r.status === "open").length
         );
+        if (acctRes.ok) {
+          setAdminDuplicateAccounts(
+            acctRes.records.filter((r) => r.isDuplicate && !r.isPrimaryInGroup).length
+          );
+        }
         if (trlRep) {
           setAdminActiveTrials(trlRep.activeCount);
           setAdminFlaggedTrials(
@@ -953,7 +964,7 @@ export function Sidebar({
 
   // Close sidebar if main window scrolls significantly (paused while ReferralModal or Walkthrough is open)
   useEffect(() => {
-    if (!isOpen || isReferralModalOpen || typeof window === "undefined") return;
+    if (!isOpen || isReferralModalOpen || isAccountManagerOpen || typeof window === "undefined") return;
     lastScrollYRef.current = window.scrollY;
 
     const handleWindowScroll = () => {
@@ -969,7 +980,7 @@ export function Sidebar({
 
     window.addEventListener("scroll", handleWindowScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleWindowScroll);
-  }, [isOpen, isReferralModalOpen, onClose]);
+  }, [isOpen, isReferralModalOpen, isAccountManagerOpen, onClose]);
 
   // Allow InteractiveWalkthrough to expand specific accordions & scroll them into view
   useEffect(() => {
@@ -997,7 +1008,7 @@ export function Sidebar({
 
   // D-pad / Arrow Key navigation handler with smooth scroll-into-view
   useEffect(() => {
-    if (!isOpen || isReferralModalOpen) return;
+    if (!isOpen || isReferralModalOpen || isAccountManagerOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!sidebarContentRef.current) return;
@@ -1041,13 +1052,14 @@ export function Sidebar({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, isReferralModalOpen, onClose]);
+  }, [isOpen, isReferralModalOpen, isAccountManagerOpen, onClose]);
 
   if (!isOpen) return null;
 
   const handleCloseSidebar = () => {
     setActiveSection(null);
     setIsReferralModalOpen(false);
+    setIsAccountManagerOpen(false);
     onClose();
   };
 
@@ -3467,6 +3479,29 @@ export function Sidebar({
                   </span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => setIsAccountManagerOpen(true)}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white transition hover:scale-[1.02] active:scale-95 cursor-pointer ${
+                    adminDuplicateAccounts > 0
+                      ? "bg-amber-950/85 border-amber-400/75 shadow-[0_0_18px_rgba(245,158,11,0.32)]"
+                      : tokens.highlightCard
+                  }`}
+                >
+                  <span className="truncate">🗑️ Manage &amp; Delete Accounts</span>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black ${
+                      adminDuplicateAccounts > 0
+                        ? "bg-amber-500 text-black animate-pulse"
+                        : "bg-black/65 text-zinc-200 border border-white/15"
+                    }`}
+                  >
+                    {adminDuplicateAccounts > 0
+                      ? `⚠️ ${adminDuplicateAccounts} Dup${adminDuplicateAccounts === 1 ? "" : "s"}`
+                      : "Open ↗"}
+                  </span>
+                </button>
+
                 <AdminPanel
                   appTheme={appTheme}
                   getPrimaryBgColor={getPrimaryBgColor}
@@ -3691,6 +3726,19 @@ export function Sidebar({
           <ReferralModal
             isOpen={isReferralModalOpen}
             onClose={() => setIsReferralModalOpen(false)}
+          />,
+          document.body
+        )}
+
+      {/* Full-Screen Portal for Admin Account Manager & Duplicate Cleaner */}
+      {isAdmin &&
+        isAccountManagerOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <AdminAccountManagerModal
+            isOpen={isAccountManagerOpen}
+            appTheme={appTheme}
+            onClose={() => setIsAccountManagerOpen(false)}
           />,
           document.body
         )}
