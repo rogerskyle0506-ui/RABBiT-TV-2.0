@@ -1310,8 +1310,13 @@ function RootComponent() {
   const isPlayerRoute =
     pathname.startsWith("/live-player") || pathname.startsWith("/player");
 
+  const [webAuthenticated, setWebAuthenticated] = useState<boolean>(() =>
+    typeof window !== "undefined" ? !isWebAuthEnforced() : true
+  );
   const [showSplashIntro, setShowSplashIntro] = useState<boolean>(() =>
-    typeof window !== "undefined" ? verifyCurrentAccess() : false
+    typeof window !== "undefined" && !isWebAuthEnforced()
+      ? verifyCurrentAccess()
+      : false
   );
   const [showProfileSwitcher, setShowProfileSwitcher] = useState(false);
   const [showFirstStartModal, setShowFirstStartModal] = useState<boolean>(() =>
@@ -1511,6 +1516,7 @@ function RootComponent() {
   // Background lobby audio lifecycle synced with ActivationModal, SplashIntro, route & native Foreground Service
   useEffect(() => {
     const shouldPauseRadio =
+      !webAuthenticated ||
       showFirstStartModal ||
       showSplashIntro ||
       pathname.includes("details") ||
@@ -1526,10 +1532,10 @@ function RootComponent() {
     } else {
       syncBackgroundRadioState(false);
     }
-  }, [showFirstStartModal, showSplashIntro, pathname, bgMusicState]);
+  }, [webAuthenticated, showFirstStartModal, showSplashIntro, pathname, bgMusicState]);
 
   useEffect(() => {
-    if (showFirstStartModal || showSplashIntro) return;
+    if (!webAuthenticated || showFirstStartModal || showSplashIntro) return;
 
     const startAudio = () => {
       const path = window.location.pathname;
@@ -2023,8 +2029,9 @@ function RootComponent() {
       <body
         className={`min-h-screen max-w-full overflow-x-clip ${tokens.bodyBg} ${tokens.bodyText} antialiased transition-colors duration-300 relative`}
       >
-        {/* Full-Screen Animated Splash Intro (Plays immediately if active, or right after Activation) */}
-        {showSplashIntro && !showFirstStartModal && (
+        <WebAuthGate onAuthChange={setWebAuthenticated}>
+        {/* Full-Screen Animated Splash Intro (Guaranteed NEVER to block Web Login!) */}
+        {webAuthenticated && showSplashIntro && !showFirstStartModal && (
           <SplashIntro
             appTheme={appTheme}
             onFinish={() => setShowSplashIntro(false)}
@@ -2033,7 +2040,7 @@ function RootComponent() {
 
         {/* Household Multi-Profile Switcher ("Who's Watching?") */}
         <ProfileSwitcherModal
-          isOpen={showProfileSwitcher && !showSplashIntro && !showFirstStartModal}
+          isOpen={webAuthenticated && showProfileSwitcher && !showSplashIntro && !showFirstStartModal}
           appTheme={appTheme}
           canDismiss={true}
           onClose={() => setShowProfileSwitcher(false)}
@@ -2042,7 +2049,6 @@ function RootComponent() {
         {remoteBranding.holidayOverlayEnabled !== false && <HolidayOverlay />}
         <AppWallpaper />
         <Screensaver />
-        <WebAuthGate>
         <AuthProvider>
           {/* Account Ban / Suspension Full-Screen Enforcement Lock (Never locks Admin devices) */}
           {!isAdmin &&
