@@ -80,7 +80,10 @@ import {
 } from "@/lib/web-auth-client";
 import { initUniversalInputNav } from "@/lib/universal-input-nav";
 import { UserChatModal } from "@/components/UserChatModal";
-import { isUserChatAllowed } from "@/lib/chat-moderation";
+import {
+  isUserChatAllowed,
+  USER_CHAT_UNDERAGE_REMOVAL_EVENT,
+} from "@/lib/chat-moderation";
 import {
   OPEN_USER_CHAT_EVENT,
   USER_CHAT_UPDATED_EVENT,
@@ -1409,6 +1412,7 @@ function RootComponent() {
   const [userChatLaunchPayload, setUserChatLaunchPayload] =
     useState<OpenUserChatPayload | null>(null);
   const [unreadUserChatCount, setUnreadUserChatCount] = useState(0);
+  const [underageRemovalNotice, setUnderageRemovalNotice] = useState<number | null>(null);
   const [trialReplyAlert, setTrialReplyAlert] = useState<{ text: string; hasKey: boolean } | null>(null);
   const [adminStartupCatchup, setAdminStartupCatchup] = useState<{
     unreadChats: number;
@@ -1851,6 +1855,17 @@ function RootComponent() {
       setShowUserChatModal(true);
     };
 
+    const handleUnderageRemoval = (event: Event) => {
+      const custom = event as CustomEvent<{ age?: number }>;
+      const detectedAge = custom.detail?.age ?? 15;
+      setShowUserChatModal(false);
+      setUserChatLaunchPayload(null);
+      setUserChatAllowed(false);
+      setUnreadUserChatCount(0);
+      setUserAgeInput(String(detectedAge));
+      setUnderageRemovalNotice(detectedAge);
+    };
+
     const handleTrialRevoked = () => {
       setIsTrialActive(false);
       setShowTrialUpgradeChat(false);
@@ -1869,6 +1884,7 @@ function RootComponent() {
     window.addEventListener(OPEN_ADMIN_TRIALS_MODAL_EVENT, handleOpenAdminTrials);
     window.addEventListener(OPEN_TRIAL_UPGRADE_CHAT_EVENT, handleOpenTrialUpgradeChat);
     window.addEventListener(OPEN_USER_CHAT_EVENT, handleOpenUserChat);
+    window.addEventListener(USER_CHAT_UNDERAGE_REMOVAL_EVENT, handleUnderageRemoval);
     window.addEventListener(TRIAL_REVOKED_EVENT, handleTrialRevoked);
     return () => {
       window.removeEventListener(
@@ -1888,6 +1904,7 @@ function RootComponent() {
       window.removeEventListener(OPEN_ADMIN_TRIALS_MODAL_EVENT, handleOpenAdminTrials);
       window.removeEventListener(OPEN_TRIAL_UPGRADE_CHAT_EVENT, handleOpenTrialUpgradeChat);
       window.removeEventListener(OPEN_USER_CHAT_EVENT, handleOpenUserChat);
+      window.removeEventListener(USER_CHAT_UNDERAGE_REMOVAL_EVENT, handleUnderageRemoval);
       window.removeEventListener(TRIAL_REVOKED_EVENT, handleTrialRevoked);
     };
   }, [navigate]);
@@ -2637,6 +2654,31 @@ function RootComponent() {
                 </button>
               </div>
             )}
+
+          {/* UNDER-18 SAFETY AUTO-REMOVAL BANNER (Triggers if user admits age < 18 in chat) */}
+          {underageRemovalNotice !== null && (
+            <div className="rabtv-vidsrc-protected fixed inset-0 z-[160000] flex items-center justify-center bg-black/85 p-4 backdrop-blur-md">
+              <div className="max-w-md w-full rounded-3xl border-2 border-amber-400/75 bg-zinc-950 p-6 text-center space-y-4 shadow-2xl">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/20 border border-amber-400/50 text-3xl">
+                  🛡️
+                </div>
+                <h2 className="text-lg font-black text-white uppercase tracking-wide">
+                  Chat Removed for Your Safety
+                </h2>
+                <p className="text-xs text-zinc-200 leading-relaxed">
+                  Community Chat has been removed and your profile age has been automatically updated to{" "}
+                  <strong className="text-amber-300">{underageRemovalNotice}</strong>. Movies, TV shows, and age-appropriate content remain available.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setUnderageRemovalNotice(null)}
+                  className="w-full h-11 rounded-2xl bg-amber-500 hover:bg-amber-400 text-xs font-black text-black cursor-pointer"
+                >
+                  Understood
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* SEPARATE 16+ USER-TO-USER COMMUNITY CHAT & MOVIE CLUB NETWORK MODAL */}
           {userChatAllowed && (
