@@ -718,7 +718,7 @@ jobs:
           echo "apk_size=${APK_SIZE_MB}" >> $GITHUB_OUTPUT
           echo "Successfully saved APK as $APK_FILE ($APK_SIZE_MB)"
 
-      - name: Build Interactive Web App for GitHub Pages (Zero-Secret + Native Basepath)
+      - name: Build Interactive Web App for GitHub Pages (100% GitHub-Backed + Native Basepath)
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           GH_REPO: ${{ github.repository }}
@@ -726,10 +726,13 @@ jobs:
           VITE_WEB_BUILD: "true"
           VITE_TMDB_API_KEY: ${{ secrets.VITE_TMDB_API_KEY }}
           TMDB_ACCESS_TOKEN: ${{ secrets.TMDB_ACCESS_TOKEN }}
-          VITE_WEB_AUTH_API_URL: ${{ secrets.VITE_WEB_AUTH_API_URL }}
-          # SECURITY: VITE_GH_PAT & VITE_GIST_ID are intentionally EXCLUDED from the public web bundle!
-          VITE_GH_PAT: ""
-          VITE_GIST_ID: ""
+          # Recommended: set a dedicated Gist-only token in GitHub Secrets as WEB_GIST_PAT (falls back to GH_PAT)
+          VITE_WEB_GIST_PAT: ${{ secrets.WEB_GIST_PAT || secrets.GH_PAT }}
+          VITE_WEB_GIST_ID: ${{ secrets.WEB_GIST_ID || secrets.VITE_GIST_ID }}
+          VITE_WEB_VAULT_SECRET: ${{ secrets.WEB_VAULT_SECRET }}
+          VITE_WEB_ADMIN_SECRET: ${{ secrets.WEB_ADMIN_SECRET }}
+          VITE_GH_PAT: ${{ secrets.WEB_GIST_PAT || secrets.GH_PAT }}
+          VITE_GIST_ID: ${{ secrets.WEB_GIST_ID || secrets.VITE_GIST_ID }}
         run: |
           python3 - << 'PYEOF'
           import os
