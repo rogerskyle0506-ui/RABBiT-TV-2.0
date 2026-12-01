@@ -18,7 +18,18 @@ import {
   triggerOpenAdminTrialsModal,
   fetchTrialMonitorReport,
 } from "@/lib/trial-monitor";
-import { isUserChatAllowed } from "@/lib/chat-moderation";
+import {
+  isUserChatAllowed,
+  isUserChatLauncherVisible,
+} from "@/lib/chat-moderation";
+import {
+  getCloudSyncStatus,
+  getActiveCloudSyncAccountKey,
+  setCustomCloudSyncHandle,
+  triggerManualCloudSyncNow,
+  CLOUD_SYNC_UPDATED_EVENT,
+  type CloudSyncStatus,
+} from "@/lib/cloud-profile-sync";
 import {
   triggerOpenUserChat,
   fetchUserChatNetwork,
@@ -788,7 +799,13 @@ export function Sidebar({
   const [adminActiveTrials, setAdminActiveTrials] = useState<number>(0);
   const [adminFlaggedTrials, setAdminFlaggedTrials] = useState<number>(0);
   const [userChatAllowed, setUserChatAllowed] = useState<boolean>(() =>
-    isUserChatAllowed()
+    isUserChatLauncherVisible()
+  );
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>(() =>
+    getCloudSyncStatus()
+  );
+  const [cloudHandleDraft, setCloudHandleDraft] = useState<string>(() =>
+    getActiveCloudSyncAccountKey()
   );
   const [unreadUserChatCount, setUnreadUserChatCount] = useState<number>(0);
   const [remoteBranding, setRemoteBranding] = useState<BrandingAndFlagsConfig>(
@@ -824,7 +841,9 @@ export function Sidebar({
     setStartupTabState(getStartupTab());
     setFavoriteChannelCount(getFavoriteChannelIds().length);
     setKidsLockedState(getKidsModeLocked());
-    setUserChatAllowed(isUserChatAllowed());
+    setUserChatAllowed(isUserChatLauncherVisible());
+    setCloudSyncStatus(getCloudSyncStatus());
+    setCloudHandleDraft(getActiveCloudSyncAccountKey());
     setRamModeState(getRamMode());
     setDataSaverModeState(getDataSaverMode());
     setAutoPlayNextState(getAutoPlayNext());
@@ -878,12 +897,14 @@ export function Sidebar({
     window.addEventListener("rabtv_holiday_updated", syncLocalControls);
     window.addEventListener(MASCOT_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(ADMIN_STORE_UPDATED_EVENT, syncLocalControls);
+    window.addEventListener(CLOUD_SYNC_UPDATED_EVENT, syncLocalControls);
     return () => {
       controller.abort();
       window.removeEventListener("rabtv_settings_updated", syncLocalControls);
       window.removeEventListener("rabtv_holiday_updated", syncLocalControls);
       window.removeEventListener(MASCOT_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, syncLocalControls);
+      window.removeEventListener(CLOUD_SYNC_UPDATED_EVENT, syncLocalControls);
     };
   }, [isOpen, syncLocalControls]);
 
@@ -3199,6 +3220,71 @@ export function Sidebar({
                             </button>
                           );
                         })}
+                      </div>
+                    </div>
+
+                    <div className={`pt-2.5 border-t space-y-2.5 ${tokens.dividerBorder}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className={`text-[11px] font-extrabold ${tokens.accentText}`}>
+                          ☁️ Seamless Cross-Device Cloud Sync
+                        </p>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[9.5px] font-black uppercase border ${
+                            cloudSyncStatus.state === "syncing"
+                              ? "bg-amber-500/20 border-amber-400/50 text-amber-200"
+                              : cloudSyncStatus.state === "error"
+                                ? "bg-red-500/20 border-red-400/50 text-red-200"
+                                : "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
+                          }`}
+                        >
+                          {cloudSyncStatus.state === "syncing"
+                            ? "Syncing..."
+                            : cloudSyncStatus.state === "error"
+                              ? "Retry"
+                              : cloudSyncStatus.lastSyncedAt
+                                ? "✓ Synced"
+                                : "Ready"}
+                        </span>
+                      </div>
+                      <p className={`text-[10px] leading-snug ${tokens.subMutedText}`}>
+                        Auto-syncs theme, profile badge, favorites, My List &amp; watch history between your Android Projector/Phone and Web Login (Account:{" "}
+                        <strong className="text-white font-mono">
+                          @{cloudSyncStatus.accountKey || getActiveCloudSyncAccountKey() || "unset"}
+                        </strong>
+                        {cloudSyncStatus.syncedKeyCount > 0 ? ` • ${cloudSyncStatus.syncedKeyCount} items` : ""}).
+                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={cloudHandleDraft}
+                          onChange={(e) => setCloudHandleDraft(e.target.value)}
+                          placeholder="Sync handle (e.g. bugz)"
+                          className={`flex-1 min-w-0 rounded-xl border px-2.5 py-1.5 text-xs font-bold focus:outline-none ${tokens.inputClass}`}
+                        />
+                        <button
+                          type="button"
+                          disabled={cloudSyncStatus.state === "syncing"}
+                          onClick={() => {
+                            if (cloudHandleDraft.trim()) {
+                              setCustomCloudSyncHandle(cloudHandleDraft.trim());
+                            }
+                            void triggerManualCloudSyncNow().then((st) => {
+                              setCloudSyncStatus(st);
+                              setBackupStatus(
+                                st.state === "synced"
+                                  ? `☁️ Synced ${st.syncedKeyCount} items for @${st.accountKey}!`
+                                  : st.error || "Could not sync right now."
+                              );
+                              window.setTimeout(() => setBackupStatus(null), 3500);
+                            });
+                          }}
+                          className={`rounded-xl px-3 py-1.5 text-[11px] font-black whitespace-nowrap cursor-pointer ${getPrimaryBgColor(
+                            appTheme
+                          )}`}
+                        >
+                          ↻ Sync Now
+                        </button>
                       </div>
                     </div>
 
