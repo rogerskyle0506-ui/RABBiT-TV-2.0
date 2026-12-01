@@ -35,9 +35,25 @@ import {
   type SportsOnDemandGenreId,
   type LiveSportCategoryId,
 } from "@/lib/sports-hub";
+import {
+  ADMIN_STORE_UPDATED_EVENT,
+  getCachedBrandingConfig,
+  type BrandingAndFlagsConfig,
+} from "@/lib/admin-store";
+import { isUserChatLauncherVisible } from "@/lib/chat-moderation";
+import { triggerOpenUserChat } from "@/lib/user-chat-service";
 import React from "react";
 
-const navTabs = ["Home", "TV Shows", "Movies", "In Theaters", "Sports On Demand", "Live TV & Sports", "My List"] as const;
+const navTabs = [
+  "Home",
+  "TV Shows",
+  "Movies",
+  "In Theaters",
+  "Sports On Demand",
+  "Live TV & Sports",
+  "Movie Club",
+  "My List",
+] as const;
 type NavTab = (typeof navTabs)[number];
 
 const genreCategories = [
@@ -62,6 +78,8 @@ const IMG_IDX_PILL_ACTIVE =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg";
 const IMG_IDX_PILL_INACTIVE =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg";
+const IMG_IDX_MOVIE_CLUB_BANNER =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-club-header-panel.jpg";
 
 const PROVIDER_LOGO_CONFIG: {
   id: (typeof providerCategories)[number];
@@ -513,6 +531,13 @@ function Home() {
     return "Home";
   });
 
+  const [remoteBranding, setRemoteBranding] = useState<BrandingAndFlagsConfig>(() =>
+    getCachedBrandingConfig()
+  );
+  const [chatVisible, setChatVisible] = useState<boolean>(() =>
+    isUserChatLauncherVisible()
+  );
+
   useEffect(() => {
     if (search.tab && navTabs.includes(search.tab as NavTab)) {
       setActiveTab(search.tab as NavTab);
@@ -539,9 +564,25 @@ function Home() {
     return "All (Default)";
   });
 
+  const visibleNavTabs = useMemo(() => {
+    return navTabs.filter((tab) => {
+      if (tab === "Movie Club" && remoteBranding.movieClubEnabled === false) {
+        return false;
+      }
+      if (tab === "Live TV & Sports" && remoteBranding.liveTvEnabled === false) {
+        return false;
+      }
+      return true;
+    });
+  }, [remoteBranding.movieClubEnabled, remoteBranding.liveTvEnabled]);
+
   const handleTabSelect = (tab: NavTab) => {
     if (tab === "Live TV & Sports") {
       navigate({ to: "/live-tv" });
+      return;
+    }
+    if (tab === "Movie Club") {
+      navigate({ to: "/community" as any });
       return;
     }
     setActiveTab(tab);
@@ -670,6 +711,8 @@ function Home() {
       setAppTheme(getSavedTheme());
       setCardSize(getSavedCardSize());
       setUserAge(getSavedUserAge());
+      setRemoteBranding(getCachedBrandingConfig());
+      setChatVisible(isUserChatLauncherVisible());
     } catch (err) {
       console.error("Error reading saved lists/theme/age", err);
     }
@@ -692,6 +735,7 @@ function Home() {
     window.addEventListener("rabtv_catalog_updated", loadSavedListsAndTheme);
     window.addEventListener("rabtv_watch_history_updated", loadSavedListsAndTheme);
     window.addEventListener("rabtv_settings_updated", handleSettingsUpdate);
+    window.addEventListener(ADMIN_STORE_UPDATED_EVENT, handleSettingsUpdate);
     window.addEventListener("rabtv_global_feed_updated", handleGlobalFeedUpdate as EventListener);
     window.addEventListener("rabtv_broken_links_updated", loadSavedListsAndTheme);
 
@@ -699,6 +743,7 @@ function Home() {
       window.removeEventListener("rabtv_catalog_updated", loadSavedListsAndTheme);
       window.removeEventListener("rabtv_watch_history_updated", loadSavedListsAndTheme);
       window.removeEventListener("rabtv_settings_updated", handleSettingsUpdate);
+      window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, handleSettingsUpdate);
       window.removeEventListener("rabtv_global_feed_updated", handleGlobalFeedUpdate as EventListener);
       window.removeEventListener("rabtv_broken_links_updated", loadSavedListsAndTheme);
     };
@@ -764,7 +809,7 @@ function Home() {
       setLoading(true);
       setError(null);
 
-      if (activeTab === "My List" || activeTab === "Sports On Demand") {
+      if (activeTab === "My List" || activeTab === "Sports On Demand" || activeTab === "Movie Club") {
         if (active) {
           setTotalPages(1);
           setLoading(false);
@@ -1210,7 +1255,7 @@ function Home() {
           <div className="mx-auto flex max-w-7xl items-center justify-center text-center">
             <div className="w-full flex justify-center">
               <ScrollPillBar
-                options={navTabs.map((tab) => ({ id: tab, label: tab }))}
+                options={visibleNavTabs.map((tab) => ({ id: tab, label: tab }))}
                 activeId={activeTab}
                 onSelect={(id) => handleTabSelect(id as NavTab)}
                 appTheme={appTheme}
@@ -1564,6 +1609,52 @@ function Home() {
                 {loading ? `Loading ${activeTab}...` : error ?? "No media found in this section."}
               </div>
             </section>
+          )}
+
+          {/* RESTORED MOVIE CLUB & MESSENGER QUICK-ACCESS BANNER ON HOME */}
+          {activeTab === "Home" && remoteBranding.movieClubEnabled !== false && (
+            <div className={`relative mb-4 w-full max-w-5xl overflow-hidden rounded-2xl border ${themeStyles.borderGlow} bg-black/75 px-4 py-3 shadow-xl`}>
+              <div
+                className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-30"
+                style={{
+                  backgroundImage: `url(${IMG_IDX_MOVIE_CLUB_BANNER})`,
+                  filter: "var(--rabtv-idx-plate-filter)",
+                }}
+                aria-hidden="true"
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/85 via-black/65 to-black/75" aria-hidden="true" />
+              <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0 text-left">
+                  <p className="text-xs sm:text-sm font-black text-white flex items-center gap-1.5">
+                    <span>🎬 RABBiT TV Movie Club</span>
+                    <span className="rounded-full bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 text-[9.5px] font-black uppercase text-amber-200">
+                      Community
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-zinc-300 leading-snug">
+                    Browse member watchlists, rate titles, add Watch Buddy friends &amp; plan movie nights.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => navigate({ to: "/community" as any })}
+                    className={`rounded-xl px-4 py-2 text-xs font-black text-white cursor-pointer transition hover:scale-105 ${themeStyles.btnActive}`}
+                  >
+                    🎬 Open Movie Club →
+                  </button>
+                  {chatVisible && (
+                    <button
+                      type="button"
+                      onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
+                      className="rounded-xl border border-white/20 bg-black/75 hover:bg-white/15 px-3.5 py-2 text-xs font-black text-cyan-200 hover:text-white cursor-pointer transition hover:scale-105"
+                    >
+                      💬 Messenger
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           )}
 
           {activeTab !== "My List" && activeTab !== "Sports On Demand" && (
