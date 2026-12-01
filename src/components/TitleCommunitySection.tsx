@@ -27,6 +27,12 @@ import {
   type CommunityProfile,
   type TitleRatingSummary,
 } from "@/lib/community-service";
+import { moderateCommunityText } from "@/lib/chat-moderation";
+import { blockChatUserImmediately } from "@/lib/user-chat-service";
+import {
+  ReviewChatReminderBanner,
+  CommentBranchToChatButton,
+} from "@/components/CommentChatBridge";
 
 // =============================================================================
 // COMMITTED COMMUNITY IMAGE ASSETS (3 NEW + REUSED CROSS-PAGE PLATES)
@@ -630,10 +636,21 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
       showFeedback(true, "✓ Your RABBiT TV rating & review is live!");
       return;
     }
+    const rawComment = (commentRef.current?.value || "").trim();
+    if (rawComment.length > 0) {
+      const mod = moderateCommunityText(rawComment);
+      if (!mod.allowed) {
+        showFeedback(
+          false,
+          mod.reason || "Comment blocked by RABBiT TV Community Safety Filter."
+        );
+        return;
+      }
+    }
+
     setSubmitting(true);
     setFeedback(null);
     try {
-      const rawComment = commentRef.current?.value || "";
       const res = await submitTitleReview({
         mediaId,
         mediaType,
@@ -818,6 +835,14 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
               </div>
             )}
 
+            {/* Anti-Spam Reminder: Keep Reviews Clean & Branch Personal Chats into Messenger */}
+            {!kidsLocked && (
+              <ReviewChatReminderBanner
+                mediaTitle={title}
+                replyCount={summary.reviews.length}
+              />
+            )}
+
             {/* Kids Safe Lockout */}
             {kidsLocked ? (
               <div
@@ -952,7 +977,7 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
                     rows={3}
                     maxLength={400}
                     defaultValue={summary.myReview?.comment || ""}
-                    placeholder="What did you like or dislike? (No profanity, hate speech, or links — max 400 chars)"
+                    placeholder="Share your review of this title (No profanity, sexuality, phone numbers, or links — take personal chats to Messenger)"
                     style={{
                       direction: "ltr",
                       unicodeBidi: "plaintext",
@@ -1090,7 +1115,18 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
                           ))}
 
                         {!isMine && !kidsLocked && (
-                          <div className="flex items-center justify-end gap-2 pt-1">
+                          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                            <CommentBranchToChatButton
+                              targetUserId={rev.authorId}
+                              targetUserName={rev.authorHandle}
+                              targetMascot={rev.authorMascot}
+                              mediaContext={{
+                                title,
+                                mediaId,
+                                mediaType,
+                                commentSnippet: rev.comment?.slice(0, 120),
+                              }}
+                            />
                             <CommArmoredBtn
                               variant="idle"
                               onClick={() =>
@@ -1118,12 +1154,13 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
                               variant="danger"
                               onClick={() => {
                                 blockCommunityUser(rev.authorId);
+                                void blockChatUserImmediately(rev.authorId);
                                 showFeedback(
                                   true,
-                                  `🚫 Blocked ${rev.authorHandle}.`
+                                  `🚫 Blocked ${rev.authorHandle} in Reviews & Messenger.`
                                 );
                               }}
-                              title="Block this user"
+                              title="Block this user immediately"
                               className="px-2.5 py-1 text-[10px]"
                             >
                               🚫
@@ -1278,21 +1315,33 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
               )}
 
               {inspectProfile.publicId !== identity.publicId && !kidsLocked && (
-                <CommArmoredBtn
-                  variant="primary"
-                  disabled={submitting}
-                  onClick={() =>
-                    void handleInviteWatchBuddy({
-                      publicId: inspectProfile.publicId,
-                      handle: inspectProfile.handle,
-                      mascot:
-                        inspectProfile.full?.mascot || inspectProfile.mascot,
-                    })
-                  }
-                  className="w-full py-2.5 text-xs"
-                >
-                  🤝 Invite {inspectProfile.handle} to Watch "{title}" Together
-                </CommArmoredBtn>
+                <div className="space-y-2">
+                  <div className="flex justify-center">
+                    <CommentBranchToChatButton
+                      targetUserId={inspectProfile.publicId}
+                      targetUserName={inspectProfile.handle}
+                      targetMascot={
+                        inspectProfile.full?.mascot || inspectProfile.mascot
+                      }
+                      mediaContext={{ title, mediaId, mediaType }}
+                    />
+                  </div>
+                  <CommArmoredBtn
+                    variant="primary"
+                    disabled={submitting}
+                    onClick={() =>
+                      void handleInviteWatchBuddy({
+                        publicId: inspectProfile.publicId,
+                        handle: inspectProfile.handle,
+                        mascot:
+                          inspectProfile.full?.mascot || inspectProfile.mascot,
+                      })
+                    }
+                    className="w-full py-2.5 text-xs"
+                  >
+                    🤝 Invite {inspectProfile.handle} to Watch "{title}" Together
+                  </CommArmoredBtn>
+                </div>
               )}
             </div>
           </div>
