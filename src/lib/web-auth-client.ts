@@ -1094,3 +1094,43 @@ export async function saveWebAccountAge(age: number): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Admin-only in-app deletion of a redundant Web Login account from `web_users_vault.json`.
+ * Releases its `keyOwners` entry cleanly so the activation key can still be used.
+ */
+export async function adminDeleteWebAccountInApp(
+  targetUsername: string
+): Promise<{ ok: boolean; deleted: boolean; error?: string }> {
+  const isAdmin =
+    typeof window !== "undefined" && localStorage.getItem("rabtv_is_admin") === "true";
+  if (!isAdmin) {
+    return { ok: false, deleted: false, error: "Admin authorization required." };
+  }
+
+  const key = sanitizeUsername(targetUsername).toLowerCase();
+  if (!key) {
+    return { ok: false, deleted: false, error: "Invalid username." };
+  }
+
+  const vaultRes = await readVaultFromGist(true);
+  if (!vaultRes.ok || !vaultRes.vault) {
+    return { ok: false, deleted: false, error: vaultRes.error || "Could not load Web Vault." };
+  }
+
+  const acct = vaultRes.vault.accounts[key];
+  if (!acct) {
+    return { ok: true, deleted: false };
+  }
+
+  if (acct.keyHash && vaultRes.vault.keyOwners?.[acct.keyHash] === key) {
+    delete vaultRes.vault.keyOwners[acct.keyHash];
+  }
+  delete vaultRes.vault.accounts[key];
+
+  const saveRes = await writeVaultToGist(vaultRes.vault);
+  if (!saveRes.ok) {
+    return { ok: false, deleted: false, error: saveRes.error || "Could not save Web Vault." };
+  }
+  return { ok: true, deleted: true };
+}
