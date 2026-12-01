@@ -10,6 +10,8 @@ import {
   type PayoutMethod,
   type ReferralStatus,
   fetchReferralSystemData,
+  fetchReferralAuditLedger,
+  verifyAuditLedgerIntegrity,
   getAllReferrerSummaries,
   computeFleetReferralTotals,
   previewPayoutAllocation,
@@ -17,7 +19,12 @@ import {
   adminToggleReferrerRevoked,
   adminRecordPayout,
   adminAddManualReferral,
+  adminBackfillAuditLedger,
+  adminReinstateReferralFromAudit,
+  adminMergeOrRebindReferrerCode,
   type ReferralSystemData,
+  type ReferralAuditLedger,
+  type AuditLedgerIntegrityReport,
   type ReferrerSummary,
 } from "@/lib/referrals";
 import { getClockFormat, formatAppTime, getHardwareLimits } from "@/lib/settings";
@@ -44,7 +51,7 @@ interface AdminReferralModalProps {
   onClose: () => void;
 }
 
-type AdminTab = "referrers" | "pending" | "scams";
+type AdminTab = "referrers" | "pending" | "scams" | "audit";
 type SubFilter = "all" | "paid" | "pending" | "scam" | "reimbursed";
 
 function methodIcon(method: PayoutMethod | string): string {
@@ -54,15 +61,31 @@ function methodIcon(method: PayoutMethod | string): string {
   return "🏦";
 }
 
+function formatExactStamp(ms: number): string {
+  try {
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+      d.getHours()
+    )}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  } catch {
+    return "";
+  }
+}
+
 export function AdminReferralModal({
   isOpen,
   onClose,
 }: AdminReferralModalProps) {
   const [data, setData] = useState<ReferralSystemData | null>(null);
+  const [auditLedger, setAuditLedger] = useState<ReferralAuditLedger | null>(null);
+  const [auditIntegrity, setAuditIntegrity] =
+    useState<AuditLedgerIntegrityReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTab>("referrers");
   const [searchQuery, setSearchQuery] = useState("");
+  const [auditSearch, setAuditSearch] = useState("");
   const [toast, setToast] = useState<{
     type: "info" | "warn";
     text: string;
@@ -86,6 +109,11 @@ export function AdminReferralModal({
   const [manualFriendName, setManualFriendName] = useState("");
   const [manualContact, setManualContact] = useState("");
 
+  // Duplicate / Post-Update Code Merge & Reinstatement Override state
+  const [mergeDupCode, setMergeDupCode] = useState("");
+  const [mergeCanonCode, setMergeCanonCode] = useState("");
+  const [reinstateTargetOverride, setReinstateTargetOverride] = useState<string>("");
+
   const clockFormat = getClockFormat();
 
   const toastTimerRef = useRef<number | null>(null);
@@ -102,13 +130,19 @@ export function AdminReferralModal({
   const flashToast = (text: string, type: "info" | "warn" = "info") => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToast({ type, text });
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 4500);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4800);
   };
 
   const loadData = useCallback(async (force = true) => {
     setLoading(true);
-    const fresh = await fetchReferralSystemData(force);
+    const [fresh, ledger] = await Promise.all([
+      fetchReferralSystemData(force),
+      fetchReferralAuditLedger(force),
+    ]);
     setData(fresh);
+    setAuditLedger(ledger);
+    const report = await verifyAuditLedgerIntegrity(ledger);
+    setAuditIntegrity(report);
     setLoading(false);
   }, []);
 
@@ -153,11 +187,47 @@ export function AdminReferralModal({
       (s) =>
         s.name.toLowerCase().includes(q) ||
         s.code.toLowerCase().includes(q) ||
+        s.aliasCodes.some((a) => a.toLowerCase().includes(q)) ||
         s.payoutMethod.toLowerCase().includes(q) ||
         s.payoutInfo.toLowerCase().includes(q) ||
         s.referrals.some((r) => r.referredName.toLowerCase().includes(q))
     );
   }, [summaries, searchQuery]);
+
+  const activeReferralIdsSet = useMemo(() => {
+    return new Set((data?.referrals || []).map((r) => r.id));
+  }, [data]);
+
+  const filteredAuditEntries = useMemo(() => {
+    const entries = [...(auditLedger?.entries || [])].reverse();
+    const q = auditSearch.trim().toLowerCase();
+    if (!q) return entries.slice(0, 120);
+    return entries
+      .filter((e) =>
+        [
+          e.referrerCode,
+          e.referrerName,
+          e.referrerDeviceId,
+          e.referrerHardwareHash,
+          e.referredName,
+          e.referredDeviceId,
+          e.referredHardwareHash,
+          e.referredPlatform,
+          e.referredContact,
+          e.recordedDate,
+          e.recordedTime,
+          e.eventType,
+          e.mergedFromCode,
+          e.note,
+          e.referralId,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 120);
+  }, [auditLedger, auditSearch]);
 
   if (!isOpen) return null;
 
@@ -178,12 +248,16 @@ export function AdminReferralModal({
     setBusyId(null);
     if (res.ok && res.data) {
       setData({ ...res.data });
+      void fetchReferralAuditLedger(true).then(async (l) => {
+        setAuditLedger(l);
+        setAuditIntegrity(await verifyAuditLedgerIntegrity(l));
+      });
       if (res.warning) {
         flashToast(`⚠️ ${res.warning}`, "warn");
       } else {
         flashToast(
           status === "confirmed_paid"
-            ? `✓ Marked $${LIFETIME_PRICE_CAD} Confirmed Paid!`
+            ? `✓ Marked $${LIFETIME_PRICE_CAD} Confirmed Paid & sealed in backup log!`
             : status === "scam_attempt"
               ? "🚨 Flagged as Scam Attempt (Unpayable & tracked against referrer)."
               : "⏳ Set to Awaiting Payment Approval."
@@ -274,24 +348,97 @@ export function AdminReferralModal({
       setManualFriendName("");
       setManualContact("");
       setShowManualForm(false);
+      void loadData(true);
       flashToast(`✓ ${res.message}`);
     } else {
       flashToast(`⚠️ ${res.message}`, "warn");
     }
   };
 
+  const handleBackfillAuditSnapshot = async () => {
+    setBusyId("snapshot");
+    try {
+      const res = await adminBackfillAuditLedger();
+      setAuditLedger(res.ledger);
+      setAuditIntegrity(await verifyAuditLedgerIntegrity(res.ledger));
+      if (res.ok) {
+        await loadData(true);
+      }
+      flashToast(
+        res.addedCount > 0
+          ? `📸 Sealed ${res.addedCount} existing profile/referral record(s) into the SHA-256 Backup Log!`
+          : "✓ Backup Audit Log is already 100% synced with all profiles & referrals.",
+        res.ok ? "info" : "warn"
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleMergeDuplicateCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mergeDupCode.trim() || !mergeCanonCode.trim()) return;
+    setBusyId("merge");
+    try {
+      const res = await adminMergeOrRebindReferrerCode({
+        duplicateCode: mergeDupCode,
+        targetCanonicalCode: mergeCanonCode,
+      });
+      if (res.data) setData({ ...res.data });
+      if (res.ledger) {
+        setAuditLedger(res.ledger);
+        setAuditIntegrity(await verifyAuditLedgerIntegrity(res.ledger));
+      }
+      if (res.ok) {
+        setMergeDupCode("");
+        setMergeCanonCode("");
+      }
+      flashToast(res.message, res.ok ? "info" : "warn");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReinstateFromAudit = async (
+    auditEntryId: string,
+    markConfirmedPaid: boolean
+  ) => {
+    setBusyId(`reinstate-${auditEntryId}`);
+    try {
+      const res = await adminReinstateReferralFromAudit({
+        auditEntryId,
+        targetReferrerCode: reinstateTargetOverride || undefined,
+        markConfirmedPaid,
+      });
+      if (res.data) setData({ ...res.data });
+      if (res.ledger) {
+        setAuditLedger(res.ledger);
+        setAuditIntegrity(await verifyAuditLedgerIntegrity(res.ledger));
+      }
+      flashToast(res.message, res.ok ? "info" : "warn");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleExportLedger = () => {
     if (!data) return;
-    const blob = new Blob([JSON.stringify(data, null, 2)], {
+    const bundle = {
+      exportedAt: new Date().toISOString(),
+      referralsPrimary: data,
+      auditBackupLedger: auditLedger,
+      auditIntegrity,
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `rabtv_referral_ledger_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `rabtv_referral_full_backup_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    flashToast("💾 Exported full referral & scam audit ledger JSON!");
+    flashToast("💾 Exported primary ledger + SHA-256 backup audit log JSON!");
   };
 
   const renderReferrerCard = (s: ReferrerSummary) => {
@@ -323,7 +470,7 @@ export function AdminReferralModal({
                 : "border-white/10 bg-black/60"
         }`}
       >
-        {/* Row 1: Referrer Identity, Tier, Scam Badges & Owed Balance */}
+        {/* Row 1: Referrer Identity, Tier, Hardwired Lock, Aliases & Owed Balance */}
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -331,6 +478,14 @@ export function AdminReferralModal({
               <span className="font-mono text-[11px] text-amber-300 bg-white/10 px-2 py-0.5 rounded">
                 {s.code}
               </span>
+              {s.codeLocked && (
+                <span
+                  title={`Hardwired permanent code (${s.boundDeviceCount} bound device(s))`}
+                  className="rounded-full px-2 py-0.5 text-[9px] font-black uppercase bg-emerald-950/80 border border-emerald-400/45 text-emerald-300"
+                >
+                  🔒 Locked ({s.boundDeviceCount} dev)
+                </span>
+              )}
               <span
                 className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase border ${
                   s.isStepUpTier
@@ -353,6 +508,12 @@ export function AdminReferralModal({
                 </span>
               )}
             </div>
+
+            {s.aliasCodes.length > 0 && (
+              <p className="text-[10px] font-mono text-amber-200/90">
+                🔗 Merged Aliases: {s.aliasCodes.join(", ")}
+              </p>
+            )}
 
             {/* Payout Method + Details Immediately Visible */}
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -697,6 +858,11 @@ export function AdminReferralModal({
                               ⏳ Awaiting Payment
                             </span>
                           )}
+                          {r.reinstatedAt && (
+                            <span className="rounded-full px-2 py-0.5 text-[9px] font-black uppercase bg-purple-500/25 text-purple-200 border border-purple-400/50">
+                              ♻️ Reinstated
+                            </span>
+                          )}
                         </div>
 
                         {r.referredContact && (
@@ -704,10 +870,10 @@ export function AdminReferralModal({
                             Note: {r.referredContact}
                           </p>
                         )}
-                        <p className="text-[10px] text-slate-500">
-                          Device: {r.referredDeviceId} •{" "}
-                          {new Date(r.createdAt).toLocaleDateString()}{" "}
-                          {formatAppTime(r.createdAt, clockFormat)}
+                        <p className="text-[10px] font-mono text-slate-400 break-all">
+                          📅 {formatExactStamp(r.createdAt)} • Dev: {r.referredDeviceId}
+                          {r.referredPlatform ? ` • ${r.referredPlatform}` : ""}
+                          {r.auditHash ? ` • 🛡️ Seal: ${r.auditHash.slice(0, 10)}` : ""}
                         </p>
                       </div>
 
@@ -755,7 +921,11 @@ export function AdminReferralModal({
   };
 
   return (
-    <div className={`rabtv-vidsrc-protected fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-3 sm:p-5 ${isLowRam ? "" : "backdrop-blur-xl"} overflow-y-auto`}>
+    <div
+      className={`rabtv-vidsrc-protected fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-3 sm:p-5 ${
+        isLowRam ? "" : "backdrop-blur-xl"
+      } overflow-y-auto`}
+    >
       <div className="fixed inset-0" onClick={onClose} aria-hidden="true" />
 
       <style>{ADMIN_REFERRAL_STYLES}</style>
@@ -769,187 +939,197 @@ export function AdminReferralModal({
             aria-hidden="true"
           />
           <div className="relative z-10 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-lg font-black text-amber-300">
-                💰 Admin Referral, Scam & Payout Ledger
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                ${LIFETIME_PRICE_CAD} Lifetime • {MIN_CONFIRMED_REFERRALS} Min →{" "}
-                ${PAYOUT_PER_EXTRA_REFERRAL_CAD} (#6–#{STEP_UP_CONFIRMED_THRESHOLD})
-                → ${STEP_UP_PAYOUT_CAD} (#{STEP_UP_CONFIRMED_THRESHOLD + 1}+,
-                Unlimited)
-              </p>
-            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-black text-amber-300">
+                  💰 Admin Referral, Scam &amp; Backup Audit Ledger
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  ${LIFETIME_PRICE_CAD} Lifetime • {MIN_CONFIRMED_REFERRALS} Min →{" "}
+                  ${PAYOUT_PER_EXTRA_REFERRAL_CAD} (#6–#{STEP_UP_CONFIRMED_THRESHOLD})
+                  → ${STEP_UP_PAYOUT_CAD} (#{STEP_UP_CONFIRMED_THRESHOLD + 1}+,
+                  Unlimited) • SHA-256 Backup Protected
+                </p>
+              </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShowManualForm((v) => !v)}
-                className="rounded-xl bg-emerald-600/25 hover:bg-emerald-600/45 border border-emerald-400/45 px-3 py-1.5 text-xs font-extrabold text-emerald-200 cursor-pointer"
-              >
-                + Add Cash Referral
-              </button>
-              <button
-                type="button"
-                onClick={handleExportLedger}
-                className="rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 px-3 py-1.5 text-xs font-bold text-slate-200 cursor-pointer"
-              >
-                💾 Export
-              </button>
-              <button
-                type="button"
-                onClick={() => void loadData(true)}
-                className="rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 px-3 py-1.5 text-xs font-bold text-cyan-300 cursor-pointer"
-              >
-                🔄 Sync
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-xl bg-red-600/80 hover:bg-red-500 px-3 py-1.5 text-xs font-extrabold text-white cursor-pointer"
-              >
-                ✕ Close
-              </button>
-            </div>
-          </div>
-
-          {toast && (
-            <div
-              className={`rounded-xl border px-3 py-2 text-xs font-extrabold ${
-                toast.type === "warn"
-                  ? "bg-red-950/85 border-red-400/60 text-red-200"
-                  : "bg-cyan-950/80 border-cyan-400/50 text-cyan-200"
-              }`}
-            >
-              {toast.text}
-            </div>
-          )}
-
-          {/* KPI Strip */}
-          {totals && (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              <div className="rounded-xl bg-black/60 border border-white/10 p-2 text-center">
-                <span className="block text-[9px] uppercase font-bold text-slate-400">
-                  Awaiting Pay
-                </span>
-                <strong className="text-base font-black text-amber-300">
-                  {totals.pendingApprovals}
-                </strong>
-              </div>
-              <div className="rounded-xl bg-black/60 border border-white/10 p-2 text-center">
-                <span className="block text-[9px] uppercase font-bold text-slate-400">
-                  Gross Revenue
-                </span>
-                <strong className="text-base font-black text-cyan-300">
-                  ${totals.totalGrossRevenue.toFixed(0)}
-                </strong>
-                <span className="block text-[9px] text-slate-400">
-                  {totals.totalConfirmedPaid} paid
-                </span>
-              </div>
-              <div className="rounded-xl bg-black/60 border border-white/10 p-2 text-center">
-                <span className="block text-[9px] uppercase font-bold text-slate-400">
-                  Paid Out
-                </span>
-                <strong className="text-base font-black text-slate-200">
-                  ${totals.totalPaidOut.toFixed(2)}
-                </strong>
-              </div>
-              <div className="rounded-xl bg-emerald-950/35 border border-emerald-400/45 p-2 text-center">
-                <span className="block text-[9px] uppercase font-bold text-emerald-300">
-                  Owed Now
-                </span>
-                <strong className="text-base font-black text-emerald-300">
-                  ${totals.totalOwedNow.toFixed(2)}
-                </strong>
-              </div>
-              <div className="rounded-xl bg-red-950/40 border border-red-400/45 p-2 text-center col-span-2 sm:col-span-1">
-                <span className="block text-[9px] uppercase font-bold text-red-300">
-                  Scam Attempts
-                </span>
-                <strong className="text-base font-black text-red-300">
-                  {totals.totalScamAttempts}
-                </strong>
-                <span className="block text-[9px] text-red-200/80">
-                  {totals.revokedReferrers} revoked
-                </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowManualForm((v) => !v)}
+                  className="rounded-xl bg-emerald-600/25 hover:bg-emerald-600/45 border border-emerald-400/45 px-3 py-1.5 text-xs font-extrabold text-emerald-200 cursor-pointer"
+                >
+                  + Add Cash Referral
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportLedger}
+                  className="rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 px-3 py-1.5 text-xs font-bold text-slate-200 cursor-pointer"
+                >
+                  💾 Export All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void loadData(true)}
+                  className="rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 px-3 py-1.5 text-xs font-bold text-cyan-300 cursor-pointer"
+                >
+                  🔄 Sync
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-xl bg-red-600/80 hover:bg-red-500 px-3 py-1.5 text-xs font-extrabold text-white cursor-pointer"
+                >
+                  ✕ Close
+                </button>
               </div>
             </div>
-          )}
 
-          {/* Manual Referral Form */}
-          {showManualForm && (
-            <form
-              onSubmit={handleSubmitManualReferral}
-              className="rounded-2xl border border-emerald-500/35 bg-emerald-950/20 p-3 grid grid-cols-1 sm:grid-cols-4 gap-2"
-            >
-              <input
-                type="text"
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value.toUpperCase())}
-                placeholder="Referrer Code (RAB-...)"
-                required
-                className="rounded-xl border border-white/15 bg-black/75 px-3 py-2 font-mono text-xs text-amber-300"
-              />
-              <input
-                type="text"
-                value={manualFriendName}
-                onChange={(e) => setManualFriendName(e.target.value)}
-                placeholder="Paid Friend's Name"
-                required
-                className="rounded-xl border border-white/15 bg-black/75 px-3 py-2 text-xs text-white"
-              />
-              <input
-                type="text"
-                value={manualContact}
-                onChange={(e) => setManualContact(e.target.value)}
-                placeholder="Note (e.g. Cash $20)"
-                className="rounded-xl border border-white/15 bg-black/75 px-3 py-2 text-xs text-white"
-              />
-              <button
-                type="submit"
-                disabled={busyId === "manual"}
-                className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white py-2 cursor-pointer"
+            {toast && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-xs font-extrabold ${
+                  toast.type === "warn"
+                    ? "bg-red-950/85 border-red-400/60 text-red-200"
+                    : "bg-cyan-950/80 border-cyan-400/50 text-cyan-200"
+                }`}
               >
-                ✓ Add Confirmed Paid
-              </button>
-            </form>
-          )}
+                {toast.text}
+              </div>
+            )}
 
-          {/* Tabs */}
-          <div className="grid grid-cols-3 gap-2">
-            {(
-              [
-                {
-                  id: "referrers",
-                  label: `👥 Users & Payouts (${summaries.length})`,
-                },
-                {
-                  id: "pending",
-                  label: `⏳ Awaiting Pay (${pendingReferrals.length})`,
-                },
-                {
-                  id: "scams",
-                  label: `🚨 Scam Watch (${scamWatchReferrers.length})`,
-                },
-              ] as { id: AdminTab; label: string }[]
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setActiveTab(t.id)}
-                className="rabtv-arm-tab py-2.5 text-xs font-extrabold text-white cursor-pointer transition hover:brightness-110"
+            {/* KPI Strip */}
+            {totals && (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="rounded-xl bg-black/60 border border-white/10 p-2 text-center">
+                  <span className="block text-[9px] uppercase font-bold text-slate-400">
+                    Awaiting Pay
+                  </span>
+                  <strong className="text-base font-black text-amber-300">
+                    {totals.pendingApprovals}
+                  </strong>
+                </div>
+                <div className="rounded-xl bg-black/60 border border-white/10 p-2 text-center">
+                  <span className="block text-[9px] uppercase font-bold text-slate-400">
+                    Gross Revenue
+                  </span>
+                  <strong className="text-base font-black text-cyan-300">
+                    ${totals.totalGrossRevenue.toFixed(0)}
+                  </strong>
+                  <span className="block text-[9px] text-slate-400">
+                    {totals.totalConfirmedPaid} paid
+                  </span>
+                </div>
+                <div className="rounded-xl bg-black/60 border border-white/10 p-2 text-center">
+                  <span className="block text-[9px] uppercase font-bold text-slate-400">
+                    Paid Out
+                  </span>
+                  <strong className="text-base font-black text-slate-200">
+                    ${totals.totalPaidOut.toFixed(2)}
+                  </strong>
+                </div>
+                <div className="rounded-xl bg-emerald-950/35 border border-emerald-400/45 p-2 text-center">
+                  <span className="block text-[9px] uppercase font-bold text-emerald-300">
+                    Owed Now
+                  </span>
+                  <strong className="text-base font-black text-emerald-300">
+                    ${totals.totalOwedNow.toFixed(2)}
+                  </strong>
+                </div>
+                <div className="rounded-xl bg-red-950/40 border border-red-400/45 p-2 text-center col-span-2 sm:col-span-1">
+                  <span className="block text-[9px] uppercase font-bold text-red-300">
+                    Scam Attempts
+                  </span>
+                  <strong className="text-base font-black text-red-300">
+                    {totals.totalScamAttempts}
+                  </strong>
+                  <span className="block text-[9px] text-red-200/80">
+                    {totals.revokedReferrers} revoked
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Manual Referral Form */}
+            {showManualForm && (
+              <form
+                onSubmit={handleSubmitManualReferral}
+                className="rounded-2xl border border-emerald-500/35 bg-emerald-950/20 p-3 grid grid-cols-1 sm:grid-cols-4 gap-2"
               >
-                <span
-                  className="rabtv-arm-tab-bg"
-                  style={{ backgroundImage: `url(${activeTab === t.id ? IMG_ARM_TAB_ACTIVE : IMG_ARM_TAB_IDLE})` }}
-                  aria-hidden="true"
+                <input
+                  type="text"
+                  value={manualCode}
+                  onChange={(e) => setManualCode(e.target.value.toUpperCase())}
+                  placeholder="Referrer Code (RAB-...)"
+                  required
+                  className="rounded-xl border border-white/15 bg-black/75 px-3 py-2 font-mono text-xs text-amber-300"
                 />
-                <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">{t.label}</span>
-              </button>
-            ))}
-          </div>
+                <input
+                  type="text"
+                  value={manualFriendName}
+                  onChange={(e) => setManualFriendName(e.target.value)}
+                  placeholder="Paid Friend's Name"
+                  required
+                  className="rounded-xl border border-white/15 bg-black/75 px-3 py-2 text-xs text-white"
+                />
+                <input
+                  type="text"
+                  value={manualContact}
+                  onChange={(e) => setManualContact(e.target.value)}
+                  placeholder="Note (e.g. Cash $20)"
+                  className="rounded-xl border border-white/15 bg-black/75 px-3 py-2 text-xs text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={busyId === "manual"}
+                  className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white py-2 cursor-pointer"
+                >
+                  ✓ Add Confirmed Paid
+                </button>
+              </form>
+            )}
+
+            {/* 4 Responsive Tabs (2x2 on phones, 4-across on tablet/desktop/TV) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(
+                [
+                  {
+                    id: "referrers",
+                    label: `👥 Users (${summaries.length})`,
+                  },
+                  {
+                    id: "pending",
+                    label: `⏳ Awaiting (${pendingReferrals.length})`,
+                  },
+                  {
+                    id: "scams",
+                    label: `🚨 Scams (${scamWatchReferrers.length})`,
+                  },
+                  {
+                    id: "audit",
+                    label: `🛡️ Backup Log (${auditLedger?.entries.length || 0})`,
+                  },
+                ] as { id: AdminTab; label: string }[]
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id)}
+                  className="rabtv-arm-tab py-2.5 px-2 text-xs font-extrabold text-white cursor-pointer transition hover:brightness-110"
+                >
+                  <span
+                    className="rabtv-arm-tab-bg"
+                    style={{
+                      backgroundImage: `url(${
+                        activeTab === t.id ? IMG_ARM_TAB_ACTIVE : IMG_ARM_TAB_IDLE
+                      })`,
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] truncate">
+                    {t.label}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -957,7 +1137,7 @@ export function AdminReferralModal({
         <div className="relative z-10 flex-1 overflow-y-auto p-3 sm:p-4 space-y-3 scrollbar-none">
           {loading ? (
             <p className="py-12 text-center text-xs text-slate-400">
-              Syncing live referral ledger…
+              Syncing live referral &amp; SHA-256 backup ledger…
             </p>
           ) : activeTab === "referrers" ? (
             <div className="space-y-3">
@@ -965,7 +1145,7 @@ export function AdminReferralModal({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search referrer, referred friend, code, PayPal, or e-Transfer..."
+                placeholder="Search referrer, alias code, referred friend, PayPal, or e-Transfer..."
                 className="w-full rounded-xl border border-white/15 bg-black/75 px-3.5 py-2 text-xs font-bold text-white"
               />
 
@@ -1006,10 +1186,10 @@ export function AdminReferralModal({
                         Payment / Contact Note: {r.referredContact}
                       </p>
                     )}
-                    <p className="text-[10px] text-slate-500">
-                      Device: {r.referredDeviceId} •{" "}
-                      {new Date(r.createdAt).toLocaleDateString()}{" "}
-                      {formatAppTime(r.createdAt, clockFormat)}
+                    <p className="text-[10px] font-mono text-slate-400">
+                      📅 {formatExactStamp(r.createdAt)} • Dev: {r.referredDeviceId}
+                      {r.referredPlatform ? ` • ${r.referredPlatform}` : ""}
+                      {r.auditHash ? ` • 🛡️ ${r.auditHash.slice(0, 10)}` : ""}
                     </p>
                   </div>
 
@@ -1036,18 +1216,283 @@ export function AdminReferralModal({
                 </div>
               ))
             )
-          ) : scamWatchReferrers.length === 0 ? (
-            <div className="rounded-2xl border border-white/10 bg-black/50 p-8 text-center text-xs text-slate-400">
-              No scam attempts or revoked referral links recorded.
-            </div>
+          ) : activeTab === "scams" ? (
+            scamWatchReferrers.length === 0 ? (
+              <div className="rounded-2xl border border-white/10 bg-black/50 p-8 text-center text-xs text-slate-400">
+                No scam attempts or revoked referral links recorded.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-[11px] text-red-200/90 bg-red-950/35 border border-red-500/35 rounded-xl px-3 py-2 font-semibold">
+                  🚨 Referrers with flagged scam attempts or revoked links are
+                  ranked by scam percentage below. Scam accounts are strictly
+                  excluded from all payouts.
+                </p>
+                {scamWatchReferrers.map((s) => renderReferrerCard(s))}
+              </div>
+            )
           ) : (
-            <div className="space-y-3">
-              <p className="text-[11px] text-red-200/90 bg-red-950/35 border border-red-500/35 rounded-xl px-3 py-2 font-semibold">
-                🚨 Referrers with flagged scam attempts or revoked links are
-                ranked by scam percentage below. Scam accounts are strictly
-                excluded from all payouts.
-              </p>
-              {scamWatchReferrers.map((s) => renderReferrerCard(s))}
+            /* TAB 4: IMMUTABLE SHA-256 BACKUP AUDIT LEDGER, CODE MERGER & 1-TAP REINSTATEMENT */
+            <div className="space-y-4">
+              {/* 1. Duplicate / Post-Update Referral Code Permanent Merger */}
+              <form
+                onSubmit={handleMergeDuplicateCodes}
+                className="rounded-2xl border border-cyan-500/40 bg-cyan-950/20 p-3.5 space-y-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-black text-cyan-300 uppercase tracking-wide">
+                      🔗 Merge Duplicate / Post-Update Referral Code
+                    </h4>
+                    <p className="text-[10.5px] text-slate-300">
+                      Permanently merges an old or accidental post-update code into the user&apos;s true canonical code so every past referral, alias, and payout stays unified.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    value={mergeDupCode}
+                    onChange={(e) => setMergeDupCode(e.target.value)}
+                    className="rounded-xl border border-white/15 bg-black/80 px-2.5 py-2 text-xs font-bold text-amber-300"
+                  >
+                    <option value="">Duplicate / Old Code to Merge...</option>
+                    {summaries.map((s) => (
+                      <option key={`arm-dup-${s.code}`} value={s.code}>
+                        {s.code} ({s.name} • {s.confirmedPaidCount} paid)
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={mergeCanonCode}
+                    onChange={(e) => setMergeCanonCode(e.target.value)}
+                    className="rounded-xl border border-white/15 bg-black/80 px-2.5 py-2 text-xs font-bold text-emerald-300"
+                  >
+                    <option value="">Target Permanent Account Code...</option>
+                    {summaries.map((s) => (
+                      <option key={`arm-can-${s.code}`} value={s.code}>
+                        {s.code} ({s.name} • {s.confirmedPaidCount} paid)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={
+                      busyId === "merge" ||
+                      !mergeDupCode ||
+                      !mergeCanonCode ||
+                      mergeDupCode === mergeCanonCode
+                    }
+                    className="rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-xs font-black text-white py-2 px-3 cursor-pointer"
+                  >
+                    {busyId === "merge" ? "Merging..." : "🔗 Merge Permanently"}
+                  </button>
+                </div>
+              </form>
+
+              {/* 2. SHA-256 Backup Audit Ledger Header & Snapshot Action */}
+              <div className="rounded-2xl border border-purple-500/40 bg-purple-950/20 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-black text-purple-300 uppercase tracking-wide">
+                      🛡️ Immutable SHA-256 Backup Audit Log ({auditLedger?.entries.length || 0} Records)
+                    </h4>
+                    <p className="text-[10.5px] text-slate-300">
+                      Stored separately in <code className="text-cyan-200">referrals_audit_ledger.json</code> • Exact Date, Hour, Minute, Second, Device &amp; Hardware Proof
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {auditIntegrity && (
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-[10px] font-black uppercase ${
+                          auditIntegrity.valid
+                            ? "bg-emerald-950/90 border-emerald-400/55 text-emerald-200"
+                            : "bg-red-950/90 border-red-400/75 text-red-200"
+                        }`}
+                      >
+                        {auditIntegrity.valid
+                          ? `✓ SHA-256 Chain Valid (${auditIntegrity.totalEntries})`
+                          : `⚠️ Chain Break at #${auditIntegrity.brokenAtSeq}`}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyId === "snapshot"}
+                      onClick={() => void handleBackfillAuditSnapshot()}
+                      className="rounded-xl bg-purple-600/80 hover:bg-purple-500 disabled:opacity-45 px-3 py-1.5 text-[11px] font-black text-white cursor-pointer"
+                    >
+                      {busyId === "snapshot"
+                        ? "Sealing..."
+                        : "📸 Snapshot Existing Referrals"}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Search + Optional Target Account Override for Reinstatement */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={auditSearch}
+                    onChange={(e) => setAuditSearch(e.target.value)}
+                    placeholder="Search backup log by name, code, device, or date (YYYY-MM-DD)..."
+                    className="sm:col-span-2 rounded-xl border border-white/15 bg-black/80 px-3 py-2 text-xs font-bold text-white"
+                  />
+                  <select
+                    value={reinstateTargetOverride}
+                    onChange={(e) => setReinstateTargetOverride(e.target.value)}
+                    className="rounded-xl border border-white/15 bg-black/80 px-2.5 py-2 text-[11px] font-bold text-cyan-200"
+                    title="Optional: Force reinstatement onto a specific referrer code"
+                  >
+                    <option value="">Reinstate to Original Code</option>
+                    {summaries.map((s) => (
+                      <option key={`rst-${s.code}`} value={s.code}>
+                        Override Target → {s.code} ({s.name})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* 3. Audit Log Entries List */}
+              {filteredAuditEntries.length === 0 ? (
+                <div className="rounded-2xl border border-white/10 bg-black/55 p-6 text-center text-xs text-slate-400 space-y-1.5">
+                  <p className="font-bold text-slate-200">
+                    No backup audit entries found for this filter.
+                  </p>
+                  <p>
+                    Click <strong>📸 Snapshot Existing Referrals</strong> above to immediately seal all existing profiles and referrals into the immutable backup log.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredAuditEntries.map((ev) => {
+                    const canReinstate = Boolean(ev.referralId && ev.referredName);
+                    const isMissingInPrimary =
+                      canReinstate && !activeReferralIdsSet.has(ev.referralId!);
+
+                    return (
+                      <div
+                        key={ev.id}
+                        className={`rounded-2xl border p-3.5 space-y-1.5 text-xs ${
+                          isMissingInPrimary
+                            ? "border-amber-400/75 bg-amber-950/25"
+                            : "border-white/12 bg-black/65"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[10.5px] font-black text-purple-300">
+                              #{ev.seq}
+                            </span>
+                            <span className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-black uppercase text-white">
+                              {ev.eventType.replace(/_/g, " ")}
+                            </span>
+                            {isMissingInPrimary && (
+                              <span className="rounded-full bg-amber-500/25 border border-amber-400/70 px-2 py-0.5 text-[9.5px] font-black text-amber-200">
+                                ⚠️ MISSING FROM PRIMARY — READY TO REINSTATE
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-mono text-[10.5px] font-bold text-cyan-200">
+                            📅 {ev.recordedDate} 🕒 {ev.recordedTime}
+                          </span>
+                        </div>
+
+                        <p className="text-xs text-slate-200">
+                          From:{" "}
+                          <strong className="text-white">{ev.referrerName}</strong>{" "}
+                          (
+                          <span className="font-mono text-amber-300">
+                            {ev.referrerCode}
+                          </span>
+                          )
+                          {ev.referredName && (
+                            <>
+                              {" "}→ Referred Account:{" "}
+                              <strong className="text-emerald-300">
+                                {ev.referredName}
+                              </strong>
+                            </>
+                          )}
+                          {ev.mergedFromCode && (
+                            <>
+                              {" "}• Merged From:{" "}
+                              <span className="font-mono text-amber-200">
+                                {ev.mergedFromCode}
+                              </span>
+                            </>
+                          )}
+                          {ev.status && (
+                            <>
+                              {" "}• Status:{" "}
+                              <strong className="uppercase text-cyan-200">
+                                {ev.status}
+                              </strong>
+                            </>
+                          )}
+                          {typeof ev.amount === "number" && ev.amount > 0 && (
+                            <>
+                              {" "}• Payout:{" "}
+                              <strong className="text-emerald-300">
+                                ${ev.amount.toFixed(2)} ({ev.payoutMethod || "e-Transfer"})
+                              </strong>
+                            </>
+                          )}
+                        </p>
+
+                        <p className="font-mono text-[10px] text-slate-400 break-all">
+                          ReferrerDev: {ev.referrerDeviceId || "—"}
+                          {ev.referredDeviceId
+                            ? ` | ReferredDev: ${ev.referredDeviceId}`
+                            : ""}
+                          {ev.referredPlatform
+                            ? ` | Platform: ${ev.referredPlatform}`
+                            : ""}
+                          {ev.referredHardwareHash
+                            ? ` | HW: ${ev.referredHardwareHash.slice(0, 12)}`
+                            : ""}
+                          {ev.referredContact ? ` | Contact: ${ev.referredContact}` : ""}
+                          {" | "}SHA-256: {ev.entryHash.slice(0, 16)}
+                        </p>
+
+                        {ev.note && (
+                          <p className="text-[11px] text-slate-300 italic">
+                            Note: {ev.note}
+                          </p>
+                        )}
+
+                        {canReinstate && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              disabled={busyId === `reinstate-${ev.id}`}
+                              onClick={() =>
+                                void handleReinstateFromAudit(ev.id, true)
+                              }
+                              className="rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 px-2.5 py-1 text-[10.5px] font-black text-white cursor-pointer"
+                            >
+                              ♻️ Reinstate as Confirmed Paid
+                              {reinstateTargetOverride
+                                ? ` → ${reinstateTargetOverride}`
+                                : ""}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === `reinstate-${ev.id}`}
+                              onClick={() =>
+                                void handleReinstateFromAudit(ev.id, false)
+                              }
+                              className="rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 disabled:opacity-45 px-2.5 py-1 text-[10.5px] font-extrabold text-cyan-200 cursor-pointer"
+                            >
+                              ↺ Restore Original Status
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
