@@ -1,0 +1,23 @@
+# worker/wrangler.toml — RABBiT TV Zero-Trust Web Auth Worker
+name = "rabbittv-web-auth"
+main = "rabbit-web-auth-worker.ts"
+compatibility_date = "2026-08-04"
+
+# Step 1: Create your free KV namespace in Cloudflare Dashboard or via CLI:
+#   npx wrangler kv namespace create RABBIT_AUTH_KV
+# Step 2: Paste the returned ID into `id = "..."` below.
+[[kv_namespaces]]
+binding = "RABBIT_AUTH_KV"
+id = "REPLACE_WITH_YOUR_CLOUDFLARE_KV_NAMESPACE_ID"
+
+[vars]
+ALLOWED_ORIGINS = "https://rogerskyle0506-ui.github.io,http://localhost:8080,http://localhost:5173"
+
+# Step 3: Set encrypted secrets in Cloudflare Dashboard (Workers -> Settings -> Variables & Secrets)
+# or via CLI (NEVER commit real secrets to GitHub!):
+#   npx wrangler secret put AUTH_MASTER_KEY   # 32+ random chars (AES-256-GCM vault key)
+#   npx wrangler secret put AUTH_PEPPER       # 32+ random chars (HMAC password pepper)
+#   npx wrangler secret put AUTH_JWT_SECRET   # 32+ random chars (JWT HMAC signing key)
+#   npx wrangler secret put ADMIN_API_SECRET  # High-entropy Admin secret for device resets
+#   npx wrangler secret put GH_PAT            # Your GitHub PAT (stays 100% hidden on Cloudflare!)
+#   npx wrangler secret put GIST_ID           # Your private keys.json Gist ID
