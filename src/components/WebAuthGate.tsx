@@ -103,6 +103,7 @@ export function WebAuthGate({
   const userRef = useRef<HTMLInputElement>(null);
   const passRef = useRef<HTMLInputElement>(null);
   const keyRef = useRef<HTMLInputElement>(null);
+  const ageRef = useRef<HTMLInputElement>(null);
   const adminSecretRef = useRef<HTMLInputElement>(null);
 
   const platformLabel = detectWebPlatformLabel();
@@ -201,6 +202,8 @@ export function WebAuthGate({
     const username = (userRef.current?.value || "").trim();
     const password = passRef.current?.value || "";
     const activationKey = (keyRef.current?.value || "").trim();
+    const rawAgeStr = (ageRef.current?.value || "").trim();
+    const parsedAge = rawAgeStr ? parseInt(rawAgeStr, 10) : NaN;
 
     if (username.length < 3) {
       setErrorMsg("Enter a username (at least 3 characters).");
@@ -216,6 +219,10 @@ export function WebAuthGate({
       setErrorMsg("Enter your RABBiT TV Activation Key to bind your Web Login.");
       return;
     }
+    if (mode === "register" && (!Number.isFinite(parsedAge) || parsedAge < 1 || parsedAge > 120)) {
+      setErrorMsg("Please enter a valid age (1–120) for content ratings & 16+ Community Chat.");
+      return;
+    }
     if (mode === "login" && password.length < 6) {
       setErrorMsg("Enter your password.");
       return;
@@ -225,7 +232,12 @@ export function WebAuthGate({
     try {
       const res =
         mode === "register"
-          ? await registerWebAccount({ username, password, activationKey })
+          ? await registerWebAccount({
+              username,
+              password,
+              activationKey,
+              age: parsedAge,
+            })
           : await loginWebAccount({ username, password });
 
       if (!res.ok) {
@@ -446,6 +458,23 @@ export function WebAuthGate({
                     autoComplete="off"
                     spellCheck={false}
                     placeholder="Enter your lifetime key..."
+                    className="w-full h-12 rounded-xl border border-white/20 bg-black/80 px-4 text-base font-bold text-white placeholder-zinc-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {mode === "register" && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-zinc-300">
+                    Your Age (Required for Ratings &amp; 16+ Chat)
+                  </label>
+                  <input
+                    ref={ageRef}
+                    type="number"
+                    min={1}
+                    max={120}
+                    inputMode="numeric"
+                    placeholder="e.g. 25"
                     className="w-full h-12 rounded-xl border border-white/20 bg-black/80 px-4 text-base font-bold text-white placeholder-zinc-500 focus:outline-none"
                   />
                 </div>
