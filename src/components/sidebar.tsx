@@ -18,6 +18,13 @@ import {
   triggerOpenAdminTrialsModal,
   fetchTrialMonitorReport,
 } from "@/lib/trial-monitor";
+import { isUserChatAllowed } from "@/lib/chat-moderation";
+import {
+  triggerOpenUserChat,
+  fetchUserChatNetwork,
+  countUnreadUserMessages,
+  fetchChatReportsForAdmin,
+} from "@/lib/user-chat-service";
 import {
   SIDEBAR_SECTION_EVENT,
   triggerRabbitWalkthrough,
@@ -777,8 +784,13 @@ export function Sidebar({
 
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
   const [adminUnreadChats, setAdminUnreadChats] = useState<number>(0);
+  const [adminOpenChatReports, setAdminOpenChatReports] = useState<number>(0);
   const [adminActiveTrials, setAdminActiveTrials] = useState<number>(0);
   const [adminFlaggedTrials, setAdminFlaggedTrials] = useState<number>(0);
+  const [userChatAllowed, setUserChatAllowed] = useState<boolean>(() =>
+    isUserChatAllowed()
+  );
+  const [unreadUserChatCount, setUnreadUserChatCount] = useState<number>(0);
   const [remoteBranding, setRemoteBranding] = useState<BrandingAndFlagsConfig>(
     () => getCachedBrandingConfig()
   );
@@ -812,6 +824,7 @@ export function Sidebar({
     setStartupTabState(getStartupTab());
     setFavoriteChannelCount(getFavoriteChannelIds().length);
     setKidsLockedState(getKidsModeLocked());
+    setUserChatAllowed(isUserChatAllowed());
     setRamModeState(getRamMode());
     setDataSaverModeState(getDataSaverMode());
     setAutoPlayNextState(getAutoPlayNext());
@@ -823,13 +836,26 @@ export function Sidebar({
   useEffect(() => {
     if (!isOpen) return;
     syncLocalControls();
+    if (isUserChatAllowed()) {
+      void fetchUserChatNetwork({ force: false, maxAgeMs: 18000 })
+        .then((res) => {
+          if (res.ok) setUnreadUserChatCount(countUnreadUserMessages(res.doc));
+        })
+        .catch(() => {});
+    } else {
+      setUnreadUserChatCount(0);
+    }
     if (isAdmin) {
       void Promise.all([
         fetchActivationThreads({ force: false, maxAgeMs: 12000 }).catch(() => []),
         fetchTrialMonitorReport(false).catch(() => null),
-      ]).then(([threadsList, trlRep]) => {
+        fetchChatReportsForAdmin(false).catch(() => []),
+      ]).then(([threadsList, trlRep, repList]) => {
         setAdminUnreadChats(
           threadsList.filter((t) => !t.closed && t.unreadByAdmin).length
+        );
+        setAdminOpenChatReports(
+          repList.filter((r) => r.status === "open").length
         );
         if (trlRep) {
           setAdminActiveTrials(trlRep.activeCount);
@@ -3215,6 +3241,47 @@ export function Sidebar({
               </div>
             </div>
 
+            {/* 16+ RABBIT MESSENGER LAUNCHER (Strictly hidden for under-16 & Kids Safe Mode) */}
+            {userChatAllowed && (
+              <div data-tour="sidebar-messenger" className="pt-1 w-full box-border">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCloseSidebar();
+                    triggerOpenUserChat({ initialTab: "chats" });
+                  }}
+                  className={`w-full max-w-full overflow-hidden rounded-2xl border p-3 text-left transition-all duration-200 hover:brightness-110 active:scale-[0.99] cursor-pointer focus:outline-none focus:ring-2 ${tokens.highlightCard} ${tokens.focusRing}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border text-base ${tokens.referralIcon}`}
+                      >
+                        💬
+                      </span>
+                      <div className="min-w-0">
+                        <p className={`text-xs font-black truncate ${tokens.accentText}`}>
+                          Rabbit Messenger (16+)
+                        </p>
+                        <p className={`text-[10px] font-semibold truncate ${tokens.mutedText}`}>
+                          Watch Buddy Friends • Safe Text Chat
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-black ${
+                        unreadUserChatCount > 0
+                          ? "bg-red-600 border-red-300/70 text-white animate-pulse"
+                          : tokens.referralPill
+                      }`}
+                    >
+                      {unreadUserChatCount > 0 ? `${unreadUserChatCount} New` : "Open ↗"}
+                    </span>
+                  </div>
+                </button>
+              </div>
+            )}
+
             {/* REFER FRIENDS & EARN CASH LAUNCHER (Theme-Matched) */}
             <div data-tour="sidebar-referrals" className="pt-2 w-full box-border">
               <button
@@ -3260,19 +3327,31 @@ export function Sidebar({
                   type="button"
                   onClick={() => {
                     handleCloseSidebar();
-                    triggerOpenAdminUnifiedInbox("chats");
+                    triggerOpenAdminUnifiedInbox(
+                      (adminOpenChatReports > 0 && adminUnreadChats === 0
+                        ? "reports"
+                        : "chats") as any
+                    );
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white transition hover:scale-[1.02] active:scale-95 cursor-pointer ${tokens.highlightCard}`}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white transition hover:scale-[1.02] active:scale-95 cursor-pointer ${
+                    adminOpenChatReports > 0
+                      ? "bg-red-950/85 border-red-400/75 shadow-[0_0_18px_rgba(239,68,68,0.35)]"
+                      : tokens.highlightCard
+                  }`}
                 >
                   <span className="truncate">📥 Admin Command Inbox</span>
                   <span
                     className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black ${
-                      adminUnreadChats > 0
+                      adminUnreadChats + adminOpenChatReports > 0
                         ? "bg-red-600 text-white animate-pulse"
                         : "bg-black/65 text-zinc-200 border border-white/15"
                     }`}
                   >
-                    {adminUnreadChats > 0 ? `${adminUnreadChats} Unread` : "Open ↗"}
+                    {adminOpenChatReports > 0
+                      ? `🚨 ${adminOpenChatReports} Report${adminOpenChatReports === 1 ? "" : "s"}`
+                      : adminUnreadChats > 0
+                        ? `${adminUnreadChats} Unread`
+                        : "Open ↗"}
                   </span>
                 </button>
 
