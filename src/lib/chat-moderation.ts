@@ -148,6 +148,18 @@ export function isUserChatAllowed(): boolean {
 }
 
 /**
+ * Controls whether Chat launch buttons (Floating button, Footer, Sidebar) appear.
+ * - Strictly HIDES Chat for Kids Safe Mode, under-16 profiles, and under-18 chat removals.
+ * - ALLOWS authenticated Web/App users whose age hasn't been entered yet (`age_missing`)
+ *   to see the Chat button so they can complete the 1-time 16+ Age Confirmation inside
+ *   Rabbit Messenger (fixing Web accounts like Bugs that skipped ActivationModal).
+ */
+export function isUserChatLauncherVisible(): boolean {
+  const st = getUserChatAgeStatus();
+  return st.allowed || st.reason === "age_missing";
+}
+
+/**
  * Immediately enforces under-18 chat removal:
  * 1. Overwrites `rabtv_user_age` to the exact age admitted in chat
  * 2. Locks Community Chat via `rabtv_chat_underage_removed_v1`
