@@ -40,6 +40,23 @@ import {
   type CommunityReview,
   type WatchBuddyThread,
 } from "@/lib/community-service";
+import {
+  isUserChatAllowed,
+  isUserChatLauncherVisible,
+  moderateCommunityText,
+} from "@/lib/chat-moderation";
+import {
+  triggerOpenUserChat,
+  toggleWatchBuddy,
+  sendUserChatMessage,
+  blockChatUserImmediately,
+  fetchUserChatNetwork,
+  fetchGlobalUserDirectory,
+  getMyChatIdentity,
+  USER_CHAT_UPDATED_EVENT,
+  type NetworkUserProfile,
+  type ChatMediaContext,
+} from "@/lib/user-chat-service";
 
 // =============================================================================
 // COMMITTED COMMUNITY PAGE IMAGE ASSETS (5 DEDICATED + REUSED CROSS-PAGE PLATES)
@@ -74,6 +91,8 @@ const IMG_INPUT_BAR =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-input-bar-background.jpg";
 const IMG_STAT_CARD =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-stat-card-background.jpg";
+
+const MY_LIST_STORAGE_KEY = "rabtv_my_list";
 
 const TAGLINE_STARTERS = [
   "90s Sci-Fi & Mystery Buff",
@@ -191,12 +210,6 @@ const COMMUNITY_PAGE_STYLES = `
     display: block;
   }
 
-  /* =========================================================================
-     PIXEL-PRECISE 9-SLICE ARMORED CONTAINERS (ZERO BORDER STRETCHING!)
-     Outer rails stay a locked pixel thickness regardless of card height,
-     guaranteeing 100% of text sits inside the dark center bay + extra cushion.
-     ========================================================================= */
-
   .rabtv-club-plate {
     position: relative;
     overflow: hidden;
@@ -229,7 +242,6 @@ const COMMUNITY_PAGE_STYLES = `
     z-index: 1;
   }
 
-  /* GPU-Safe Stat Cards (Movies Watched / Shows Watched) */
   .rabtv-club-stat {
     position: relative;
     overflow: hidden;
@@ -253,7 +265,6 @@ const COMMUNITY_PAGE_STYLES = `
     z-index: 0;
   }
 
-  /* GPU-Safe 21:9 Movie Club Section Banner */
   .rabtv-club-section-banner {
     position: relative;
     width: 100%;
@@ -289,7 +300,6 @@ const COMMUNITY_PAGE_STYLES = `
     z-index: 0;
   }
 
-  /* Empty State Underground Lounge Panel */
   .rabtv-club-empty {
     position: relative;
     overflow: hidden;
@@ -329,7 +339,6 @@ const COMMUNITY_PAGE_STYLES = `
     z-index: 1;
   }
 
-  /* GPU-Safe 4:1 Navigation Tab Plates (Zero Side-Clamp Clipping on Projector/TV) */
   .rabtv-club-tab {
     position: relative;
     overflow: hidden;
@@ -374,7 +383,6 @@ const COMMUNITY_PAGE_STYLES = `
     z-index: 0;
   }
 
-  /* GPU-Safe Armored Input Housing (Typed Text & Placeholders Never Touch Side Clamps!) */
   .rabtv-club-input-shell {
     position: relative;
     overflow: hidden;
@@ -422,7 +430,6 @@ const COMMUNITY_PAGE_STYLES = `
     }
   }
 
-  /* Universal Armored Image Buttons with Generous Clamp-Safe Side Padding */
   .rabtv-club-btn {
     position: relative;
     overflow: hidden;
@@ -516,10 +523,64 @@ type BuffSort = "match" | "watched" | "recent";
 type BuddyFilter = "all" | "pending" | "active";
 type ReviewFilter = "all" | "liked" | "disliked" | "top" | "movie" | "tv";
 
+interface MemberActionHubTarget {
+  profile: CommunityProfile;
+  resolvedChatUserId: string;
+  mediaContext?: ChatMediaContext;
+  featuredTitle?: {
+    mediaId: string;
+    mediaType: "movie" | "tv";
+    title: string;
+    posterPath: string | null;
+  };
+}
+
 function sanitizeInputText(raw: string, maxLen: number): string {
   return String(raw || "")
     .replace(/[\u0000-\u001F\u007F<>]/g, "")
     .slice(0, maxLen);
+}
+
+function saveTitleToMyWatchLater(item: {
+  mediaId: string;
+  mediaType: "movie" | "tv";
+  title: string;
+  posterPath?: string | null;
+}): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = localStorage.getItem(MY_LIST_STORAGE_KEY);
+    const list: any[] = raw ? JSON.parse(raw) : [];
+    const cleanId = String(item.mediaId).replace(/^(movie|tv)-/i, "");
+    const prefixedId = `${item.mediaType}-${cleanId}`;
+    const already = list.some(
+      (x) =>
+        String(x?.id || "").replace(/^(movie|tv)-/i, "") === cleanId ||
+        String(x?.title || "").trim().toLowerCase() === item.title.trim().toLowerCase()
+    );
+    if (already) return false;
+
+    const image = item.posterPath
+      ? item.posterPath.startsWith("http")
+        ? item.posterPath
+        : `https://image.tmdb.org/t/p/w500${item.posterPath}`
+      : "/placeholder.png";
+
+    list.unshift({
+      id: prefixedId,
+      title: item.title,
+      image,
+      href: `/details?id=${cleanId}&type=${item.mediaType}`,
+      genre: item.mediaType.toUpperCase(),
+      mediaType: item.mediaType,
+      addedAt: Date.now(),
+    });
+    localStorage.setItem(MY_LIST_STORAGE_KEY, JSON.stringify(list));
+    window.dispatchEvent(new Event("rabtv_catalog_updated"));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function getCinemaRank(totalWatched: number): { label: string; tier: string } {
@@ -641,10 +702,6 @@ const ClubSectionBanner = memo(function ClubSectionBanner({
   );
 });
 
-/**
- * Isolated uncontrolled LTR search input so Android WebView never flips typing
- * when filtering Movie Buffs, Reviews, or Invite Movies.
- */
 const ClubInlineSearch = memo(function ClubInlineSearch({
   placeholder,
   onChange,
@@ -807,6 +864,9 @@ function CommunityPage() {
   );
   const [largeButtons, setLargeButtons] = useState(() => getLargeButtons());
   const [kidsLocked, setKidsLocked] = useState(() => isCommunityAccessLocked());
+  const [chatVisible, setChatVisible] = useState<boolean>(() =>
+    isUserChatLauncherVisible()
+  );
   const [remoteBranding, setRemoteBranding] = useState<BrandingAndFlagsConfig>(
     () => getCachedBrandingConfig()
   );
@@ -835,6 +895,14 @@ function CommunityPage() {
   const [blockedIds, setBlockedIds] = useState<string[]>(() =>
     getBlockedPublicIds()
   );
+
+  // Messenger Integration: Friends Set + Global Directory Map + Unified Clickable Member Action Hub!
+  const [messengerBuddies, setMessengerBuddies] = useState<Set<string>>(() => new Set());
+  const [globalDirUsers, setGlobalDirUsers] = useState<NetworkUserProfile[]>([]);
+  const [memberActionTarget, setMemberActionTarget] =
+    useState<MemberActionHubTarget | null>(null);
+  const [watchLaterInviteTitle, setWatchLaterInviteTitle] = useState("");
+  const [watchLaterInviteBusy, setWatchLaterInviteBusy] = useState(false);
 
   // Directory, Buddy & Review Filters (zero extra network calls — instant local filtering!)
   const [buffSearch, setBuffSearch] = useState<string>("");
@@ -877,15 +945,18 @@ function CommunityPage() {
     };
   }, []);
 
-  // Escape closes Watch Together modal cleanly on TV remotes / keyboards
+  // Escape closes modals cleanly on TV remotes / keyboards
   useEffect(() => {
-    if (!inviteTarget) return;
+    if (!inviteTarget && !memberActionTarget) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setInviteTarget(null);
+      if (e.key === "Escape") {
+        if (inviteTarget) setInviteTarget(null);
+        else if (memberActionTarget) setMemberActionTarget(null);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [inviteTarget]);
+  }, [inviteTarget, memberActionTarget]);
 
   const showToast = useCallback((ok: boolean, text: string) => {
     setToast({ ok, text });
@@ -894,6 +965,22 @@ function CommunityPage() {
       if (isMountedRef.current) setToast(null);
       toastTimerRef.current = null;
     }, 3500);
+  }, []);
+
+  const syncMessengerDirectoryAndFriends = useCallback(async (force = false) => {
+    if (!isUserChatAllowed()) return;
+    try {
+      const net = await fetchUserChatNetwork({ force, maxAgeMs: 18_000 });
+      if (!isMountedRef.current) return;
+      const me = getMyChatIdentity();
+      setMessengerBuddies(new Set(net.doc.users[me.userId]?.buddies || []));
+      const dir = await fetchGlobalUserDirectory({ force, existingDoc: net.doc });
+      if (isMountedRef.current) {
+        setGlobalDirUsers(dir);
+      }
+    } catch {
+      // non-fatal
+    }
   }, []);
 
   const refreshAll = useCallback(async (force = false) => {
@@ -910,10 +997,11 @@ function CommunityPage() {
       setThreads(bList);
       setBlockedIds(getBlockedPublicIds());
       setVibePreview(computeMyPublicVibePreview());
+      void syncMessengerDirectoryAndFriends(force);
     } finally {
       if (isMountedRef.current) setLoading(false);
     }
-  }, []);
+  }, [syncMessengerDirectoryAndFriends]);
 
   useEffect(() => {
     const syncSettings = () => {
@@ -921,6 +1009,7 @@ function CommunityPage() {
       setIsLowRam(getHardwareLimits().effectiveMode === "low");
       setLargeButtons(getLargeButtons());
       setKidsLocked(isCommunityAccessLocked());
+      setChatVisible(isUserChatLauncherVisible());
       setMyMascot(getActiveMascotBadge());
       setIdentity(getLocalCommunityIdentity());
       setVibePreview(computeMyPublicVibePreview());
@@ -935,23 +1024,182 @@ function CommunityPage() {
     syncSettings();
     void refreshAll(false);
 
+    const onChatUpdate = () => void syncMessengerDirectoryAndFriends(false);
+
     window.addEventListener("rabtv_settings_updated", syncSettings);
     window.addEventListener("rabtv_ram_mode_updated", syncSettings);
     window.addEventListener(MASCOT_UPDATED_EVENT, syncSettings);
     window.addEventListener(COMMUNITY_UPDATED_EVENT, syncSettings);
     window.addEventListener(ADMIN_STORE_UPDATED_EVENT, syncSettings);
+    window.addEventListener(USER_CHAT_UPDATED_EVENT, onChatUpdate);
     return () => {
       window.removeEventListener("rabtv_settings_updated", syncSettings);
       window.removeEventListener("rabtv_ram_mode_updated", syncSettings);
       window.removeEventListener(MASCOT_UPDATED_EVENT, syncSettings);
       window.removeEventListener(COMMUNITY_UPDATED_EVENT, syncSettings);
       window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, syncSettings);
+      window.removeEventListener(USER_CHAT_UPDATED_EVENT, onChatUpdate);
     };
-  }, [refreshAll]);
+  }, [refreshAll, syncMessengerDirectoryAndFriends]);
 
   const isCommunityReadOnly = Boolean(remoteBranding.panicReadOnlyCommunity);
   const isMuted = enforcement?.type === "mute";
   const isShadowBanned = enforcement?.type === "shadow_ban";
+
+  /**
+   * Resolves a Movie Club member to their canonical Messenger/Web `userId`
+   * (e.g. matching `Bugz` -> `web_bugz`) so DMs & Friend links stay unified across devices!
+   */
+  const resolveCanonicalChatUserId = useCallback(
+    (publicId: string, handle: string): string => {
+      const cleanHandle = handle.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+      const matched = globalDirUsers.find((u) => {
+        if (u.userId === publicId || u.mergedIds?.includes(publicId)) return true;
+        const uKey = (u.username || u.displayName || "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "");
+        return Boolean(cleanHandle && uKey && uKey === cleanHandle);
+      });
+      return matched?.userId || publicId;
+    },
+    [globalDirUsers]
+  );
+
+  const openMemberActionHub = useCallback(
+    (
+      profOrStub: {
+        publicId: string;
+        handle: string;
+        mascot: string;
+        fullProfile?: CommunityProfile | null;
+      },
+      options?: {
+        mediaContext?: ChatMediaContext;
+        featuredTitle?: {
+          mediaId: string;
+          mediaType: "movie" | "tv";
+          title: string;
+          posterPath: string | null;
+        };
+      }
+    ) => {
+      if (!profOrStub.publicId || profOrStub.publicId === identity.publicId) return;
+      const full =
+        profOrStub.fullProfile ||
+        profiles.find((p) => p.publicId === profOrStub.publicId) || {
+          publicId: profOrStub.publicId,
+          handle: profOrStub.handle,
+          mascot: profOrStub.mascot || "🐰",
+          bio: "",
+          topGenreVibe: "Movie Buff",
+          moviesWatched: 0,
+          showsWatched: 0,
+          isPublic: true,
+          showWatchedList: false,
+          recentWatched: [],
+          updatedAt: Date.now(),
+        };
+
+      const resolvedChatUserId = resolveCanonicalChatUserId(
+        full.publicId,
+        full.handle
+      );
+      setWatchLaterInviteTitle(options?.featuredTitle?.title || "");
+      setMemberActionTarget({
+        profile: full,
+        resolvedChatUserId,
+        mediaContext: options?.mediaContext,
+        featuredTitle: options?.featuredTitle,
+      });
+    },
+    [identity.publicId, profiles, resolveCanonicalChatUserId]
+  );
+
+  const handleToggleMessengerFriend = async (
+    targetChatId: string,
+    displayName: string,
+    mascot: string
+  ) => {
+    if (!isUserChatAllowed()) {
+      if (isUserChatLauncherVisible()) {
+        triggerOpenUserChat({ initialTab: "network" });
+      }
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await toggleWatchBuddy(targetChatId, {
+        displayName,
+        username: displayName,
+        mascot,
+      });
+      if (!isMountedRef.current) return;
+      if (res.ok) {
+        setMessengerBuddies((prev) => {
+          const next = new Set(prev);
+          if (res.isBuddy) next.add(targetChatId);
+          else next.delete(targetChatId);
+          return next;
+        });
+        showToast(
+          true,
+          res.isBuddy
+            ? `⭐ Added ${displayName} as a Friend in Movie Club & Messenger!`
+            : `Removed ${displayName} from Friends.`
+        );
+      } else {
+        showToast(false, "Could not update friend status.");
+      }
+    } finally {
+      if (isMountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleSendWatchLaterMessengerInvite = async (target: MemberActionHubTarget) => {
+    const title = watchLaterInviteTitle.trim();
+    if (!title || watchLaterInviteBusy) return;
+    if (!isUserChatAllowed()) {
+      setMemberActionTarget(null);
+      triggerOpenUserChat({
+        targetUserId: target.resolvedChatUserId,
+        targetUserName: target.profile.handle,
+        targetMascot: target.profile.mascot,
+        mediaContext: { title },
+      });
+      return;
+    }
+
+    setWatchLaterInviteBusy(true);
+    try {
+      const res = await sendUserChatMessage({
+        targetUserId: target.resolvedChatUserId,
+        targetUserName: target.profile.handle,
+        targetMascot: target.profile.mascot,
+        rawText: `🍿 Movie Club Watch Later Invite: Want to watch "${title}" together later?`,
+        mediaContext: {
+          title,
+          mediaId: target.featuredTitle?.mediaId,
+          mediaType: target.featuredTitle?.mediaType,
+        },
+      });
+      if (!isMountedRef.current) return;
+      if (!res.ok) {
+        showToast(false, res.error || "Could not send Watch Later invite.");
+        return;
+      }
+      setWatchLaterInviteTitle("");
+      setMemberActionTarget(null);
+      showToast(true, `🍿 Sent Watch Later invite to ${target.profile.handle}!`);
+      triggerOpenUserChat({
+        targetUserId: target.resolvedChatUserId,
+        targetUserName: target.profile.handle,
+        targetMascot: target.profile.mascot,
+        mediaContext: { title },
+      });
+    } finally {
+      if (isMountedRef.current) setWatchLaterInviteBusy(false);
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -971,13 +1219,20 @@ function CommunityPage() {
       showToast(true, "✓ Public Movie-Buff Card saved!");
       return;
     }
+    const cleanHandle = sanitizeInputText(
+      handleRef.current?.value || identity.publicHandle,
+      20
+    ).trim();
+    const cleanBio = sanitizeInputText(bioRef.current?.value || "", 140).trim();
+    if (cleanBio) {
+      const mod = moderateCommunityText(cleanBio);
+      if (!mod.allowed) {
+        showToast(false, mod.reason || "Tagline blocked by safety filter.");
+        return;
+      }
+    }
     setBusy(true);
     try {
-      const cleanHandle = sanitizeInputText(
-        handleRef.current?.value || identity.publicHandle,
-        20
-      ).trim();
-      const cleanBio = sanitizeInputText(bioRef.current?.value || "", 140).trim();
       const res = await saveAndPublishMyProfile({
         publicHandle: cleanHandle,
         bio: cleanBio,
@@ -1043,12 +1298,19 @@ function CommunityPage() {
       showToast(true, `🤝 Sent Watch Buddy invite to ${target.handle}!`);
       return;
     }
+    const cleanNote = sanitizeInputText(
+      inviteNoteRef.current?.value || "",
+      160
+    ).trim();
+    if (cleanNote) {
+      const mod = moderateCommunityText(cleanNote);
+      if (!mod.allowed) {
+        showToast(false, mod.reason || "Note blocked by safety filter.");
+        return;
+      }
+    }
     setBusy(true);
     try {
-      const cleanNote = sanitizeInputText(
-        inviteNoteRef.current?.value || "",
-        160
-      ).trim();
       const res = await sendWatchBuddyRequest({
         toProfile: target,
         mediaId: movie.mediaId,
@@ -1120,6 +1382,13 @@ function CommunityPage() {
     const raw = quickText ?? chatInputRef.current?.value ?? "";
     const clean = sanitizeInputText(raw, 360).trim();
     if (!clean) return;
+
+    const mod = moderateCommunityText(clean);
+    if (!mod.allowed) {
+      showToast(false, mod.reason || "Message blocked by RABBiT TV Safety Filter.");
+      return;
+    }
+
     if (isShadowBanned) {
       if (!quickText && chatInputRef.current) chatInputRef.current.value = "";
       showToast(true, "✓ Message sent!");
@@ -1129,7 +1398,7 @@ function CommunityPage() {
     try {
       const res = await sendBuddyThreadMessage(
         threadId,
-        clean,
+        mod.cleanedText,
         quickText ? false : chatSpoiler
       );
       if (!isMountedRef.current) return;
@@ -1269,6 +1538,11 @@ function CommunityPage() {
     return dedup.filter((m) => m.title.toLowerCase().includes(q));
   }, [inviteTarget, vibePreview.recentWatched, inviteMovieSearch]);
 
+  const targetMatch = useMemo(() => {
+    if (!memberActionTarget) return null;
+    return computeTasteMatch(vibePreview, memberActionTarget.profile);
+  }, [memberActionTarget, vibePreview]);
+
   return (
     <main
       className={`min-h-screen w-full max-w-full ${tokens.pageBg} text-white px-2.5 sm:px-6 py-4 pb-16 relative rounded-3xl overflow-x-clip`}
@@ -1298,14 +1572,27 @@ function CommunityPage() {
             </ClubArmoredBtn>
           </Link>
 
-          <ClubArmoredBtn
-            variant="idle"
-            disabled={loading}
-            onClick={() => void refreshAll(true)}
-            className="relative z-10 rounded-full py-2 text-xs whitespace-nowrap"
-          >
-            ↻ {loading ? "Sync…" : "Refresh"}
-          </ClubArmoredBtn>
+          <div className="relative z-10 flex items-center gap-2">
+            {chatVisible && !kidsLocked && (
+              <ClubArmoredBtn
+                variant="primary"
+                compact
+                onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
+                className="rounded-full py-2 text-xs whitespace-nowrap"
+              >
+                💬 Messenger
+              </ClubArmoredBtn>
+            )}
+            <ClubArmoredBtn
+              variant="idle"
+              compact
+              disabled={loading}
+              onClick={() => void refreshAll(true)}
+              className="rounded-full py-2 text-xs whitespace-nowrap"
+            >
+              ↻ {loading ? "Sync…" : "Refresh"}
+            </ClubArmoredBtn>
+          </div>
         </div>
 
         {/* Split Hero Card: 100% Unobstructed Town Artwork Above + Clean Identity & 4-Tab Bar Below */}
@@ -1344,12 +1631,22 @@ function CommunityPage() {
                     RABBiT TV Movie Club
                   </h1>
                   <p className={`text-[11px] sm:text-xs leading-snug mt-0.5 ${tokens.subMuted}`}>
-                    Anonymous movie-buff cards • Moderated reviews & Watch Buddies
+                    Tap any member&apos;s name to launch Messenger Chat, Add Friend, or Watch Later
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                {chatVisible && !kidsLocked && (
+                  <ClubArmoredBtn
+                    variant="primary"
+                    compact
+                    onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
+                    className="py-1.5 text-[10.5px] whitespace-nowrap"
+                  >
+                    💬 Open Messenger
+                  </ClubArmoredBtn>
+                )}
                 <span
                   className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider ${tokens.badge}`}
                 >
@@ -1525,7 +1822,7 @@ function CommunityPage() {
                   </p>
                 </div>
 
-                {/* Public Handle Input (9-sliced with 28px/32px inner side clearance) */}
+                {/* Public Handle Input */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label
@@ -1594,7 +1891,7 @@ function CommunityPage() {
                     />
                   </div>
 
-                  {/* One-Tap Tagline Presets (Great for TV Remotes) */}
+                  {/* One-Tap Tagline Presets */}
                   <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pt-0.5 pb-0.5">
                     {TAGLINE_STARTERS.map((preset) => (
                       <button
@@ -1655,7 +1952,6 @@ function CommunityPage() {
                   </label>
                 </div>
 
-                {/* Primary Save CTA (Generous Side Clearance — Zero Bevel Touching) */}
                 <ClubArmoredBtn
                   type="submit"
                   variant="primary"
@@ -1688,7 +1984,7 @@ function CommunityPage() {
               </div>
             </form>
 
-            {/* Live Public Card Preview (9-Sliced — Top & Bottom Rails NEVER Overlap Content!) */}
+            {/* Live Public Card Preview */}
             <div className={`rabtv-club-plate rounded-3xl border ${tokens.panel}`}>
               <div className="rabtv-club-9slice-card" aria-hidden="true" />
               <div className="rabtv-club-plate-scrim" aria-hidden="true" />
@@ -1932,6 +2228,12 @@ function CommunityPage() {
                   const profRank = getCinemaRank(
                     prof.moviesWatched + prof.showsWatched
                   );
+                  const resolvedId = resolveCanonicalChatUserId(
+                    prof.publicId,
+                    prof.handle
+                  );
+                  const isFriend = messengerBuddies.has(resolvedId);
+
                   return (
                     <div
                       key={prof.publicId}
@@ -1942,17 +2244,37 @@ function CommunityPage() {
 
                       <div className="relative z-10 flex flex-col justify-between gap-3.5 h-full text-left">
                         <div className="space-y-2.5">
-                          <div className="flex items-center gap-3">
+                          {/* CLICKABLE USER NAME & AVATAR -> OPENS UNIFIED MEMBER ACTION HUB */}
+                          <button
+                            type="button"
+                            disabled={isMe}
+                            onClick={() =>
+                              openMemberActionHub({
+                                publicId: prof.publicId,
+                                handle: prof.handle,
+                                mascot: prof.mascot,
+                                fullProfile: prof,
+                              })
+                            }
+                            title={
+                              isMe
+                                ? "Your public card"
+                                : `Click to chat, add friend, or watch later with ${prof.handle}`
+                            }
+                            className={`w-full flex items-center gap-3 text-left group ${
+                              isMe ? "cursor-default" : "cursor-pointer"
+                            }`}
+                          >
                             <MascotAvatar
                               mascot={prof.mascot}
                               size="lg"
                               rounded="full"
-                              className="h-12 w-12 shrink-0 overflow-hidden [&_img]:w-full [&_img]:h-full [&_img]:object-cover"
+                              className="h-12 w-12 shrink-0 overflow-hidden [&_img]:w-full [&_img]:h-full [&_img]:object-cover group-hover:scale-105 transition"
                               alt={prof.handle}
                             />
                             <div className="min-w-0 flex-1">
-                              <h3 className="text-sm font-black text-white truncate">
-                                {prof.handle} {isMe ? "(You)" : ""}
+                              <h3 className="text-sm font-black text-white truncate group-hover:text-cyan-300 transition">
+                                {prof.handle} {isMe ? "(You)" : isFriend ? "⭐" : "▾"}
                               </h3>
                               <div className="flex items-center flex-wrap gap-1 mt-0.5">
                                 <span
@@ -1967,7 +2289,7 @@ function CommunityPage() {
                                 )}
                               </div>
                             </div>
-                          </div>
+                          </button>
 
                           {prof.bio && (
                             <p className={`text-xs leading-relaxed ${tokens.muted}`}>
@@ -2010,51 +2332,50 @@ function CommunityPage() {
 
                         {!isMe && (
                           <div
-                            className={`flex items-center gap-2 pt-3 border-t ${tokens.divider}`}
+                            className={`flex flex-wrap items-center gap-1.5 pt-3 border-t ${tokens.divider}`}
                           >
+                            {chatVisible && (
+                              <ClubArmoredBtn
+                                variant="primary"
+                                compact
+                                onClick={() =>
+                                  triggerOpenUserChat({
+                                    targetUserId: resolvedId,
+                                    targetUserName: prof.handle,
+                                    targetMascot: prof.mascot,
+                                  })
+                                }
+                                className="flex-1 py-2 text-[10.5px] whitespace-nowrap"
+                              >
+                                💬 Chat
+                              </ClubArmoredBtn>
+                            )}
                             <ClubArmoredBtn
-                              variant="primary"
+                              variant={isFriend ? "active" : "idle"}
+                              compact
+                              disabled={busy}
+                              onClick={() =>
+                                void handleToggleMessengerFriend(
+                                  resolvedId,
+                                  prof.handle,
+                                  prof.mascot
+                                )
+                              }
+                              className="py-2 text-[10.5px] whitespace-nowrap"
+                            >
+                              {isFriend ? "★ Friend" : "+ Friend"}
+                            </ClubArmoredBtn>
+                            <ClubArmoredBtn
+                              variant="idle"
+                              compact
                               onClick={() => {
                                 setInviteMovieSearch("");
                                 setInviteTarget(prof);
                               }}
-                              className="flex-1 py-2 text-[11px] whitespace-nowrap"
+                              title="Pick a movie to watch together"
+                              className="py-2 text-[10.5px] whitespace-nowrap"
                             >
-                              Watch Together
-                            </ClubArmoredBtn>
-                            <ClubArmoredBtn
-                              variant="danger"
-                              compact
-                              onClick={async () => {
-                                const r = await reportCommunityItem(
-                                  "profile",
-                                  prof.publicId
-                                );
-                                showToast(
-                                  r.ok,
-                                  r.ok
-                                    ? "🚩 Profile reported."
-                                    : r.error || "Failed."
-                                );
-                              }}
-                              title="Report profile"
-                              ariaLabel="Report profile"
-                              className="py-2 text-[11px] shrink-0"
-                            >
-                              🚩
-                            </ClubArmoredBtn>
-                            <ClubArmoredBtn
-                              variant="danger"
-                              compact
-                              onClick={() => {
-                                blockCommunityUser(prof.publicId);
-                                showToast(true, `🚫 Blocked ${prof.handle}.`);
-                              }}
-                              title="Block user"
-                              ariaLabel="Block user"
-                              className="py-2 text-[11px] shrink-0"
-                            >
-                              🚫
+                              🍿 Watch
                             </ClubArmoredBtn>
                           </div>
                         )}
@@ -2134,6 +2455,7 @@ function CommunityPage() {
                 <div className="space-y-3">
                   {filteredThreads.map((t) => {
                     const isIncoming = t.toId === identity.publicId;
+                    const peerId = isIncoming ? t.fromId : t.toId;
                     const peerHandle = isIncoming ? t.fromHandle : t.toHandle;
                     const peerMascot = isIncoming ? t.fromMascot : t.toMascot;
                     const isSelected = activeThreadId === t.threadId;
@@ -2152,7 +2474,33 @@ function CommunityPage() {
 
                         <div className="relative z-10 space-y-3 text-left">
                           <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2.5 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openMemberActionHub(
+                                  {
+                                    publicId: peerId,
+                                    handle: peerHandle,
+                                    mascot: peerMascot,
+                                  },
+                                  {
+                                    mediaContext: {
+                                      title: t.title,
+                                      mediaId: t.mediaId,
+                                      mediaType: t.mediaType,
+                                    },
+                                    featuredTitle: {
+                                      mediaId: t.mediaId,
+                                      mediaType: t.mediaType,
+                                      title: t.title,
+                                      posterPath: t.posterPath || null,
+                                    },
+                                  }
+                                )
+                              }
+                              title={`Open Chat, Add Friend & Watch Later options for ${peerHandle}`}
+                              className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                            >
                               <MascotAvatar
                                 mascot={peerMascot}
                                 size="sm"
@@ -2166,8 +2514,8 @@ function CommunityPage() {
                                 </p>
                                 <p className={`text-[10px] truncate ${tokens.subMuted}`}>
                                   with{" "}
-                                  <strong className={tokens.accent}>
-                                    {peerHandle}
+                                  <strong className={`${tokens.accent} group-hover:underline`}>
+                                    {peerHandle} ▾
                                   </strong>{" "}
                                   •{" "}
                                   {t.status === "pending"
@@ -2177,7 +2525,7 @@ function CommunityPage() {
                                     : `${t.messages.length} msgs`}
                                 </p>
                               </div>
-                            </div>
+                            </button>
 
                             <ClubArmoredBtn
                               variant="idle"
@@ -2237,13 +2585,39 @@ function CommunityPage() {
                               </ClubArmoredBtn>
                             </div>
                           ) : t.status === "accepted" ? (
-                            <ClubArmoredBtn
-                              variant="primary"
-                              onClick={() => setActiveThreadId(t.threadId)}
-                              className="w-full py-2 text-xs whitespace-nowrap"
-                            >
-                              Open Chat ({t.messages.length})
-                            </ClubArmoredBtn>
+                            <div className="flex items-center gap-2">
+                              <ClubArmoredBtn
+                                variant="primary"
+                                onClick={() => setActiveThreadId(t.threadId)}
+                                className="flex-1 py-2 text-xs whitespace-nowrap"
+                              >
+                                Open Thread ({t.messages.length})
+                              </ClubArmoredBtn>
+                              {chatVisible && (
+                                <ClubArmoredBtn
+                                  variant="idle"
+                                  compact
+                                  onClick={() =>
+                                    triggerOpenUserChat({
+                                      targetUserId: resolveCanonicalChatUserId(
+                                        peerId,
+                                        peerHandle
+                                      ),
+                                      targetUserName: peerHandle,
+                                      targetMascot: peerMascot,
+                                      mediaContext: {
+                                        title: t.title,
+                                        mediaId: t.mediaId,
+                                        mediaType: t.mediaType,
+                                      },
+                                    })
+                                  }
+                                  className="py-2 text-xs whitespace-nowrap shrink-0"
+                                >
+                                  💬 DM
+                                </ClubArmoredBtn>
+                              )}
+                            </div>
                           ) : null}
                         </div>
                       </div>
@@ -2267,12 +2641,40 @@ function CommunityPage() {
                           <h3 className="text-sm font-black text-white truncate">
                             {activeThread.title}
                           </h3>
-                          <p className={`text-[10px] ${tokens.subMuted}`}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const peerIsFrom =
+                                activeThread.fromId !== identity.publicId;
+                              openMemberActionHub(
+                                {
+                                  publicId: peerIsFrom
+                                    ? activeThread.fromId
+                                    : activeThread.toId,
+                                  handle: peerIsFrom
+                                    ? activeThread.fromHandle
+                                    : activeThread.toHandle,
+                                  mascot: peerIsFrom
+                                    ? activeThread.fromMascot
+                                    : activeThread.toMascot,
+                                },
+                                {
+                                  mediaContext: {
+                                    title: activeThread.title,
+                                    mediaId: activeThread.mediaId,
+                                    mediaType: activeThread.mediaType,
+                                  },
+                                }
+                              );
+                            }}
+                            className={`text-[10.5px] font-bold hover:underline cursor-pointer ${tokens.accent}`}
+                          >
                             Chat with{" "}
                             {activeThread.fromId === identity.publicId
                               ? activeThread.toHandle
-                              : activeThread.fromHandle}
-                          </p>
+                              : activeThread.fromHandle}{" "}
+                            ▾
+                          </button>
                         </div>
                         <ClubArmoredBtn
                           variant="primary"
@@ -2513,6 +2915,10 @@ function CommunityPage() {
                   const hidden =
                     rev.isSpoiler && !revealedSpoilers.has(rev.reviewId);
                   const isMine = rev.authorId === identity.publicId;
+                  const resolvedAuthorId = resolveCanonicalChatUserId(
+                    rev.authorId,
+                    rev.authorHandle
+                  );
 
                   return (
                     <div
@@ -2541,17 +2947,58 @@ function CommunityPage() {
                           </span>
                         </div>
 
+                        {/* CLICKABLE REVIEWER NAME & AVATAR -> LAUNCHES UNIFIED MEMBER ACTION HUB */}
                         <div className="flex items-center gap-2 text-[11px] flex-wrap">
-                          <MascotAvatar
-                            mascot={rev.authorMascot}
-                            size="sm"
-                            rounded="full"
-                            className="h-6 w-6 shrink-0 overflow-hidden [&_img]:w-full [&_img]:h-full [&_img]:object-cover"
-                            alt={rev.authorHandle}
-                          />
-                          <span className={`font-extrabold ${tokens.accent}`}>
-                            {rev.authorHandle} {isMine ? "(You)" : ""}
-                          </span>
+                          <button
+                            type="button"
+                            disabled={isMine}
+                            onClick={() =>
+                              openMemberActionHub(
+                                {
+                                  publicId: rev.authorId,
+                                  handle: rev.authorHandle,
+                                  mascot: rev.authorMascot,
+                                },
+                                {
+                                  mediaContext: {
+                                    title: rev.title,
+                                    mediaId: rev.mediaId,
+                                    mediaType: rev.mediaType,
+                                    commentSnippet: rev.comment?.slice(0, 120),
+                                  },
+                                  featuredTitle: {
+                                    mediaId: rev.mediaId,
+                                    mediaType: rev.mediaType,
+                                    title: rev.title,
+                                    posterPath: rev.posterPath || null,
+                                  },
+                                }
+                              )
+                            }
+                            title={
+                              isMine
+                                ? "Your review"
+                                : `Click ${rev.authorHandle} to Chat, Add Friend, or Watch Later`
+                            }
+                            className={`inline-flex items-center gap-1.5 group ${
+                              isMine ? "cursor-default" : "cursor-pointer"
+                            }`}
+                          >
+                            <MascotAvatar
+                              mascot={rev.authorMascot}
+                              size="sm"
+                              rounded="full"
+                              className="h-6 w-6 shrink-0 overflow-hidden [&_img]:w-full [&_img]:h-full [&_img]:object-cover"
+                              alt={rev.authorHandle}
+                            />
+                            <span
+                              className={`font-extrabold ${tokens.accent} ${
+                                isMine ? "" : "group-hover:underline"
+                              }`}
+                            >
+                              {rev.authorHandle} {isMine ? "(You)" : "▾"}
+                            </span>
+                          </button>
                           <span className={tokens.subMuted}>
                             • {formatAgo(rev.updatedAt)}
                           </span>
@@ -2587,63 +3034,78 @@ function CommunityPage() {
                             </p>
                           ))}
 
-                        {/* Direct Watch & Social Actions */}
+                        {/* Direct Watch, Watch Later & Messenger Social Actions */}
                         <div
-                          className={`flex items-center justify-between gap-2 pt-2.5 border-t ${tokens.divider}`}
+                          className={`flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t ${tokens.divider}`}
                         >
-                          <ClubArmoredBtn
-                            variant="primary"
-                            compact
-                            onClick={() =>
-                              navigate({
-                                to: "/player",
-                                search: {
-                                  id: rev.mediaId,
-                                  type: rev.mediaType,
-                                  season: 1,
-                                  episode: 1,
-                                },
-                              })
-                            }
-                            className="py-1.5 text-[10.5px] whitespace-nowrap"
-                          >
-                            ▶ Watch
-                          </ClubArmoredBtn>
+                          <div className="flex items-center gap-1.5">
+                            <ClubArmoredBtn
+                              variant="primary"
+                              compact
+                              onClick={() =>
+                                navigate({
+                                  to: "/player",
+                                  search: {
+                                    id: rev.mediaId,
+                                    type: rev.mediaType,
+                                    season: 1,
+                                    episode: 1,
+                                  },
+                                })
+                              }
+                              className="py-1.5 text-[10.5px] whitespace-nowrap"
+                            >
+                              ▶ Watch
+                            </ClubArmoredBtn>
+                            <ClubArmoredBtn
+                              variant="idle"
+                              compact
+                              onClick={() => {
+                                const added = saveTitleToMyWatchLater({
+                                  mediaId: rev.mediaId,
+                                  mediaType: rev.mediaType,
+                                  title: rev.title,
+                                  posterPath: rev.posterPath || null,
+                                });
+                                showToast(
+                                  true,
+                                  added
+                                    ? `🔖 Saved "${rev.title}" to Watch Later!`
+                                    : `"${rev.title}" is already in your Watch Later list.`
+                                );
+                              }}
+                              title="Save to Watch Later (My List)"
+                              className="py-1.5 text-[10.5px] whitespace-nowrap"
+                            >
+                              🔖 Later
+                            </ClubArmoredBtn>
+                          </div>
 
                           <div className="flex items-center gap-1.5">
                             {!isMine && (
                               <>
-                                <ClubArmoredBtn
-                                  variant="idle"
-                                  compact
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void handleSendInviteForMovie(
-                                      {
-                                        publicId: rev.authorId,
-                                        handle: rev.authorHandle,
-                                        mascot: rev.authorMascot,
-                                        bio: "",
-                                        topGenreVibe: "",
-                                        moviesWatched: 0,
-                                        showsWatched: 0,
-                                        isPublic: true,
-                                        showWatchedList: false,
-                                        recentWatched: [],
-                                        updatedAt: Date.now(),
-                                      },
-                                      {
-                                        mediaId: rev.mediaId,
-                                        mediaType: rev.mediaType,
-                                        title: rev.title,
-                                        posterPath: rev.posterPath || null,
-                                      }
-                                    )
-                                  }
-                                  className="py-1.5 text-[10.5px] whitespace-nowrap"
-                                >
-                                  Invite Buddy
-                                </ClubArmoredBtn>
+                                {chatVisible && (
+                                  <ClubArmoredBtn
+                                    variant="active"
+                                    compact
+                                    onClick={() =>
+                                      triggerOpenUserChat({
+                                        targetUserId: resolvedAuthorId,
+                                        targetUserName: rev.authorHandle,
+                                        targetMascot: rev.authorMascot,
+                                        mediaContext: {
+                                          title: rev.title,
+                                          mediaId: rev.mediaId,
+                                          mediaType: rev.mediaType,
+                                          commentSnippet: rev.comment?.slice(0, 120),
+                                        },
+                                      })
+                                    }
+                                    className="py-1.5 text-[10.5px] whitespace-nowrap"
+                                  >
+                                    💬 Chat
+                                  </ClubArmoredBtn>
+                                )}
                                 <ClubArmoredBtn
                                   variant="danger"
                                   compact
@@ -2679,7 +3141,306 @@ function CommunityPage() {
         )}
       </div>
 
-      {/* Watch Buddy Movie Picker Modal (9-Sliced — Crisp Corners & Zero Edge Clipping) */}
+      {/* UNIFIED CLICKABLE MEMBER ACTION HUB MODAL (Chat + Add Friend + Watch Later + Watch Together + Block/Report) */}
+      {memberActionTarget && (
+        <div
+          className="rabtv-vidsrc-protected fixed inset-0 z-50 flex items-center justify-center bg-black/84 p-3 sm:p-4 backdrop-blur-md"
+          onClick={() => setMemberActionTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`rabtv-club-plate w-full max-w-md max-h-[88dvh] overflow-y-auto scrollbar-none rounded-3xl border text-left ${tokens.panel}`}
+          >
+            <div className="rabtv-club-9slice-card" aria-hidden="true" />
+            <div className="rabtv-club-plate-scrim" aria-hidden="true" />
+
+            <div className="relative z-10 space-y-4">
+              {/* Member Identity Header */}
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-3 min-w-0">
+                  <MascotAvatar
+                    mascot={memberActionTarget.profile.mascot}
+                    size="lg"
+                    rounded="full"
+                    className="h-14 w-14 shrink-0 border-2 border-white/20 overflow-hidden [&_img]:w-full [&_img]:h-full [&_img]:object-cover"
+                    alt={memberActionTarget.profile.handle}
+                  />
+                  <div className="min-w-0">
+                    <h3 className="text-base font-black text-white truncate">
+                      {memberActionTarget.profile.handle}
+                    </h3>
+                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${tokens.badge}`}
+                      >
+                        ✨ {memberActionTarget.profile.topGenreVibe || "Movie Buff"}
+                      </span>
+                      {targetMatch && (
+                        <span className="rounded-full border border-emerald-500/35 bg-emerald-950/75 px-2 py-0.5 text-[9.5px] font-extrabold text-emerald-300">
+                          {targetMatch.pct}% Taste Match
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <ClubArmoredBtn
+                  variant="idle"
+                  compact
+                  onClick={() => setMemberActionTarget(null)}
+                  ariaLabel="Close member actions"
+                  className="h-8 w-8 rounded-full text-xs shrink-0"
+                >
+                  ✕
+                </ClubArmoredBtn>
+              </div>
+
+              {/* Bio & Stats */}
+              {memberActionTarget.profile.bio && (
+                <p className={`text-xs leading-relaxed italic ${tokens.muted}`}>
+                  “{memberActionTarget.profile.bio}”
+                </p>
+              )}
+              {(memberActionTarget.profile.moviesWatched > 0 ||
+                memberActionTarget.profile.showsWatched > 0) && (
+                <div className="grid grid-cols-2 gap-2 text-center">
+                  <div className="rounded-xl border border-white/12 bg-black/70 py-2 px-2">
+                    <span className={`block text-[9.5px] uppercase font-bold ${tokens.subMuted}`}>
+                      Movies Watched
+                    </span>
+                    <strong className={`text-base font-black ${tokens.accent}`}>
+                      {memberActionTarget.profile.moviesWatched}
+                    </strong>
+                  </div>
+                  <div className="rounded-xl border border-white/12 bg-black/70 py-2 px-2">
+                    <span className={`block text-[9.5px] uppercase font-bold ${tokens.subMuted}`}>
+                      Shows Watched
+                    </span>
+                    <strong className={`text-base font-black ${tokens.accent}`}>
+                      {memberActionTarget.profile.showsWatched}
+                    </strong>
+                  </div>
+                </div>
+              )}
+
+              {/* Primary Movie Club & Messenger Actions */}
+              <div className="grid grid-cols-2 gap-2">
+                {chatVisible && (
+                  <ClubArmoredBtn
+                    variant="primary"
+                    onClick={() => {
+                      const t = memberActionTarget;
+                      setMemberActionTarget(null);
+                      triggerOpenUserChat({
+                        targetUserId: t.resolvedChatUserId,
+                        targetUserName: t.profile.handle,
+                        targetMascot: t.profile.mascot,
+                        mediaContext: t.mediaContext,
+                      });
+                    }}
+                    className="py-2.5 text-xs whitespace-nowrap"
+                  >
+                    💬 Launch Chat
+                  </ClubArmoredBtn>
+                )}
+
+                <ClubArmoredBtn
+                  variant={
+                    messengerBuddies.has(memberActionTarget.resolvedChatUserId)
+                      ? "active"
+                      : "idle"
+                  }
+                  disabled={busy}
+                  onClick={() =>
+                    void handleToggleMessengerFriend(
+                      memberActionTarget.resolvedChatUserId,
+                      memberActionTarget.profile.handle,
+                      memberActionTarget.profile.mascot
+                    )
+                  }
+                  className="py-2.5 text-xs whitespace-nowrap"
+                >
+                  {messengerBuddies.has(memberActionTarget.resolvedChatUserId)
+                    ? "★ Friend Added"
+                    : "⭐ Add Friend"}
+                </ClubArmoredBtn>
+
+                <ClubArmoredBtn
+                  variant="idle"
+                  onClick={() => {
+                    const prof = memberActionTarget.profile;
+                    setMemberActionTarget(null);
+                    setInviteMovieSearch("");
+                    setInviteTarget(prof);
+                  }}
+                  className="py-2.5 text-xs whitespace-nowrap col-span-2"
+                >
+                  🤝 Watch Together (Pick Movie Club Title)
+                </ClubArmoredBtn>
+              </div>
+
+              {/* Save Featured Review Movie to Watch Later */}
+              {memberActionTarget.featuredTitle && (
+                <div className="rounded-2xl border border-amber-400/35 bg-black/70 p-3 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="block text-[9.5px] font-black uppercase tracking-wider text-amber-300">
+                      Featured Title
+                    </span>
+                    <p className="text-xs font-extrabold text-white truncate">
+                      {memberActionTarget.featuredTitle.title}
+                    </p>
+                  </div>
+                  <ClubArmoredBtn
+                    variant="active"
+                    compact
+                    onClick={() => {
+                      const ft = memberActionTarget.featuredTitle!;
+                      const added = saveTitleToMyWatchLater(ft);
+                      showToast(
+                        true,
+                        added
+                          ? `🔖 Saved "${ft.title}" to Watch Later!`
+                          : `"${ft.title}" is already in Watch Later.`
+                      );
+                    }}
+                    className="py-1.5 text-[10.5px] shrink-0 whitespace-nowrap"
+                  >
+                    🔖 Watch Later
+                  </ClubArmoredBtn>
+                </div>
+              )}
+
+              {/* Quick Watch Later Movie Night Invite straight into Messenger */}
+              {chatVisible && (
+                <div className="rounded-2xl border border-white/12 bg-black/65 p-3 space-y-2">
+                  <p className="text-[10.5px] font-black uppercase tracking-wider text-cyan-300">
+                    🍿 Invite {memberActionTarget.profile.handle} to Watch Later
+                  </p>
+                  <div className="flex gap-2">
+                    <div className="rabtv-club-input-shell flex-1 rounded-xl">
+                      <div className="rabtv-club-9slice-input" aria-hidden="true" />
+                      <div className="rabtv-club-input-scrim" aria-hidden="true" />
+                      <input
+                        type="text"
+                        dir="ltr"
+                        maxLength={80}
+                        value={watchLaterInviteTitle}
+                        onChange={(e) => setWatchLaterInviteTitle(e.target.value)}
+                        placeholder="Movie or show to watch later..."
+                        className="rabtv-club-input-field h-10 text-xs font-bold placeholder-zinc-400"
+                      />
+                    </div>
+                    <ClubArmoredBtn
+                      variant="primary"
+                      compact
+                      disabled={watchLaterInviteBusy || !watchLaterInviteTitle.trim()}
+                      onClick={() =>
+                        void handleSendWatchLaterMessengerInvite(memberActionTarget)
+                      }
+                      className="h-10 text-[11px] shrink-0"
+                    >
+                      {watchLaterInviteBusy ? "..." : "Invite"}
+                    </ClubArmoredBtn>
+                  </div>
+                </div>
+              )}
+
+              {/* Member's Recently Watched Shelf with 1-Tap Open or Save to Watch Later */}
+              {memberActionTarget.profile.showWatchedList &&
+                memberActionTarget.profile.recentWatched.length > 0 && (
+                  <div className="space-y-2">
+                    <span
+                      className={`block text-[10px] font-extrabold uppercase tracking-wider ${tokens.subMuted}`}
+                    >
+                      Recently Watched (Tap 🔖 to Save to Watch Later)
+                    </span>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto scrollbar-none">
+                      {memberActionTarget.profile.recentWatched.slice(0, 6).map((w) => (
+                        <div
+                          key={`hub-${w.mediaType}-${w.mediaId}`}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-white/12 bg-black/70 px-3 py-1.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMemberActionTarget(null);
+                              navigate({
+                                to: "/details",
+                                search: { id: w.mediaId, type: w.mediaType },
+                              });
+                            }}
+                            className="text-xs font-bold text-white hover:text-cyan-300 truncate text-left flex-1 cursor-pointer"
+                          >
+                            🎬 {w.title}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const added = saveTitleToMyWatchLater({
+                                mediaId: w.mediaId,
+                                mediaType: w.mediaType,
+                                title: w.title,
+                                posterPath: w.posterPath || null,
+                              });
+                              showToast(
+                                true,
+                                added
+                                  ? `🔖 Saved "${w.title}" to Watch Later!`
+                                  : `"${w.title}" is already in Watch Later.`
+                              );
+                            }}
+                            className="rounded-lg border border-amber-400/45 bg-amber-950/60 hover:bg-amber-600 px-2 py-1 text-[10px] font-black text-amber-200 hover:text-white cursor-pointer shrink-0"
+                          >
+                            🔖 Later
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {/* Safety Controls (Synced across Movie Club & Messenger) */}
+              <div className={`grid grid-cols-2 gap-2 pt-2 border-t ${tokens.divider}`}>
+                <ClubArmoredBtn
+                  variant="danger"
+                  compact
+                  onClick={async () => {
+                    const r = await reportCommunityItem(
+                      "profile",
+                      memberActionTarget.profile.publicId
+                    );
+                    showToast(
+                      r.ok,
+                      r.ok ? "🚩 Profile reported." : r.error || "Failed."
+                    );
+                  }}
+                  className="py-2 text-[11px]"
+                >
+                  🚩 Report User
+                </ClubArmoredBtn>
+                <ClubArmoredBtn
+                  variant="danger"
+                  compact
+                  onClick={() => {
+                    const t = memberActionTarget;
+                    blockCommunityUser(t.profile.publicId);
+                    void blockChatUserImmediately(t.resolvedChatUserId);
+                    setMemberActionTarget(null);
+                    showToast(
+                      true,
+                      `🚫 Blocked ${t.profile.handle} in Movie Club & Messenger.`
+                    );
+                  }}
+                  className="py-2 text-[11px]"
+                >
+                  🚫 Block Everywhere
+                </ClubArmoredBtn>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Watch Buddy Movie Picker Modal */}
       {inviteTarget && (
         <div
           className="rabtv-vidsrc-protected fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4 backdrop-blur-md"
