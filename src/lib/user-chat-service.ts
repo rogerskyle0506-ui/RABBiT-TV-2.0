@@ -63,6 +63,7 @@ export interface NetworkUserProfile {
   nowWatching?: string;
   watchLaterNote?: string;
   underageRemoved?: boolean;
+  chatBanned?: boolean;
 }
 
 export interface UserChatMessage {
@@ -435,7 +436,8 @@ export async function syncMyNetworkProfile(options?: {
     bio: safeBio !== undefined ? safeBio : existing?.bio,
     nowWatching: existing?.nowWatching,
     watchLaterNote: safeWatchNote !== undefined ? safeWatchNote : existing?.watchLaterNote,
-    underageRemoved: false,
+    underageRemoved: existing?.underageRemoved ? true : false,
+    chatBanned: Boolean(existing?.chatBanned),
   };
 
   pruneNetworkDoc(doc);
@@ -464,13 +466,16 @@ export function canMessageUser(
   const meProfile = doc.users[myUserId];
   const targetProfile = doc.users[targetUserId];
 
+  if (meProfile?.chatBanned) {
+    return { allowed: false, reason: "Your Community Chat access has been suspended by an administrator." };
+  }
   if (localBlocked.includes(targetUserId) || meProfile?.blockedIds?.includes(targetUserId)) {
     return { allowed: false, reason: "You have blocked this user. Unblock them in Safety to chat again." };
   }
   if (targetProfile?.blockedIds?.includes(myUserId)) {
     return { allowed: false, reason: "This member is not accepting messages from you." };
   }
-  if (targetProfile?.underageRemoved) {
+  if (targetProfile?.underageRemoved || targetProfile?.chatBanned) {
     return { allowed: false, reason: "This account is not eligible for Community Chat." };
   }
   if (targetProfile?.dmPolicy === "off") {
@@ -890,4 +895,132 @@ export async function toggleMessageReaction(input: {
     window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
   }
   return { ok: save.ok, doc };
+}
+
+// ─── ADMIN INBOX: REPORTED CHATS & INSTANT ENFORCEMENT ───────────────────────
+
+let cachedReports: UserChatReport[] = [];
+let cachedReportsAt = 0;
+
+/**
+ * Fetches all reported chats from `user_chat_reports.json` for Admin Command Inbox.
+ */
+export async function fetchChatReportsForAdmin(
+  force = false
+): Promise<UserChatReport[]> {
+  const { pat, gistId } = getGistCredentials();
+  if (!pat || !gistId) return cachedReports;
+
+  const now = Date.now();
+  if (!force && cachedReports.length > 0 && now - cachedReportsAt < 12_000) {
+    return cachedReports;
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 11_000);
+  try {
+    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${pat}`,
+        Accept: "application/vnd.github+json",
+      },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) return cachedReports;
+    const gist = await res.json();
+    const raw = gist?.files?.[REPORTS_GIST_FILE]?.content;
+    if (!raw || !raw.trim()) {
+      cachedReports = [];
+      cachedReportsAt = now;
+      return [];
+    }
+    const parsed = JSON.parse(raw);
+    const list: UserChatReport[] = Array.isArray(parsed)
+      ? parsed.sort((a: UserChatReport, b: UserChatReport) => (b.createdAt || 0) - (a.createdAt || 0))
+      : [];
+    cachedReports = list;
+    cachedReportsAt = now;
+    return list;
+  } catch {
+    return cachedReports;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/**
+ * Marks a reported chat item as `reviewed` or reopens it (`open`).
+ */
+export async function updateChatReportStatus(
+  reportId: string,
+  status: "open" | "reviewed"
+): Promise<boolean> {
+  const list = await fetchChatReportsForAdmin(true);
+  const next = list.map((r) => (r.id === reportId ? { ...r, status } : r));
+  const save = await patchGistFile(REPORTS_GIST_FILE, JSON.stringify(next, null, 2));
+  if (save.ok) {
+    cachedReports = next;
+    cachedReportsAt = Date.now();
+    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+  }
+  return save.ok;
+}
+
+/**
+ * Admin 1-Tap Action: Bans or unbans a reported user from Community Chat across the
+ * network, optionally purging the offending DM thread and marking their reports reviewed.
+ */
+export async function adminSetUserChatBanned(input: {
+  targetUserId: string;
+  targetUserName?: string;
+  banned: boolean;
+  purgeThreadId?: string;
+  resolveReportId?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const fetched = await fetchUserChatNetwork({ force: true });
+  if (!fetched.ok) {
+    return { ok: false, error: fetched.error || "Could not load chat network." };
+  }
+
+  const doc = fetched.doc;
+  const now = Date.now();
+  const existing = doc.users[input.targetUserId] || {
+    userId: input.targetUserId,
+    displayName: input.targetUserName || "Member",
+    mascot: "🚫",
+    dmPolicy: "off" as DmPrivacyPolicy,
+    buddies: [],
+    blockedIds: [],
+    lastActiveAt: now,
+  };
+
+  doc.users[input.targetUserId] = {
+    ...existing,
+    chatBanned: input.banned,
+    dmPolicy: input.banned ? "off" : existing.dmPolicy === "off" ? "everyone" : existing.dmPolicy,
+    lastActiveAt: now,
+  };
+
+  if (input.purgeThreadId && doc.threads[input.purgeThreadId]) {
+    delete doc.threads[input.purgeThreadId];
+  }
+
+  pruneNetworkDoc(doc);
+  const save = await patchGistFile(CHAT_GIST_FILE, JSON.stringify(doc));
+  if (!save.ok) {
+    return { ok: false, error: save.error || "Could not update user chat ban." };
+  }
+
+  cachedDoc = doc;
+  cachedFetchedAt = now;
+
+  if (input.resolveReportId) {
+    await updateChatReportStatus(input.resolveReportId, "reviewed");
+  } else {
+    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+  }
+
+  return { ok: true };
 }
