@@ -79,6 +79,16 @@ import {
   WEB_AUTH_UPDATED_EVENT,
 } from "@/lib/web-auth-client";
 import { initUniversalInputNav } from "@/lib/universal-input-nav";
+import { UserChatModal } from "@/components/UserChatModal";
+import { isUserChatAllowed } from "@/lib/chat-moderation";
+import {
+  OPEN_USER_CHAT_EVENT,
+  USER_CHAT_UPDATED_EVENT,
+  triggerOpenUserChat,
+  fetchUserChatNetwork,
+  countUnreadUserMessages,
+  type OpenUserChatPayload,
+} from "@/lib/user-chat-service";
 import "@/styles.css";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { checkForAppUpdates } from "@/lib/updater";
@@ -1394,6 +1404,11 @@ function RootComponent() {
   const [adminInboxThreadId, setAdminInboxThreadId] = useState<string | undefined>(undefined);
   const [showAdminTrials, setShowAdminTrials] = useState(false);
   const [showTrialUpgradeChat, setShowTrialUpgradeChat] = useState(false);
+  const [userChatAllowed, setUserChatAllowed] = useState<boolean>(() => isUserChatAllowed());
+  const [showUserChatModal, setShowUserChatModal] = useState(false);
+  const [userChatLaunchPayload, setUserChatLaunchPayload] =
+    useState<OpenUserChatPayload | null>(null);
+  const [unreadUserChatCount, setUnreadUserChatCount] = useState(0);
   const [trialReplyAlert, setTrialReplyAlert] = useState<{ text: string; hasKey: boolean } | null>(null);
   const [adminStartupCatchup, setAdminStartupCatchup] = useState<{
     unreadChats: number;
@@ -1747,6 +1762,12 @@ function RootComponent() {
       setLargeButtonsState(getLargeButtons());
       setProfileMascotState(getActiveMascotBadge());
       setKidsLockedState(getKidsModeLocked());
+      const canUseChat = isUserChatAllowed();
+      setUserChatAllowed(canUseChat);
+      if (!canUseChat) {
+        setShowUserChatModal(false);
+        setUnreadUserChatCount(0);
+      }
       setShowCornerClockState(getShowCornerClock());
       setCornerClockText(formatAppTime(new Date(), getClockFormat()));
       void updateNativeStatusBar(updatedTheme);
@@ -1822,6 +1843,14 @@ function RootComponent() {
       setShowTrialUpgradeChat(true);
     };
 
+    const handleOpenUserChat = (event: Event) => {
+      if (!isUserChatAllowed()) return; // Hard 16+ & Kids Safe Mode enforcement
+      const custom = event as CustomEvent<OpenUserChatPayload>;
+      setShowProfileMenu(false);
+      setUserChatLaunchPayload(custom.detail || {});
+      setShowUserChatModal(true);
+    };
+
     const handleTrialRevoked = () => {
       setIsTrialActive(false);
       setShowTrialUpgradeChat(false);
@@ -1839,6 +1868,7 @@ function RootComponent() {
     window.addEventListener(OPEN_ADMIN_UNIFIED_INBOX_EVENT, handleOpenAdminInbox);
     window.addEventListener(OPEN_ADMIN_TRIALS_MODAL_EVENT, handleOpenAdminTrials);
     window.addEventListener(OPEN_TRIAL_UPGRADE_CHAT_EVENT, handleOpenTrialUpgradeChat);
+    window.addEventListener(OPEN_USER_CHAT_EVENT, handleOpenUserChat);
     window.addEventListener(TRIAL_REVOKED_EVENT, handleTrialRevoked);
     return () => {
       window.removeEventListener(
@@ -1857,9 +1887,57 @@ function RootComponent() {
       window.removeEventListener(OPEN_ADMIN_UNIFIED_INBOX_EVENT, handleOpenAdminInbox);
       window.removeEventListener(OPEN_ADMIN_TRIALS_MODAL_EVENT, handleOpenAdminTrials);
       window.removeEventListener(OPEN_TRIAL_UPGRADE_CHAT_EVENT, handleOpenTrialUpgradeChat);
+      window.removeEventListener(OPEN_USER_CHAT_EVENT, handleOpenUserChat);
       window.removeEventListener(TRIAL_REVOKED_EVENT, handleTrialRevoked);
     };
   }, [navigate]);
+
+  // Background Community Chat unread watcher (Strictly disabled for under-16 / Kids Safe Mode)
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      !webAuthenticated ||
+      showFirstStartModal ||
+      !userChatAllowed
+    ) {
+      setUnreadUserChatCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    let prevUnread = 0;
+
+    const checkUnreadDms = async () => {
+      if (cancelled || !isUserChatAllowed()) return;
+      try {
+        const res = await fetchUserChatNetwork({ force: false, maxAgeMs: 24_000 });
+        if (cancelled || !res.ok) return;
+        const count = countUnreadUserMessages(res.doc);
+        setUnreadUserChatCount(count);
+        if (count > prevUnread && document.hidden) {
+          void sendBackgroundSystemNotification(
+            "💬 RABBiT TV Community Chat",
+            `You have ${count} unread message${count === 1 ? "" : "s"} from Watch Buddies.`
+          );
+        }
+        prevUnread = count;
+      } catch {
+        // silent
+      }
+    };
+
+    const boot = window.setTimeout(() => void checkUnreadDms(), 5500);
+    const interval = window.setInterval(() => void checkUnreadDms(), 32_000);
+    const onUpdated = () => void checkUnreadDms();
+    window.addEventListener(USER_CHAT_UPDATED_EVENT, onUpdated);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(boot);
+      window.clearInterval(interval);
+      window.removeEventListener(USER_CHAT_UPDATED_EVENT, onUpdated);
+    };
+  }, [webAuthenticated, showFirstStartModal, userChatAllowed]);
 
   // Retroactive Trial check-in + live Admin reply / pushed-key watcher for Trial users
   useEffect(() => {
@@ -2391,6 +2469,26 @@ function RootComponent() {
                           App Tour
                         </span>
                       </button>
+                      {userChatAllowed && (
+                        <button
+                          type="button"
+                          onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
+                          className="rabtv-root-footer-btn rounded-xl text-[11px] font-extrabold text-white transition hover:scale-[1.03] active:scale-95 cursor-pointer"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 z-0 opacity-90"
+                            style={{
+                              backgroundImage: `url(${ROOT_FOOTER_BTN_IDLE_URL})`,
+                              backgroundSize: "100% 100%",
+                              filter: "var(--rabtv-wrap-filter)",
+                            }}
+                          />
+                          <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                            💬 Community Chat
+                          </span>
+                        </button>
+                      )}
                       <span
                         data-tour="app-version"
                         className={`rounded-xl border px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wider ${tokens.footerVersion}`}
@@ -2505,6 +2603,51 @@ function RootComponent() {
                 setShowTrialUpgradeChat(false);
               }}
               onClose={() => setShowTrialUpgradeChat(false)}
+            />
+          )}
+
+          {/* 16+ COMMUNITY CHAT FLOATING LAUNCH BUTTON (Strictly hidden for under-16, Kids Mode & video players) */}
+          {userChatAllowed &&
+            webAuthenticated &&
+            !showFirstStartModal &&
+            !showSplashIntro &&
+            !isPlayerRoute &&
+            !showUserChatModal && (
+              <div className="rabtv-vidsrc-protected fixed bottom-4 right-4 z-[99985]">
+                <button
+                  type="button"
+                  onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
+                  aria-label="Open Community Chat"
+                  title="Open Community Chat (16+)"
+                  style={{
+                    backgroundImage: `url(${ROOT_FOOTER_BTN_IDLE_URL})`,
+                    backgroundSize: "100% 100%",
+                    filter: "var(--rabtv-wrap-filter)",
+                  }}
+                  className="relative flex items-center gap-2 rounded-full border border-white/25 px-4 py-2.5 text-xs font-black text-white shadow-[0_10px_30px_rgba(0,0,0,0.88)] hover:scale-105 active:scale-95 transition cursor-pointer"
+                >
+                  <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                    💬 Chat
+                  </span>
+                  {unreadUserChatCount > 0 && (
+                    <span className="relative z-10 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-600 px-1.5 text-[10px] font-black text-white ring-2 ring-black">
+                      {unreadUserChatCount > 9 ? "9+" : unreadUserChatCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
+
+          {/* SEPARATE 16+ USER-TO-USER COMMUNITY CHAT & MOVIE CLUB NETWORK MODAL */}
+          {userChatAllowed && (
+            <UserChatModal
+              isOpen={showUserChatModal}
+              initialPayload={userChatLaunchPayload}
+              appTheme={appTheme}
+              onClose={() => {
+                setShowUserChatModal(false);
+                setUserChatLaunchPayload(null);
+              }}
             />
           )}
 
