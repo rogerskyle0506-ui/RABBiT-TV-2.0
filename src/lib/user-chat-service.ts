@@ -16,6 +16,7 @@ import { getActiveMascotBadge } from "./mascots";
 import {
   getCurrentWebSession,
   fetchPublicWebDirectoryUsers,
+  adminDeleteWebAccountInApp,
 } from "./web-auth-client";
 import {
   isUserChatAllowed,
@@ -70,6 +71,8 @@ export interface NetworkUserProfile {
   watchLaterNote?: string;
   platformLabel?: string;
   source?: "messenger" | "web" | "movie_club" | "member";
+  sources?: string[];
+  mergedIds?: string[];
   underageRemoved?: boolean;
   chatBanned?: boolean;
 }
@@ -103,6 +106,7 @@ export interface UserChatNetworkDoc {
   updatedAt: number;
   users: Record<string, NetworkUserProfile>;
   threads: Record<string, UserChatThread>;
+  deletedIds?: string[];
 }
 
 export interface UserChatReport {
@@ -240,7 +244,7 @@ function getGistCredentials(): { pat: string; gistId: string } {
 }
 
 function emptyNetworkDoc(): UserChatNetworkDoc {
-  return { v: 1, updatedAt: Date.now(), users: {}, threads: {} };
+  return { v: 1, updatedAt: Date.now(), users: {}, threads: {}, deletedIds: [] };
 }
 
 export async function fetchUserChatNetwork(
@@ -306,6 +310,9 @@ export async function fetchUserChatNetwork(
           updatedAt: parsed.updatedAt || now,
           users: parsed.users && typeof parsed.users === "object" ? parsed.users : {},
           threads: parsed.threads && typeof parsed.threads === "object" ? parsed.threads : {},
+          deletedIds: Array.isArray(parsed.deletedIds)
+            ? parsed.deletedIds.filter((x: any) => typeof x === "string")
+            : [],
         };
       } catch {
         doc = emptyNetworkDoc();
@@ -1065,7 +1072,7 @@ export async function adminSetUserChatBanned(input: {
   return { ok: true };
 }
 
-// ─── UNIFIED GLOBAL USER DATABASE DIRECTORY (ALL WEB, APP & CLUB USERS) ──────
+// ─── UNIFIED GLOBAL USER DATABASE DIRECTORY (DEDUPLICATED + ADMIN CLEANUP) ───
 
 let cachedGlobalDirectory: NetworkUserProfile[] = [];
 let cachedGlobalDirectoryAt = 0;
@@ -1077,15 +1084,101 @@ function normalizeMatchKey(raw?: string): string {
     .trim();
 }
 
+function canonicalNameGroupKey(raw?: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .trim();
+}
+
+function sourcePriorityScore(u: NetworkUserProfile): number {
+  let score = 0;
+  if (u.userId.startsWith("web_")) score += 50;
+  if (u.source === "messenger") score += 35;
+  if (u.source === "web") score += 30;
+  if (u.source === "movie_club") score += 20;
+  if (u.mascot && u.mascot !== "🐰" && u.mascot !== "🎬") score += 15;
+  if (u.bio || u.watchLaterNote) score += 10;
+  return score;
+}
+
+function mergeProfilePair(
+  a: NetworkUserProfile,
+  b: NetworkUserProfile
+): NetworkUserProfile {
+  const scoreA = sourcePriorityScore(a);
+  const scoreB = sourcePriorityScore(b);
+  const primary =
+    scoreA > scoreB || (scoreA === scoreB && (a.lastActiveAt || 0) >= (b.lastActiveAt || 0))
+      ? a
+      : b;
+  const secondary = primary === a ? b : a;
+
+  const isCustomMascot = (m?: string) =>
+    Boolean(m && m !== "🐰" && m !== "🎬" && m !== "🚫");
+  const chosenMascot = isCustomMascot(primary.mascot)
+    ? primary.mascot
+    : isCustomMascot(secondary.mascot)
+      ? secondary.mascot
+      : primary.mascot || secondary.mascot || "🐰";
+
+  const mergedAliases = Array.from(
+    new Set(
+      [
+        ...(primary.aliases || []),
+        ...(secondary.aliases || []),
+        primary.displayName,
+        secondary.displayName,
+        primary.username || "",
+        secondary.username || "",
+      ].filter(Boolean)
+    )
+  );
+
+  const mergedIds = Array.from(
+    new Set(
+      [
+        primary.userId,
+        secondary.userId,
+        ...(primary.mergedIds || []),
+        ...(secondary.mergedIds || []),
+      ].filter(Boolean)
+    )
+  );
+
+  const mergedSources = Array.from(
+    new Set(
+      [
+        ...(primary.sources || []),
+        ...(secondary.sources || []),
+        primary.source || "",
+        secondary.source || "",
+      ].filter(Boolean)
+    )
+  );
+
+  return {
+    ...secondary,
+    ...primary,
+    userId: primary.userId,
+    displayName: primary.displayName || secondary.displayName,
+    username: primary.username || secondary.username,
+    mascot: chosenMascot,
+    bio: primary.bio || secondary.bio,
+    watchLaterNote: primary.watchLaterNote || secondary.watchLaterNote,
+    platformLabel: primary.platformLabel || secondary.platformLabel,
+    lastActiveAt: Math.max(primary.lastActiveAt || 0, secondary.lastActiveAt || 0),
+    aliases: mergedAliases,
+    mergedIds,
+    sources: mergedSources,
+  };
+}
+
 /**
- * Queries the ENTIRE RABBiT TV user database inside your GitHub Gist so ANY user
- * can be found by username or display name even if they haven't added you or opened
- * Chat yet:
- *   1. `user_chats_network.json` (Messenger profiles, bios, Watch Later notes)
- *   2. `web_users_vault.json` (ALL registered Web accounts like "Bugs")
- *   3. Movie Club / Community profiles (any community JSON file in the Gist)
- *   4. `referrals.json` (registered app member profiles)
- *   5. `trial_devices.json` & `activation_requests.json` (active app members)
+ * Queries the ENTIRE RABBiT TV user database inside your GitHub Gist, skips any
+ * Admin-deleted tombstones (`deletedIds`), and AUTOMATICALLY deduplicates repeat
+ * accounts (e.g. Web `Bugz` + App `Bugz` + Movie Club `Bugz` -> ONE unified `Bugz`)
+ * while preserving the richest mascot, bio, and most recent activity!
  */
 export async function fetchGlobalUserDirectory(options?: {
   force?: boolean;
@@ -1102,59 +1195,42 @@ export async function fetchGlobalUserDirectory(options?: {
     return cachedGlobalDirectory;
   }
 
+  const baseDoc =
+    options?.existingDoc ||
+    (await fetchUserChatNetwork({ force: Boolean(options?.force) })).doc;
+  const deletedSet = new Set<string>(baseDoc.deletedIds || []);
+
   const byId = new Map<string, NetworkUserProfile>();
 
   const upsert = (candidate: NetworkUserProfile) => {
     if (!candidate.userId || !candidate.displayName) return;
     if (candidate.underageRemoved || candidate.chatBanned) return;
+    if (deletedSet.has(candidate.userId)) return;
+
+    const normalizedCandidate: NetworkUserProfile = {
+      ...candidate,
+      mergedIds: [candidate.userId],
+      sources: candidate.source ? [candidate.source] : [],
+      aliases: Array.from(
+        new Set(
+          [
+            ...(candidate.aliases || []),
+            candidate.displayName,
+            candidate.username || "",
+          ].filter(Boolean)
+        )
+      ),
+    };
+
     const prev = byId.get(candidate.userId);
     if (!prev) {
-      byId.set(candidate.userId, {
-        ...candidate,
-        aliases: Array.from(
-          new Set(
-            [
-              ...(candidate.aliases || []),
-              candidate.displayName,
-              candidate.username || "",
-            ].filter(Boolean)
-          )
-        ),
-      });
-      return;
+      byId.set(candidate.userId, normalizedCandidate);
+    } else {
+      byId.set(candidate.userId, mergeProfilePair(prev, normalizedCandidate));
     }
-
-    const mergedAliases = Array.from(
-      new Set(
-        [
-          ...(prev.aliases || []),
-          ...(candidate.aliases || []),
-          prev.displayName,
-          candidate.displayName,
-          prev.username || "",
-          candidate.username || "",
-        ].filter(Boolean)
-      )
-    );
-
-    byId.set(candidate.userId, {
-      ...candidate,
-      ...prev,
-      displayName: prev.displayName || candidate.displayName,
-      username: prev.username || candidate.username,
-      mascot: prev.mascot && prev.mascot !== "🐰" ? prev.mascot : candidate.mascot || prev.mascot,
-      bio: prev.bio || candidate.bio,
-      watchLaterNote: prev.watchLaterNote || candidate.watchLaterNote,
-      platformLabel: prev.platformLabel || candidate.platformLabel,
-      lastActiveAt: Math.max(prev.lastActiveAt || 0, candidate.lastActiveAt || 0),
-      aliases: mergedAliases,
-    });
   };
 
-  // 1. Seed from Messenger network doc first (highest priority)
-  const baseDoc =
-    options?.existingDoc ||
-    (await fetchUserChatNetwork({ force: Boolean(options?.force) })).doc;
+  // 1. Seed from Messenger network doc first
   for (const u of Object.values(baseDoc.users || {})) {
     if (u && u.userId) {
       upsert({ ...u, source: u.source || "messenger" });
@@ -1233,7 +1309,7 @@ export async function fetchGlobalUserDirectory(options?: {
                 });
               }
             } catch {
-              // ignore malformed community file
+              // ignore
             }
           }
         }
@@ -1313,15 +1389,28 @@ export async function fetchGlobalUserDirectory(options?: {
     }
   }
 
-  const list = Array.from(byId.values());
+  // 4. DEDUPLICATE BY CANONICAL USERNAME / HANDLE so Bugz, Rabbit, Kyle each appear ONCE!
+  const byCanonicalName = new Map<string, NetworkUserProfile>();
+  for (const prof of byId.values()) {
+    const groupKey =
+      canonicalNameGroupKey(prof.username || prof.displayName) || prof.userId;
+    const existing = byCanonicalName.get(groupKey);
+    if (!existing) {
+      byCanonicalName.set(groupKey, prof);
+    } else {
+      byCanonicalName.set(groupKey, mergeProfilePair(existing, prof));
+    }
+  }
+
+  const list = Array.from(byCanonicalName.values());
   cachedGlobalDirectory = list;
   cachedGlobalDirectoryAt = now;
   return list;
 }
 
 /**
- * Searches ANY user in the global directory by username, display name, alias, userId,
- * bio, or Watch Later title — works even if the user is NOT a friend yet!
+ * Searches ANY user in the deduplicated global directory by username, display name,
+ * alias, userId, bio, or Watch Later title — works even if the user is NOT a friend yet!
  */
 export function searchDirectoryUsers(
   directory: NetworkUserProfile[],
@@ -1332,10 +1421,15 @@ export function searchDirectoryUsers(
 ): NetworkUserProfile[] {
   const q = rawQuery.trim().toLowerCase();
   const qNorm = normalizeMatchKey(rawQuery);
+  const myNameGroup = canonicalNameGroupKey(getMyChatIdentity().displayName);
 
   return directory
     .filter((u) => {
       if (!u.userId || u.userId === myUserId) return false;
+      if (u.mergedIds?.includes(myUserId)) return false;
+      if (myNameGroup && canonicalNameGroupKey(u.displayName) === myNameGroup && u.userId === myUserId) {
+        return false;
+      }
       if (u.underageRemoved || u.chatBanned) return false;
       if (blockedSet.has(u.userId)) return false;
       if (!q) return true;
@@ -1344,6 +1438,7 @@ export function searchDirectoryUsers(
         u.displayName,
         u.username || "",
         u.userId,
+        ...(u.mergedIds || []),
         ...(u.aliases || []),
         u.watchLaterNote || "",
         u.bio || "",
@@ -1381,4 +1476,587 @@ export function searchDirectoryUsers(
       if (bBuddy !== aBuddy) return bBuddy - aBuddy;
       return (b.lastActiveAt || 0) - (a.lastActiveAt || 0);
     });
+}
+
+// ─── ADMIN ACCOUNT MANAGER & REDUNDANT ACCOUNT DELETION ENGINE ───────────────
+
+export type AdminAccountSourceKind =
+  | "web"
+  | "messenger"
+  | "movie_club"
+  | "referral"
+  | "trial"
+  | "activation";
+
+export interface AdminRawAccountRecord {
+  recordKey: string; // Unique key for React list & deletion
+  userId: string; // Matching chat userId (e.g. web_bugz, usr_xxx, pub_xxx)
+  rawId: string; // Raw identifier inside the source file (usernameLower, deviceId, profile key, publicId)
+  displayName: string;
+  canonicalGroup: string;
+  mascot: string;
+  sourceKind: AdminAccountSourceKind;
+  sourceFile: string;
+  platformLabel: string;
+  lastActiveAt: number;
+  isDuplicate: boolean;
+  duplicateCount: number;
+  /** True for the single highest-priority record in a duplicate group */
+  isPrimaryInGroup: boolean;
+  detailNote?: string;
+}
+
+function adminRecordRank(r: AdminRawAccountRecord): number {
+  let score = 0;
+  if (r.sourceKind === "web") score += 60;
+  if (r.sourceKind === "messenger") score += 45;
+  if (r.sourceKind === "movie_club") score += 35;
+  if (r.sourceKind === "referral") score += 25;
+  if (r.sourceKind === "trial") score += 15;
+  if (r.sourceKind === "activation") score += 10;
+  if (r.mascot && r.mascot !== "🐰" && r.mascot !== "🎬") score += 12;
+  return score;
+}
+
+/**
+ * Fetches EVERY individual raw account across ALL Gist files (un-collapsed) so
+ * Admin can inspect, spot duplicates (like Bugz x3, Rabbit x3, Kyle x2), and
+ * permanently delete any redundant account or clean all duplicates in 1 tap.
+ */
+export async function fetchAllRawAccountsForAdmin(
+  force = true
+): Promise<{ ok: boolean; records: AdminRawAccountRecord[]; error?: string }> {
+  const isAdmin =
+    typeof window !== "undefined" && localStorage.getItem("rabtv_is_admin") === "true";
+  if (!isAdmin) {
+    return { ok: false, records: [], error: "Admin access required." };
+  }
+
+  const { pat, gistId } = getGistCredentials();
+  if (!pat || !gistId) {
+    return { ok: false, records: [], error: "GitHub Gist credentials missing." };
+  }
+
+  const rawList: Omit<AdminRawAccountRecord, "isDuplicate" | "duplicateCount" | "isPrimaryInGroup">[] = [];
+  const now = Date.now();
+
+  // 1. Web Login Accounts (`web_users_vault.json`)
+  try {
+    const webUsers = await fetchPublicWebDirectoryUsers(force);
+    for (const wu of webUsers) {
+      rawList.push({
+        recordKey: `web:${wu.userId}`,
+        userId: wu.userId,
+        rawId: wu.username.toLowerCase(),
+        displayName: wu.username,
+        canonicalGroup: canonicalNameGroupKey(wu.username) || wu.userId,
+        mascot: "🌐",
+        sourceKind: "web",
+        sourceFile: "web_users_vault.json",
+        platformLabel: wu.platformLabel || "Web Browser",
+        lastActiveAt: wu.lastSeenAt || now,
+        detailNote: "Encrypted Web Login Account",
+      });
+    }
+  } catch {
+    // non-fatal
+  }
+
+  // 2. Fetch full Gist snapshot for all remaining account files
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${pat}`,
+        Accept: "application/vnd.github+json",
+      },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, records: [], error: `GitHub Gist HTTP ${res.status}` };
+    }
+
+    const gist = await res.json();
+    const files = (gist?.files || {}) as Record<string, { content?: string }>;
+
+    // 2A. Messenger Users (`user_chats_network.json`)
+    let deletedSet = new Set<string>();
+    if (files[CHAT_GIST_FILE]?.content) {
+      try {
+        const net = JSON.parse(files[CHAT_GIST_FILE].content) as UserChatNetworkDoc;
+        deletedSet = new Set(net.deletedIds || []);
+        for (const u of Object.values(net.users || {})) {
+          if (!u?.userId) continue;
+          rawList.push({
+            recordKey: `msg:${u.userId}`,
+            userId: u.userId,
+            rawId: u.userId,
+            displayName: u.displayName || "Member",
+            canonicalGroup: canonicalNameGroupKey(u.username || u.displayName) || u.userId,
+            mascot: u.mascot || "🐰",
+            sourceKind: "messenger",
+            sourceFile: CHAT_GIST_FILE,
+            platformLabel: u.platformLabel || "Rabbit Messenger",
+            lastActiveAt: u.lastActiveAt || 0,
+            detailNote: u.bio || (u.chatBanned ? "Chat Banned" : "Messenger Profile"),
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 2B. Movie Club / Community Profiles
+    for (const [fname, fobj] of Object.entries(files)) {
+      const fl = fname.toLowerCase();
+      if (!fobj?.content || (!fl.includes("community") && !fl.includes("club"))) continue;
+      try {
+        const parsed = JSON.parse(fobj.content);
+        const entries: [string, any][] =
+          parsed?.profiles && typeof parsed.profiles === "object"
+            ? Object.entries(parsed.profiles)
+            : Array.isArray(parsed)
+              ? parsed.map((x: any, idx: number) => [String(x?.publicId || x?.id || idx), x])
+              : [];
+        for (const [k, p] of entries) {
+          const pid = String(p?.publicId || p?.id || k || "").trim();
+          const handle = String(p?.handle || p?.publicHandle || p?.name || "").trim();
+          if (!pid || !handle || deletedSet.has(pid)) continue;
+          rawList.push({
+            recordKey: `club:${fname}:${pid}`,
+            userId: pid,
+            rawId: k,
+            displayName: handle,
+            canonicalGroup: canonicalNameGroupKey(handle) || pid,
+            mascot: String(p?.mascot || "🎬"),
+            sourceKind: "movie_club",
+            sourceFile: fname,
+            platformLabel: "Movie Club",
+            lastActiveAt: Number(p?.updatedAt || p?.lastActiveAt || 0),
+            detailNote: p?.bio ? String(p.bio).slice(0, 60) : "Movie Club Public Profile",
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 2C. Referrals Profiles (`referrals.json`)
+    if (files["referrals.json"]?.content) {
+      try {
+        const refData = JSON.parse(files["referrals.json"].content);
+        for (const [refCode, p] of Object.entries((refData?.profiles || {}) as Record<string, any>)) {
+          const devId = String(p?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
+          const name = String(p?.name || "").trim();
+          if (!name) continue;
+          const uid = p?.webUsername
+            ? `web_${String(p.webUsername).toLowerCase().replace(/[^a-z0-9._-]/g, "")}`
+            : `usr_${devId || refCode}`;
+          if (deletedSet.has(uid)) continue;
+          const refCount = (refData?.referrals || []).filter(
+            (r: any) => String(r?.referrerCode || "").toUpperCase() === refCode.toUpperCase()
+          ).length;
+          rawList.push({
+            recordKey: `ref:${refCode}`,
+            userId: uid,
+            rawId: refCode,
+            displayName: name,
+            canonicalGroup: canonicalNameGroupKey(name) || uid,
+            mascot: p?.isAdminAccount ? "👑" : "🐰",
+            sourceKind: "referral",
+            sourceFile: "referrals.json",
+            platformLabel: p?.platformLabel || "Referral Profile",
+            lastActiveAt: Number(p?.lastSyncedAt || p?.createdAt || 0),
+            detailNote: `Code: ${refCode} • ${refCount} referral(s)`,
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 2D. Trials (`trial_devices.json`) & Activations (`activation_requests.json`)
+    for (const [fn, kind] of [
+      ["trial_devices.json", "trial"] as const,
+      ["activation_requests.json", "activation"] as const,
+    ]) {
+      if (!files[fn]?.content) continue;
+      try {
+        const parsed = JSON.parse(files[fn].content);
+        const arr: any[] = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.records)
+            ? parsed.records
+            : Array.isArray(parsed?.threads)
+              ? parsed.threads
+              : [];
+        for (let idx = 0; idx < arr.length; idx++) {
+          const item = arr[idx];
+          const devId = String(item?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
+          const name = String(item?.name || item?.requesterName || "").trim();
+          if (!devId || !name) continue;
+          const uid = `usr_${devId}`;
+          if (deletedSet.has(uid)) continue;
+          rawList.push({
+            recordKey: `${kind}:${item?.id || item?.recordId || devId}:${idx}`,
+            userId: uid,
+            rawId: String(item?.id || item?.recordId || devId),
+            displayName: name,
+            canonicalGroup: canonicalNameGroupKey(name) || uid,
+            mascot: "🐰",
+            sourceKind: kind,
+            sourceFile: fn,
+            platformLabel: kind === "trial" ? "Trial Device" : "Activation Request",
+            lastActiveAt: Number(
+              item?.updatedAt || item?.lastSeenAt || item?.startedAt || item?.requestedAt || 0
+            ),
+            detailNote: `Device: ${devId.slice(0, 14)}${item?.age ? ` • Age ${item.age}` : ""}`,
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    return { ok: false, records: [], error: "Network error loading accounts." };
+  } finally {
+    window.clearTimeout(timer);
+  }
+
+  // Group by canonicalGroup to tag duplicates & identify the primary record in each group
+  const groups = new Map<string, typeof rawList>();
+  for (const r of rawList) {
+    const list = groups.get(r.canonicalGroup) || [];
+    list.push(r);
+    groups.set(r.canonicalGroup, list);
+  }
+
+  const finalRecords: AdminRawAccountRecord[] = [];
+  for (const [, list] of groups.entries()) {
+    const sorted = [...list].sort((a, b) => {
+      const ra = adminRecordRank(a as AdminRawAccountRecord);
+      const rb = adminRecordRank(b as AdminRawAccountRecord);
+      if (rb !== ra) return rb - ra;
+      return (b.lastActiveAt || 0) - (a.lastActiveAt || 0);
+    });
+    const dupCount = sorted.length;
+    sorted.forEach((item, idx) => {
+      finalRecords.push({
+        ...item,
+        isDuplicate: dupCount > 1,
+        duplicateCount: dupCount,
+        isPrimaryInGroup: idx === 0,
+      });
+    });
+  }
+
+  // Sort: Duplicates first (grouped together), then newest activity
+  finalRecords.sort((a, b) => {
+    if (a.isDuplicate !== b.isDuplicate) return a.isDuplicate ? -1 : 1;
+    if (a.canonicalGroup !== b.canonicalGroup) {
+      return a.canonicalGroup.localeCompare(b.canonicalGroup);
+    }
+    if (a.isPrimaryInGroup !== b.isPrimaryInGroup) return a.isPrimaryInGroup ? -1 : 1;
+    return (b.lastActiveAt || 0) - (a.lastActiveAt || 0);
+  });
+
+  return { ok: true, records: finalRecords };
+}
+
+/**
+ * Permanently deletes one or more redundant accounts across their exact source
+ * Gist files AND tombstones their IDs in `user_chats_network.json` so they can
+ * never reappear in Messenger, Friends search, or directory lists!
+ */
+export async function adminDeleteAccountRecords(
+  records: AdminRawAccountRecord[]
+): Promise<{ ok: boolean; deletedCount: number; touchedFiles: string[]; error?: string }> {
+  const isAdmin =
+    typeof window !== "undefined" && localStorage.getItem("rabtv_is_admin") === "true";
+  if (!isAdmin) {
+    return { ok: false, deletedCount: 0, touchedFiles: [], error: "Admin access required." };
+  }
+  if (!records || records.length === 0) {
+    return { ok: true, deletedCount: 0, touchedFiles: [] };
+  }
+
+  const { pat, gistId } = getGistCredentials();
+  if (!pat || !gistId) {
+    return { ok: false, deletedCount: 0, touchedFiles: [], error: "Gist credentials missing." };
+  }
+
+  const touchedFiles = new Set<string>();
+  let deletedCount = 0;
+
+  // 1. Delete any selected Web Login accounts from encrypted `web_users_vault.json`
+  const webRecords = records.filter((r) => r.sourceKind === "web");
+  for (const wr of webRecords) {
+    const res = await adminDeleteWebAccountInApp(wr.rawId || wr.displayName);
+    if (res.ok && res.deleted) {
+      deletedCount++;
+      touchedFiles.add("web_users_vault.json");
+    }
+  }
+
+  // 2. Read current Gist snapshot & prepare one atomic multi-file PATCH
+  const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${pat}`,
+      Accept: "application/vnd.github+json",
+    },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    return { ok: false, deletedCount, touchedFiles: Array.from(touchedFiles), error: `Gist read HTTP ${res.status}` };
+  }
+  const gist = await res.json();
+  const files = (gist?.files || {}) as Record<string, { content?: string }>;
+  const patchPayload: Record<string, { content: string }> = {};
+
+  // 2A. Update `user_chats_network.json` (remove users, threads, buddy refs & add tombstones)
+  let netDoc: UserChatNetworkDoc = emptyNetworkDoc();
+  if (files[CHAT_GIST_FILE]?.content) {
+    try {
+      const parsed = JSON.parse(files[CHAT_GIST_FILE].content);
+      netDoc = {
+        v: 1,
+        updatedAt: Date.now(),
+        users: parsed?.users || {},
+        threads: parsed?.threads || {},
+        deletedIds: Array.isArray(parsed?.deletedIds) ? parsed.deletedIds : [],
+      };
+    } catch {
+      netDoc = emptyNetworkDoc();
+    }
+  }
+
+  const idsToRemove = new Set(records.map((r) => r.userId).filter(Boolean));
+  const tombstoneSet = new Set(netDoc.deletedIds || []);
+
+  for (const uid of idsToRemove) {
+    tombstoneSet.add(uid);
+    if (netDoc.users[uid]) {
+      delete netDoc.users[uid];
+      if (records.some((r) => r.sourceKind === "messenger" && r.userId === uid)) {
+        deletedCount++;
+      }
+    }
+  }
+  for (const u of Object.values(netDoc.users)) {
+    if (u.buddies?.length) u.buddies = u.buddies.filter((id) => !idsToRemove.has(id));
+    if (u.blockedIds?.length) u.blockedIds = u.blockedIds.filter((id) => !idsToRemove.has(id));
+  }
+  for (const [tid, t] of Object.entries(netDoc.threads)) {
+    if (t.participants?.some((p) => idsToRemove.has(p))) {
+      delete netDoc.threads[tid];
+    }
+  }
+  netDoc.deletedIds = Array.from(tombstoneSet).slice(-1000);
+  netDoc.updatedAt = Date.now();
+  patchPayload[CHAT_GIST_FILE] = { content: JSON.stringify(netDoc) };
+  touchedFiles.add(CHAT_GIST_FILE);
+
+  // 2B. Delete from Movie Club / Community files
+  const clubRecordsByFile = new Map<string, AdminRawAccountRecord[]>();
+  for (const r of records.filter((x) => x.sourceKind === "movie_club")) {
+    const arr = clubRecordsByFile.get(r.sourceFile) || [];
+    arr.push(r);
+    clubRecordsByFile.set(r.sourceFile, arr);
+  }
+  for (const [fname, recs] of clubRecordsByFile.entries()) {
+    if (!files[fname]?.content) continue;
+    try {
+      const parsed = JSON.parse(files[fname].content);
+      const rawIds = new Set(recs.map((x) => x.rawId));
+      const userIds = new Set(recs.map((x) => x.userId));
+      let changed = false;
+      if (parsed?.profiles && typeof parsed.profiles === "object") {
+        for (const k of Object.keys(parsed.profiles)) {
+          const p = parsed.profiles[k];
+          if (rawIds.has(k) || userIds.has(String(p?.publicId || p?.id || ""))) {
+            delete parsed.profiles[k];
+            changed = true;
+            deletedCount++;
+          }
+        }
+      } else if (Array.isArray(parsed)) {
+        const before = parsed.length;
+        const filtered = parsed.filter(
+          (p: any) => !userIds.has(String(p?.publicId || p?.id || ""))
+        );
+        if (filtered.length !== before) {
+          patchPayload[fname] = { content: JSON.stringify(filtered, null, 2) };
+          touchedFiles.add(fname);
+          deletedCount += before - filtered.length;
+          continue;
+        }
+      }
+      if (changed) {
+        patchPayload[fname] = { content: JSON.stringify(parsed, null, 2) };
+        touchedFiles.add(fname);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 2C. Delete orphan/redundant referral profiles ONLY if they have 0 confirmed referrals!
+  const refRecs = records.filter((r) => r.sourceKind === "referral");
+  if (refRecs.length > 0 && files["referrals.json"]?.content) {
+    try {
+      const refData = JSON.parse(files["referrals.json"].content);
+      let changed = false;
+      for (const rr of refRecs) {
+        const code = rr.rawId;
+        const hasConfirmed = (refData.referrals || []).some(
+          (e: any) =>
+            String(e?.referrerCode || "").toUpperCase() === code.toUpperCase() &&
+            e?.status === "confirmed_paid"
+        );
+        if (!hasConfirmed && refData.profiles?.[code]) {
+          delete refData.profiles[code];
+          changed = true;
+          deletedCount++;
+        }
+      }
+      if (changed) {
+        refData.updatedAt = Date.now();
+        patchPayload["referrals.json"] = { content: JSON.stringify(refData, null, 2) };
+        touchedFiles.add("referrals.json");
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 2D. Delete redundant Trial & Activation records
+  for (const [fn, kind] of [
+    ["trial_devices.json", "trial"] as const,
+    ["activation_requests.json", "activation"] as const,
+  ]) {
+    const subRecs = records.filter((r) => r.sourceKind === kind);
+    if (subRecs.length === 0 || !files[fn]?.content) continue;
+    try {
+      const parsed = JSON.parse(files[fn].content);
+      const targetRawIds = new Set(subRecs.map((x) => x.rawId));
+      const targetDevIds = new Set(
+        subRecs.map((x) => x.userId.replace(/^usr_/, "")).filter(Boolean)
+      );
+
+      const shouldRemove = (item: any) => {
+        const rid = String(item?.id || item?.recordId || "");
+        const did = String(item?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
+        return (rid && targetRawIds.has(rid)) || (did && targetDevIds.has(did));
+      };
+
+      let removedHere = 0;
+      if (Array.isArray(parsed)) {
+        const next = parsed.filter((item) => {
+          if (shouldRemove(item)) {
+            removedHere++;
+            return false;
+          }
+          return true;
+        });
+        if (removedHere > 0) {
+          patchPayload[fn] = { content: JSON.stringify(next, null, 2) };
+          touchedFiles.add(fn);
+          deletedCount += removedHere;
+        }
+      } else if (Array.isArray(parsed?.records)) {
+        parsed.records = parsed.records.filter((item: any) => {
+          if (shouldRemove(item)) {
+            removedHere++;
+            return false;
+          }
+          return true;
+        });
+        if (removedHere > 0) {
+          patchPayload[fn] = { content: JSON.stringify(parsed, null, 2) };
+          touchedFiles.add(fn);
+          deletedCount += removedHere;
+        }
+      } else if (Array.isArray(parsed?.threads)) {
+        parsed.threads = parsed.threads.filter((item: any) => {
+          if (shouldRemove(item)) {
+            removedHere++;
+            return false;
+          }
+          return true;
+        });
+        if (removedHere > 0) {
+          patchPayload[fn] = { content: JSON.stringify(parsed, null, 2) };
+          touchedFiles.add(fn);
+          deletedCount += removedHere;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 3. Commit atomic multi-file PATCH to GitHub Gist
+  const patchRes = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${pat}`,
+      Accept: "application/vnd.github+json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ files: patchPayload }),
+  });
+
+  if (!patchRes.ok) {
+    return {
+      ok: false,
+      deletedCount,
+      touchedFiles: Array.from(touchedFiles),
+      error: `Failed to save deletions (HTTP ${patchRes.status}).`,
+    };
+  }
+
+  cachedDoc = netDoc;
+  cachedFetchedAt = Date.now();
+  cachedEtag = patchRes.headers.get("ETag");
+  cachedGlobalDirectory = [];
+  cachedGlobalDirectoryAt = 0;
+  window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+
+  return {
+    ok: true,
+    deletedCount: Math.max(deletedCount, records.length),
+    touchedFiles: Array.from(touchedFiles),
+  };
+}
+
+/**
+ * 1-Tap Admin Auto-Cleanup: keeps the single highest-priority primary record for
+ * every duplicate username (e.g. keeps primary `Bugz`, `Rabbit`, `Kyle`) and
+ * permanently deletes all redundant duplicates across the Gist!
+ */
+export async function adminPurgeAllRedundantDuplicates(): Promise<{
+  ok: boolean;
+  removedCount: number;
+  touchedFiles: string[];
+  error?: string;
+}> {
+  const listed = await fetchAllRawAccountsForAdmin(true);
+  if (!listed.ok) {
+    return { ok: false, removedCount: 0, touchedFiles: [], error: listed.error };
+  }
+  const redundant = listed.records.filter((r) => r.isDuplicate && !r.isPrimaryInGroup);
+  if (redundant.length === 0) {
+    return { ok: true, removedCount: 0, touchedFiles: [] };
+  }
+  const res = await adminDeleteAccountRecords(redundant);
+  return {
+    ok: res.ok,
+    removedCount: res.deletedCount,
+    touchedFiles: res.touchedFiles,
+    error: res.error,
+  };
 }
