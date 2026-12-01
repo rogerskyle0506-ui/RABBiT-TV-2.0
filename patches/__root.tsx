@@ -82,8 +82,13 @@ import { initUniversalInputNav } from "@/lib/universal-input-nav";
 import { UserChatModal } from "@/components/UserChatModal";
 import {
   isUserChatAllowed,
+  isUserChatLauncherVisible,
   USER_CHAT_UNDERAGE_REMOVAL_EVENT,
 } from "@/lib/chat-moderation";
+import {
+  initCloudProfileSync,
+  CLOUD_SYNC_UPDATED_EVENT,
+} from "@/lib/cloud-profile-sync";
 import {
   OPEN_USER_CHAT_EVENT,
   USER_CHAT_UPDATED_EVENT,
@@ -1408,7 +1413,7 @@ function RootComponent() {
   const [adminInboxThreadId, setAdminInboxThreadId] = useState<string | undefined>(undefined);
   const [showAdminTrials, setShowAdminTrials] = useState(false);
   const [showTrialUpgradeChat, setShowTrialUpgradeChat] = useState(false);
-  const [userChatAllowed, setUserChatAllowed] = useState<boolean>(() => isUserChatAllowed());
+  const [userChatAllowed, setUserChatAllowed] = useState<boolean>(() => isUserChatLauncherVisible());
   const [showUserChatModal, setShowUserChatModal] = useState(false);
   const [userChatLaunchPayload, setUserChatLaunchPayload] =
     useState<OpenUserChatPayload | null>(null);
@@ -1523,6 +1528,12 @@ function RootComponent() {
   useEffect(() => {
     return initUniversalInputNav();
   }, []);
+
+  // Seamless Cross-Device Cloud Profile, Theme, Mascot, Favorites & Watch History Sync
+  useEffect(() => {
+    if (!webAuthenticated || showFirstStartModal) return;
+    return initCloudProfileSync();
+  }, [webAuthenticated, showFirstStartModal]);
 
   // Initialize native Android always-alive background service, MediaSession & Back-to-minimize
   useEffect(() => {
@@ -1768,7 +1779,7 @@ function RootComponent() {
       setLargeButtonsState(getLargeButtons());
       setProfileMascotState(getActiveMascotBadge());
       setKidsLockedState(getKidsModeLocked());
-      const canUseChat = isUserChatAllowed();
+      const canUseChat = isUserChatLauncherVisible();
       setUserChatAllowed(canUseChat);
       if (!canUseChat) {
         setShowUserChatModal(false);
@@ -1850,7 +1861,7 @@ function RootComponent() {
     };
 
     const handleOpenUserChat = (event: Event) => {
-      if (!isUserChatAllowed()) return; // Hard 16+ & Kids Safe Mode enforcement
+      if (!isUserChatLauncherVisible()) return; // Hard under-16 & Kids Safe Mode enforcement
       const custom = event as CustomEvent<OpenUserChatPayload>;
       setShowProfileMenu(false);
       setUserChatLaunchPayload(custom.detail || {});
@@ -1877,6 +1888,7 @@ function RootComponent() {
     syncRootStateFromSettings();
     window.addEventListener("rabtv_settings_updated", syncRootStateFromSettings);
     window.addEventListener(WEB_AUTH_UPDATED_EVENT, syncRootStateFromSettings);
+    window.addEventListener(CLOUD_SYNC_UPDATED_EVENT, syncRootStateFromSettings);
     window.addEventListener(PROFILES_UPDATED_EVENT, syncRootStateFromSettings);
     window.addEventListener(MASCOT_UPDATED_EVENT, syncRootStateFromSettings);
     window.addEventListener(SIDEBAR_TOGGLE_EVENT, handleSidebarToggleEvent);
@@ -1894,6 +1906,7 @@ function RootComponent() {
         syncRootStateFromSettings
       );
       window.removeEventListener(WEB_AUTH_UPDATED_EVENT, syncRootStateFromSettings);
+      window.removeEventListener(CLOUD_SYNC_UPDATED_EVENT, syncRootStateFromSettings);
       window.removeEventListener(PROFILES_UPDATED_EVENT, syncRootStateFromSettings);
       window.removeEventListener(MASCOT_UPDATED_EVENT, syncRootStateFromSettings);
       window.removeEventListener(SIDEBAR_TOGGLE_EVENT, handleSidebarToggleEvent);
