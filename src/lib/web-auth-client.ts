@@ -59,6 +59,7 @@ export interface StoredWebAccount {
   v: 2;
   username: string;
   usernameLower: string;
+  age?: number;
   keyHash: string;
   keyHint: string;
   pwSaltB64: string;
@@ -84,6 +85,7 @@ interface EncryptedVaultSchema {
 export interface WebSessionState {
   authenticated: boolean;
   username: string;
+  age?: number;
   platformLabel: string;
   sessionEpoch: number;
   deviceKeyThumbprint: string;
@@ -557,11 +559,20 @@ function persistSession(next: WebSessionState | null): void {
       if (!localStorage.getItem("rabtv_profile_name")) {
         localStorage.setItem("rabtv_profile_name", next.username);
       }
+      if (
+        typeof next.age === "number" &&
+        next.age >= 1 &&
+        next.age <= 120 &&
+        !localStorage.getItem("rabtv_user_age")
+      ) {
+        localStorage.setItem("rabtv_user_age", String(Math.floor(next.age)));
+      }
     }
   } catch {
     // ignore
   }
   window.dispatchEvent(new Event(WEB_AUTH_UPDATED_EVENT));
+  window.dispatchEvent(new Event("rabtv_settings_updated"));
 }
 
 export function getCurrentWebSession(): WebSessionState | null {
@@ -600,6 +611,7 @@ export async function registerWebAccount(input: {
   username: string;
   password: string;
   activationKey: string;
+  age?: number;
 }): Promise<WebAuthActionResult> {
   const cfg = getGitHubAuthConfig();
   const username = sanitizeUsername(input.username);
@@ -658,10 +670,16 @@ export async function registerWebAccount(input: {
   const hwHash = await sha256B64u(`hw:${proof.hardwareHash}`);
   const now = Date.now();
 
+  const cleanAge =
+    typeof input.age === "number" && Number.isFinite(input.age) && input.age >= 1 && input.age <= 120
+      ? Math.floor(input.age)
+      : undefined;
+
   const newAcct: StoredWebAccount = {
     v: 2,
     username,
     usernameLower,
+    age: cleanAge,
     keyHash,
     keyHint: input.activationKey.trim().slice(-4).toUpperCase(),
     pwSaltB64: b64uEncode(salt),
@@ -695,6 +713,7 @@ export async function registerWebAccount(input: {
   const baseSess = {
     authenticated: true,
     username: newAcct.username,
+    age: cleanAge,
     platformLabel: proof.platformLabel,
     sessionEpoch: newAcct.sessionEpoch,
     deviceKeyThumbprint: thumbprint,
@@ -825,6 +844,7 @@ export async function loginWebAccount(input: {
   const baseSess = {
     authenticated: true,
     username: acct.username,
+    age: acct.age,
     platformLabel: acct.webSlot.platformLabel,
     sessionEpoch: acct.sessionEpoch,
     deviceKeyThumbprint: thumbprint,
@@ -999,4 +1019,78 @@ export async function adminUnbindWebDevice(
     ok: true,
     message: `Reset web device lock for ${acct.username}. Their Android APK was not touched.`,
   };
+}
+
+// ─── Safe Public Web Directory & Profile Age Sync (Zero Secrets Exposed) ─────
+
+export interface PublicWebDirectoryUser {
+  userId: string;
+  username: string;
+  platformLabel: string;
+  lastSeenAt: number;
+}
+
+/**
+ * Returns ONLY safe public directory info (`userId`, `username`, `platformLabel`,
+ * `lastSeenAt`) for non-disabled Web accounts so Messenger global user search can
+ * find ANY registered web user (e.g. "Bugs") even before they open Chat!
+ * Never returns passwords, salts, keys, or cryptographic device tokens.
+ */
+export async function fetchPublicWebDirectoryUsers(
+  force = false
+): Promise<PublicWebDirectoryUser[]> {
+  try {
+    const vaultRes = await readVaultFromGist(force);
+    if (!vaultRes.ok || !vaultRes.vault?.accounts) return [];
+    return Object.values(vaultRes.vault.accounts)
+      .filter((a) => a && !a.disabled && a.username)
+      .map((a) => ({
+        userId: `web_${a.usernameLower.replace(/[^a-z0-9._-]/g, "")}`,
+        username: a.username,
+        platformLabel: a.webSlot?.platformLabel || "Web Browser",
+        lastSeenAt: a.webSlot?.lastSeenAt || a.updatedAt || a.createdAt || Date.now(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Saves an authenticated Web user's verified age into their encrypted vault record
+ * and refreshes their local session so they stay verified across reloads.
+ */
+export async function saveWebAccountAge(age: number): Promise<boolean> {
+  if (!Number.isFinite(age) || age < 1 || age > 120) return false;
+  const safeAge = Math.floor(age);
+  const cur = loadStoredSession();
+  if (!cur?.username) return false;
+
+  try {
+    const cfg = getGitHubAuthConfig();
+    const vaultRes = await readVaultFromGist(true);
+    if (vaultRes.ok && vaultRes.vault) {
+      const acct = vaultRes.vault.accounts[cur.username.toLowerCase()];
+      if (acct) {
+        acct.age = safeAge;
+        acct.updatedAt = Date.now();
+        await writeVaultToGist(vaultRes.vault);
+      }
+    }
+    const baseSess = {
+      authenticated: cur.authenticated,
+      username: cur.username,
+      age: safeAge,
+      platformLabel: cur.platformLabel,
+      sessionEpoch: cur.sessionEpoch,
+      deviceKeyThumbprint: cur.deviceKeyThumbprint,
+      deviceTokenHash: cur.deviceTokenHash,
+      issuedAt: cur.issuedAt,
+      expiresAtMs: cur.expiresAtMs,
+    };
+    const signature = await signSessionEnvelope(baseSess, cfg.vaultSecret);
+    persistSession({ ...baseSess, signature });
+    return true;
+  } catch {
+    return false;
+  }
 }
