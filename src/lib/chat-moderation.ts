@@ -380,18 +380,18 @@ export function containsPhoneNumber(rawText: string): boolean {
   // 1. Convert keycap emoji digits (e.g. 5️⃣ -> 5) and circled/fullwidth/super/sub digits
   let normalized = rawText
     .replace(/([0-9])\uFE0F?\u20E3/g, "$1")
-    .replace(/[⓪-⑨⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉０-９]/g, (ch) => UNICODE_DIGIT_MAP[ch] || ch);
+    .replace(/[⓪①②③④⑤⑥⑦⑧⑨⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉０１２３４５６７８９]/g, (ch) => UNICODE_DIGIT_MAP[ch] || ch);
 
   // 2. Replace lookalike letters O/o -> 0 and l/I -> 1 near digits (100% Safari/Xbox/PS/TV compatible, zero lookbehind!)
   for (let pass = 0; pass < 3; pass++) {
     normalized = normalized
-      .replace(/(\d[\s.\-_()/]*)[oO](?=[\s.\-_()/]*\d)/g, "$10")
-      .replace(/(\d[\s.\-_()/]*)[lI](?=[\s.\-_()/]*\d)/g, "$11");
+      .replace(/(\d[\s.\-_()\/]*)[oO](?=[\s.\-_()\/]*\d)/g, "$10")
+      .replace(/(\d[\s.\-_()\/]*)[lI](?=[\s.\-_()\/]*\d)/g, "$11");
   }
 
   // 3. Standard & separated numeric phone patterns (7 to 15 digits with any separators)
   //    Examples: 555-123-4567, (705) 555 1234, +1.705.555.1234, 5 5 5 1 2 3 4, 555_123_4567
-  const numericSeqRe = /(?:\+?\d[\s.\-_()/\\|•*]*){7,15}/g;
+  const numericSeqRe = /(?:\+?\d[\s.\-_()\/\\|•*]*){7,15}/g;
   const numMatches = normalized.match(numericSeqRe) || [];
   for (const m of numMatches) {
     const digitsOnly = m.replace(/\D/g, "");
