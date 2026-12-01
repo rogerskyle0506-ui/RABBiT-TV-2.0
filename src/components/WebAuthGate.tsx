@@ -1,15 +1,14 @@
 // src/components/WebAuthGate.tsx
 /**
  * ============================================================================
- * ZERO-TRUST ENTERPRISE WEB LOGIN & SINGLE-DEVICE GATE (WebAuthGate.tsx)
+ * 100% GITHUB-BACKED WEB LOGIN & SINGLE-DEVICE GATE (WebAuthGate.tsx)
  * ============================================================================
- * - 100% BYPASSED on Native Android APK (`!isWebAuthEnforced()` renders children
- *   immediately with zero UI or behavioral change to the Android app).
+ * - 100% BYPASSED inside Native Android APK (`!isWebAuthEnforced()` renders
+ *   children immediately with zero UI or behavioral change to the Android app).
  * - On Web Browsers (Xbox Edge, PlayStation, iPhone Safari, Firestick Silk, PC):
- *   Fails CLOSED — app content does NOT mount until the Cloudflare Security Worker
- *   verifies the device's ECDSA P-256 signature, hardware attestation, & signed JWT.
+ *   Fails CLOSED — SplashIntro, ProfileSwitcher, Screensaver, Lobby Radio, and
+ *   app routes DO NOT MOUNT until live GitHub Gist verification succeeds!
  * - Full D-Pad, Xbox/PlayStation Gamepad, Touch (16px iOS safe), & Keyboard UX.
- * - Includes an Admin-Only Device Reset Drawer verified strictly server-side.
  */
 
 import React, { useEffect, useRef, useState } from "react";
@@ -24,6 +23,7 @@ import {
   adminUnbindWebDevice,
   WEB_AUTH_UPDATED_EVENT,
   type WebSessionState,
+  type AdminWebUserSummary,
 } from "@/lib/web-auth-client";
 import { detectWebPlatformLabel } from "@/lib/web-device-crypto";
 
@@ -42,13 +42,42 @@ function evaluatePasswordStrength(pw: string): {
   if (/\d/.test(pw)) score += 1;
   if (/[^a-zA-Z0-9]/.test(pw)) score += 1;
   const meetsMinimum = pw.length >= 10 && score >= 3;
-  if (score <= 1) return { score, label: "Weak (min 10 chars, mixed case + number)", color: "bg-red-500", meetsMinimum };
-  if (score === 2) return { score, label: "Fair — add a number or symbol", color: "bg-amber-500", meetsMinimum };
-  if (score === 3) return { score, label: "Strong Enterprise Password", color: "bg-cyan-400", meetsMinimum };
-  return { score, label: "Maximum Strength Password", color: "bg-emerald-400", meetsMinimum };
+  if (score <= 1)
+    return {
+      score,
+      label: "Weak (min 10 chars, mixed case + number)",
+      color: "bg-red-500",
+      meetsMinimum,
+    };
+  if (score === 2)
+    return {
+      score,
+      label: "Fair — add a number or symbol",
+      color: "bg-amber-500",
+      meetsMinimum,
+    };
+  if (score === 3)
+    return {
+      score,
+      label: "Strong Enterprise Password",
+      color: "bg-cyan-400",
+      meetsMinimum,
+    };
+  return {
+    score,
+    label: "Maximum Strength Password",
+    color: "bg-emerald-400",
+    meetsMinimum,
+  };
 }
 
-export function WebAuthGate({ children }: { children: React.ReactNode }) {
+export function WebAuthGate({
+  children,
+  onAuthChange,
+}: {
+  children: React.ReactNode;
+  onAuthChange?: (authenticated: boolean) => void;
+}) {
   // STRICT BYPASS: Inside compiled Android APK, render app immediately untouched!
   const enforced = isWebAuthEnforced();
 
@@ -65,9 +94,9 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [pwPreview, setPwPreview] = useState("");
 
-  // Admin Web Device Manager drawer state (server-verified X-Admin-Secret only)
+  // Admin Web Device Manager drawer state
   const [showAdminDrawer, setShowAdminDrawer] = useState(false);
-  const [adminUsers, setAdminUsers] = useState<any[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminWebUserSummary[]>([]);
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminStatus, setAdminStatus] = useState<string | null>(null);
 
@@ -79,6 +108,10 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
   const platformLabel = detectWebPlatformLabel();
 
   useEffect(() => {
+    onAuthChange?.(!enforced || (verified && !checking));
+  }, [enforced, verified, checking, onAuthChange]);
+
+  useEffect(() => {
     if (!enforced) {
       setVerified(true);
       setChecking(false);
@@ -87,24 +120,24 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
 
     let active = true;
 
-    const runLiveCheck = async () => {
-      const ok = await verifyWebSessionLive();
+    const runLiveCheck = async (force = false) => {
+      const ok = await verifyWebSessionLive(force);
       if (!active) return;
       setVerified(ok);
       setSession(ok ? getCurrentWebSession() : null);
       setChecking(false);
     };
 
-    void runLiveCheck();
+    void runLiveCheck(false);
 
-    // Continuous zero-trust heartbeat every 4 minutes + on tab resume
+    // Continuous encrypted GitHub Gist heartbeat every 4 minutes + on tab resume
     const heartbeat = window.setInterval(() => {
-      void runLiveCheck();
+      void runLiveCheck(false);
     }, 4 * 60 * 1000);
 
     const onVis = () => {
       if (document.visibilityState === "visible") {
-        void runLiveCheck();
+        void runLiveCheck(false);
       }
     };
     const onAuthEvt = () => {
@@ -128,7 +161,7 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
 
-  // Verified live session on Web -> render app + small unobtrusive Web Session badge
+  // Verified live session on Web -> render app + unobtrusive Web Session badge
   if (verified && !checking) {
     return (
       <>
@@ -136,7 +169,9 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
         {session && (
           <div className="fixed bottom-2.5 left-2.5 z-[99980] hidden sm:flex items-center gap-2 rounded-full border border-white/15 bg-black/80 px-3 py-1 text-[10px] font-bold text-zinc-300 backdrop-blur-md shadow-xl">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            <span>🔒 {session.username} • {session.platformLabel}</span>
+            <span>
+              🔒 {session.username} • {session.platformLabel}
+            </span>
             <button
               type="button"
               onClick={() => {
@@ -172,7 +207,9 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
       return;
     }
     if (mode === "register" && !pwStrength.meetsMinimum) {
-      setErrorMsg("Password must be at least 10 characters with uppercase, lowercase, and a number or symbol.");
+      setErrorMsg(
+        "Password must be at least 10 characters with uppercase, lowercase, and a number or symbol."
+      );
       return;
     }
     if (mode === "register" && activationKey.length < 6) {
@@ -210,7 +247,7 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
   const handleAdminLoadUsers = async () => {
     const secret = (adminSecretRef.current?.value || "").trim();
     if (!secret) {
-      setAdminStatus("Enter your Admin API Secret.");
+      setAdminStatus("Enter your Admin Secret (WEB_ADMIN_SECRET or Gist ID).");
       return;
     }
     setAdminBusy(true);
@@ -264,7 +301,7 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
             className="h-14 sm:h-16 w-auto object-contain drop-shadow-[0_0_20px_rgba(239,68,68,0.45)]"
           />
           <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-950/60 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-emerald-300">
-            <span>🛡️ Zero-Trust Encrypted Web Access</span>
+            <span>🛡️ AES-256 Encrypted Web Access</span>
           </div>
           <p className="text-xs text-zinc-300 leading-relaxed">
             Detected Device: <strong className="text-cyan-300">{platformLabel}</strong>
@@ -275,7 +312,7 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
           <div className="py-10 flex flex-col items-center gap-3 text-center">
             <div className="h-9 w-9 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
             <p className="text-xs font-bold text-zinc-300">
-              Verifying cryptographic device proof...
+              Verifying encrypted device credentials...
             </p>
           </div>
         ) : showAdminDrawer ? (
@@ -300,7 +337,7 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
                 ref={adminSecretRef}
                 type="password"
                 autoComplete="off"
-                placeholder="Cloudflare ADMIN_API_SECRET"
+                placeholder="WEB_ADMIN_SECRET (or Gist ID)"
                 className="flex-1 min-w-0 h-12 rounded-xl border border-white/20 bg-black/80 px-3.5 text-base font-bold text-white placeholder-zinc-500 focus:outline-none"
               />
               <button
@@ -323,10 +360,13 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-black text-white truncate">
-                      {u.username} <span className="text-zinc-400 font-mono">(••{u.keyHint})</span>
+                      {u.username}{" "}
+                      <span className="text-zinc-400 font-mono">(••{u.keyHint})</span>
                     </p>
                     <p className="text-[10.5px] text-zinc-400 truncate">
-                      {u.webBound ? `🔒 ${u.platformLabel}` : "🔓 Unbound (Ready for new device)"}
+                      {u.webBound
+                        ? `🔒 ${u.platformLabel}`
+                        : "🔓 Unbound (Ready for new device)"}
                     </p>
                   </div>
                   {u.webBound && (
@@ -345,7 +385,7 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
           </div>
         ) : (
           <>
-            {/* Mode Switcher Tabs (Large 48px Targets for D-Pad, Xbox/PS & Touch) */}
+            {/* Mode Switcher Tabs (48px Targets for D-Pad, Xbox/PS & Touch) */}
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -385,7 +425,9 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
                 className="rounded-2xl border-2 border-red-400/75 bg-red-950/90 px-4 py-3 text-xs font-bold text-red-100 leading-relaxed space-y-1"
               >
                 <p>
-                  {errorCode === "DEVICE_BOUND_ELSEWHERE" ? "🔒 Device Lock Active" : "⚠️ Access Denied"}
+                  {errorCode === "DEVICE_BOUND_ELSEWHERE"
+                    ? "🔒 Device Lock Active"
+                    : "⚠️ Access Denied"}
                 </p>
                 <p className="font-semibold text-white/95">{errorMsg}</p>
               </div>
@@ -476,7 +518,6 @@ export function WebAuthGate({ children }: { children: React.ReactNode }) {
               </button>
             </form>
 
-            {/* Clear Policy Note + Controller Hint + Subtle Admin Trigger */}
             <div className="pt-2 border-t border-white/10 space-y-2 text-[11px] text-zinc-400">
               <p className="leading-snug">
                 • Web access locks strictly to <strong className="text-zinc-200">1 browser device</strong> (IP changes &amp; Wi-Fi switches are always allowed). Your <strong className="text-emerald-300">Android APK</strong> stays completely separate and unaffected.
