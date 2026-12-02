@@ -20,6 +20,7 @@ import {
   getChannelReliabilityScore,
   isChannelQuarantined,
   getBackupStreamsForChannel,
+  hydrateFullLiveCatalog,
   syncVerifiedCatalogSnapshot,
   getVerifiedCatalogMeta,
   getVerifiedPlayableChannels,
@@ -74,7 +75,7 @@ import {
   getSavedUserAge,
   purgeOldTmdbCaches,
 } from '@/lib/settings';
-import { ScrollPillBar } from '@/components/scroll-pill-bar';
+import { LiveBrowseFilterDeck, type FilterOptionItem } from '@/components/LiveBrowseFilterDeck';
 import {
   getChannelDescription,
   getChannelRichMeta,
@@ -132,27 +133,374 @@ const IMG_LIVETV_CHANNEL_FRAME =
   'https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-channel-card-frame.jpg';
 const IMG_LIVEPLAYER_STUDIO_BG =
   'https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-liveplayer-studio-bg.jpg';
+const IMG_LIVETV_TOP_TRAY =
+  'https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-top-tray-bg.jpg';
+const IMG_LIVETV_TELEMETRY_WELL =
+  'https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-telemetry-well-bg.jpg';
+const IMG_LIVETV_CATALOG_VAULT =
+  'https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-catalog-vault-bg.jpg';
+const IMG_LIVETV_GUIDE_ROW =
+  'https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-guide-row-bg.jpg';
 
 const LIVETV_VIEWPORT_STYLES = `
-  /* 6-Theme Hue-Shift Sync Across All Live TV Broadcast Plates */
+  /* ==========================================================================
+     100% THEME-DRIVEN SEMANTIC DESIGN TOKENS (6 RABBiT TV PALETTES)
+     Every surface, border, glow, text tone, rivet gradient & status accent
+     adapts live when the user switches themes — ZERO static component colors!
+     ========================================================================== */
   :root,
   html[data-theme="violet"] {
     --rabtv-ltv-plate-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02);
+    --rtv-bg-base: rgba(9, 7, 18, 0.94);
+    --rtv-bg-elevated: rgba(24, 16, 46, 0.88);
+    --rtv-bg-recessed: rgba(12, 9, 24, 0.86);
+    --rtv-bg-modal: rgba(13, 10, 26, 0.97);
+    --rtv-bg-pill: rgba(20, 14, 38, 0.82);
+    --rtv-badge-bg: rgba(76, 29, 149, 0.58);
+    --rtv-backdrop-scrim: rgba(6, 4, 14, 0.84);
+    --rtv-border-subtle: rgba(139, 92, 246, 0.28);
+    --rtv-border-accent: rgba(167, 139, 250, 0.55);
+    --rtv-border-strong: rgba(196, 181, 253, 0.85);
+    --rtv-accent-primary: rgb(167, 139, 250);
+    --rtv-accent-secondary: rgb(129, 140, 248);
+    --rtv-accent-gradient: linear-gradient(135deg, rgb(124, 58, 237), rgb(147, 51, 234), rgb(79, 70, 229));
+    --rtv-accent-glow: 0 0 18px rgba(139, 92, 246, 0.36);
+    --rtv-modal-shadow: 0 24px 64px rgba(0, 0, 0, 0.88), 0 0 36px rgba(139, 92, 246, 0.24);
+    --rtv-neon-edge: linear-gradient(90deg, transparent, rgba(167, 139, 250, 0.9), rgba(129, 140, 248, 0.85), transparent);
+    --rtv-vault-aura: radial-gradient(ellipse 85% 40% at 50% 0%, rgba(139, 92, 246, 0.16), transparent 72%);
+    --rtv-grid-line: rgba(167, 139, 250, 0.06);
+    --rtv-text-primary: rgb(248, 250, 252);
+    --rtv-text-secondary: rgb(226, 232, 240);
+    --rtv-text-muted: rgb(166, 173, 194);
+    --rtv-text-accent: rgb(216, 180, 254);
+    --rtv-text-on-accent: rgb(255, 255, 255);
   }
   html[data-theme="red"] {
     --rabtv-ltv-plate-filter: hue-rotate(0deg) saturate(1.08) brightness(1.0);
+    --rtv-bg-base: rgba(12, 8, 9, 0.94);
+    --rtv-bg-elevated: rgba(38, 13, 16, 0.88);
+    --rtv-bg-recessed: rgba(18, 9, 11, 0.86);
+    --rtv-bg-modal: rgba(18, 9, 11, 0.97);
+    --rtv-bg-pill: rgba(34, 12, 15, 0.84);
+    --rtv-badge-bg: rgba(127, 29, 29, 0.62);
+    --rtv-backdrop-scrim: rgba(10, 4, 5, 0.85);
+    --rtv-border-subtle: rgba(239, 68, 68, 0.28);
+    --rtv-border-accent: rgba(248, 113, 113, 0.56);
+    --rtv-border-strong: rgba(252, 165, 165, 0.86);
+    --rtv-accent-primary: rgb(248, 113, 113);
+    --rtv-accent-secondary: rgb(251, 146, 60);
+    --rtv-accent-gradient: linear-gradient(135deg, rgb(220, 38, 38), rgb(225, 29, 72), rgb(234, 88, 12));
+    --rtv-accent-glow: 0 0 18px rgba(239, 68, 68, 0.36);
+    --rtv-modal-shadow: 0 24px 64px rgba(0, 0, 0, 0.88), 0 0 36px rgba(239, 68, 68, 0.24);
+    --rtv-neon-edge: linear-gradient(90deg, transparent, rgba(239, 68, 68, 0.92), rgba(251, 113, 133, 0.85), transparent);
+    --rtv-vault-aura: radial-gradient(ellipse 85% 40% at 50% 0%, rgba(239, 68, 68, 0.16), transparent 72%);
+    --rtv-grid-line: rgba(248, 113, 113, 0.06);
+    --rtv-text-primary: rgb(250, 250, 250);
+    --rtv-text-secondary: rgb(228, 228, 231);
+    --rtv-text-muted: rgb(180, 168, 170);
+    --rtv-text-accent: rgb(252, 165, 165);
+    --rtv-text-on-accent: rgb(255, 255, 255);
   }
   html[data-theme="midnight"] {
     --rabtv-ltv-plate-filter: hue-rotate(-132deg) saturate(1.14) brightness(1.04);
+    --rtv-bg-base: rgba(7, 11, 22, 0.94);
+    --rtv-bg-elevated: rgba(15, 28, 56, 0.88);
+    --rtv-bg-recessed: rgba(10, 17, 34, 0.86);
+    --rtv-bg-modal: rgba(10, 17, 34, 0.97);
+    --rtv-bg-pill: rgba(15, 26, 52, 0.84);
+    --rtv-badge-bg: rgba(30, 58, 138, 0.62);
+    --rtv-backdrop-scrim: rgba(4, 8, 18, 0.85);
+    --rtv-border-subtle: rgba(59, 130, 246, 0.30);
+    --rtv-border-accent: rgba(56, 189, 248, 0.56);
+    --rtv-border-strong: rgba(125, 211, 252, 0.86);
+    --rtv-accent-primary: rgb(56, 189, 248);
+    --rtv-accent-secondary: rgb(59, 130, 246);
+    --rtv-accent-gradient: linear-gradient(135deg, rgb(37, 99, 235), rgb(8, 145, 178), rgb(2, 132, 199));
+    --rtv-accent-glow: 0 0 18px rgba(56, 189, 248, 0.36);
+    --rtv-modal-shadow: 0 24px 64px rgba(0, 0, 0, 0.88), 0 0 36px rgba(56, 189, 248, 0.24);
+    --rtv-neon-edge: linear-gradient(90deg, transparent, rgba(56, 189, 248, 0.92), rgba(59, 130, 246, 0.85), transparent);
+    --rtv-vault-aura: radial-gradient(ellipse 85% 40% at 50% 0%, rgba(56, 189, 248, 0.16), transparent 72%);
+    --rtv-grid-line: rgba(56, 189, 248, 0.06);
+    --rtv-text-primary: rgb(248, 250, 252);
+    --rtv-text-secondary: rgb(226, 232, 240);
+    --rtv-text-muted: rgb(162, 178, 200);
+    --rtv-text-accent: rgb(125, 211, 252);
+    --rtv-text-on-accent: rgb(255, 255, 255);
   }
   html[data-theme="emerald"] {
     --rabtv-ltv-plate-filter: hue-rotate(154deg) saturate(1.10) brightness(1.02);
+    --rtv-bg-base: rgba(6, 15, 12, 0.94);
+    --rtv-bg-elevated: rgba(12, 40, 31, 0.88);
+    --rtv-bg-recessed: rgba(9, 24, 19, 0.86);
+    --rtv-bg-modal: rgba(9, 24, 19, 0.97);
+    --rtv-bg-pill: rgba(12, 36, 28, 0.84);
+    --rtv-badge-bg: rgba(6, 78, 59, 0.62);
+    --rtv-backdrop-scrim: rgba(4, 12, 9, 0.85);
+    --rtv-border-subtle: rgba(16, 185, 129, 0.30);
+    --rtv-border-accent: rgba(52, 211, 153, 0.56);
+    --rtv-border-strong: rgba(110, 231, 183, 0.86);
+    --rtv-accent-primary: rgb(52, 211, 153);
+    --rtv-accent-secondary: rgb(45, 212, 191);
+    --rtv-accent-gradient: linear-gradient(135deg, rgb(5, 150, 105), rgb(13, 148, 136), rgb(22, 163, 74));
+    --rtv-accent-glow: 0 0 18px rgba(16, 185, 129, 0.36);
+    --rtv-modal-shadow: 0 24px 64px rgba(0, 0, 0, 0.88), 0 0 36px rgba(16, 185, 129, 0.24);
+    --rtv-neon-edge: linear-gradient(90deg, transparent, rgba(52, 211, 153, 0.92), rgba(45, 212, 191, 0.85), transparent);
+    --rtv-vault-aura: radial-gradient(ellipse 85% 40% at 50% 0%, rgba(16, 185, 129, 0.16), transparent 72%);
+    --rtv-grid-line: rgba(52, 211, 153, 0.06);
+    --rtv-text-primary: rgb(245, 250, 248);
+    --rtv-text-secondary: rgb(218, 234, 228);
+    --rtv-text-muted: rgb(160, 186, 176);
+    --rtv-text-accent: rgb(110, 231, 183);
+    --rtv-text-on-accent: rgb(255, 255, 255);
   }
   html[data-theme="amber"] {
     --rabtv-ltv-plate-filter: hue-rotate(28deg) saturate(1.14) brightness(1.04);
+    --rtv-bg-base: rgba(16, 12, 7, 0.94);
+    --rtv-bg-elevated: rgba(44, 30, 12, 0.88);
+    --rtv-bg-recessed: rgba(24, 17, 8, 0.86);
+    --rtv-bg-modal: rgba(24, 17, 8, 0.97);
+    --rtv-bg-pill: rgba(38, 26, 10, 0.84);
+    --rtv-badge-bg: rgba(120, 53, 15, 0.62);
+    --rtv-backdrop-scrim: rgba(12, 9, 4, 0.85);
+    --rtv-border-subtle: rgba(245, 158, 11, 0.30);
+    --rtv-border-accent: rgba(251, 191, 36, 0.56);
+    --rtv-border-strong: rgba(253, 224, 71, 0.86);
+    --rtv-accent-primary: rgb(251, 191, 36);
+    --rtv-accent-secondary: rgb(249, 115, 22);
+    --rtv-accent-gradient: linear-gradient(135deg, rgb(245, 158, 11), rgb(217, 119, 6), rgb(202, 138, 4));
+    --rtv-accent-glow: 0 0 18px rgba(245, 158, 11, 0.36);
+    --rtv-modal-shadow: 0 24px 64px rgba(0, 0, 0, 0.88), 0 0 36px rgba(245, 158, 11, 0.24);
+    --rtv-neon-edge: linear-gradient(90deg, transparent, rgba(251, 191, 36, 0.92), rgba(249, 115, 22, 0.85), transparent);
+    --rtv-vault-aura: radial-gradient(ellipse 85% 40% at 50% 0%, rgba(245, 158, 11, 0.16), transparent 72%);
+    --rtv-grid-line: rgba(251, 191, 36, 0.06);
+    --rtv-text-primary: rgb(252, 249, 245);
+    --rtv-text-secondary: rgb(236, 228, 218);
+    --rtv-text-muted: rgb(192, 178, 162);
+    --rtv-text-accent: rgb(252, 211, 77);
+    --rtv-text-on-accent: rgb(255, 255, 255);
   }
   html[data-theme="cyan"] {
     --rabtv-ltv-plate-filter: hue-rotate(-154deg) saturate(1.12) brightness(1.04);
+    --rtv-bg-base: rgba(6, 14, 18, 0.94);
+    --rtv-bg-elevated: rgba(12, 36, 46, 0.88);
+    --rtv-bg-recessed: rgba(9, 22, 29, 0.86);
+    --rtv-bg-modal: rgba(9, 22, 29, 0.97);
+    --rtv-bg-pill: rgba(12, 32, 42, 0.84);
+    --rtv-badge-bg: rgba(22, 78, 99, 0.62);
+    --rtv-backdrop-scrim: rgba(4, 10, 14, 0.85);
+    --rtv-border-subtle: rgba(6, 182, 212, 0.30);
+    --rtv-border-accent: rgba(34, 211, 238, 0.56);
+    --rtv-border-strong: rgba(103, 232, 249, 0.86);
+    --rtv-accent-primary: rgb(34, 211, 238);
+    --rtv-accent-secondary: rgb(45, 212, 191);
+    --rtv-accent-gradient: linear-gradient(135deg, rgb(8, 145, 178), rgb(13, 148, 136), rgb(37, 99, 235));
+    --rtv-accent-glow: 0 0 18px rgba(34, 211, 238, 0.36);
+    --rtv-modal-shadow: 0 24px 64px rgba(0, 0, 0, 0.88), 0 0 36px rgba(34, 211, 238, 0.24);
+    --rtv-neon-edge: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.92), rgba(45, 212, 191, 0.85), transparent);
+    --rtv-vault-aura: radial-gradient(ellipse 85% 40% at 50% 0%, rgba(6, 182, 212, 0.16), transparent 72%);
+    --rtv-grid-line: rgba(34, 211, 238, 0.06);
+    --rtv-text-primary: rgb(244, 250, 252);
+    --rtv-text-secondary: rgb(220, 236, 242);
+    --rtv-text-muted: rgb(156, 186, 198);
+    --rtv-text-accent: rgb(103, 232, 249);
+    --rtv-text-on-accent: rgb(255, 255, 255);
+  }
+
+  /* ==========================================================================
+     TASK 1: THEME-AWARE CUSTOM BACKGROUND WRAPPERS (RICH + LOW-RAM PATHS)
+     Covers: Top Utility Tray, Telemetry Well, Broadcast Catalog Vault & Rows
+     ========================================================================== */
+
+  /* Shared Theme-Hue-Shifted Plate Artwork & Readability Scrim (Bypassed on Low-RAM) */
+  .rabtv-rtv-plate-art {
+    position: absolute;
+    inset: 0;
+    background-size: 100% 100%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    opacity: 0.92;
+    filter: var(--rabtv-ltv-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rabtv-rtv-plate-scrim {
+    position: absolute;
+    inset: 6px 12px;
+    border-radius: 12px;
+    background: var(--rtv-bg-base);
+    opacity: 0.56;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  /* 1. Top-of-Page Utility Telemetry Tray (wraps clock, Auto-Feeds, Restore & Reset) */
+  .rabtv-rtv-top-tray {
+    position: relative;
+    overflow: hidden;
+    border-radius: 18px;
+    border: 1px solid var(--rtv-border-subtle);
+    background: var(--rtv-bg-recessed);
+    contain: layout paint;
+  }
+  .rabtv-rtv-top-tray--rich {
+    border-color: transparent;
+    box-shadow: var(--rtv-accent-glow);
+  }
+  .rabtv-rtv-top-tray--lowram::before {
+    content: "";
+    position: absolute;
+    inset-inline: 16px;
+    top: 0;
+    height: 1.5px;
+    background: var(--rtv-neon-edge);
+    pointer-events: none;
+  }
+
+  /* 2. Broadcast Telemetry Well (wraps Verified Working / Fast HD / Slow / 4h Lock pills) */
+  .rabtv-rtv-telemetry-well {
+    position: relative;
+    overflow: hidden;
+    border-radius: 18px;
+    border: 1px solid var(--rtv-border-subtle);
+    background: var(--rtv-bg-recessed);
+    contain: layout paint;
+  }
+  .rabtv-rtv-telemetry-well--rich {
+    border-color: transparent;
+    box-shadow: var(--rtv-accent-glow);
+  }
+  .rabtv-rtv-telemetry-well--lowram::after {
+    content: "";
+    position: absolute;
+    inset-inline: 24px;
+    bottom: 0;
+    height: 1.5px;
+    background: var(--rtv-neon-edge);
+    pointer-events: none;
+  }
+
+  /* 3. Broadcast Catalog Vault (wraps Channel Rows/Grid + Lower Pagination Deck) */
+  .rabtv-rtv-catalog-vault {
+    position: relative;
+    overflow: hidden;
+    border-radius: 26px;
+    border: 1.5px solid var(--rtv-border-subtle);
+    background: var(--rtv-bg-base);
+    contain: layout paint;
+  }
+  .rabtv-rtv-catalog-vault--rich {
+    background-image:
+      var(--rtv-vault-aura),
+      linear-gradient(to right, var(--rtv-grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--rtv-grid-line) 1px, transparent 1px);
+    background-size: 100% 100%, 28px 28px, 28px 28px;
+    box-shadow: var(--rtv-modal-shadow);
+  }
+  /* Top-anchored proportional rabbit-skull vault crown (never stretches on tall channel lists!) */
+  .rabtv-rtv-vault-art-top {
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    height: min(680px, 100%);
+    background-size: 100% auto;
+    background-position: top center;
+    background-repeat: no-repeat;
+    opacity: 0.78;
+    filter: var(--rabtv-ltv-plate-filter);
+    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.85) 55%, transparent 100%);
+    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.85) 55%, transparent 100%);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rabtv-rtv-vault-art-bottom {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: min(260px, 45%);
+    background-size: 100% auto;
+    background-position: bottom center;
+    background-repeat: no-repeat;
+    opacity: 0.68;
+    filter: var(--rabtv-ltv-plate-filter);
+    -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.7) 48%, transparent 100%);
+    mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.7) 48%, transparent 100%);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rabtv-rtv-catalog-vault::before,
+  .rabtv-rtv-catalog-vault::after {
+    content: "";
+    position: absolute;
+    inset-inline: 20px;
+    height: 2px;
+    background: var(--rtv-neon-edge);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .rabtv-rtv-catalog-vault::before { top: 0; }
+  .rabtv-rtv-catalog-vault::after { bottom: 0; }
+
+  /* Subtle Punk-Grunge Film Grain Overlay (Disabled automatically in Low-RAM mode) */
+  .rabtv-rtv-grunge-grain {
+    position: absolute;
+    inset: 0;
+    opacity: 0.05;
+    pointer-events: none;
+    z-index: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+    background-size: 120px 120px;
+  }
+
+  /* 4. Armored Broadcast Guide Row Plate (Custom steel+neon plate on Rich, clean CSS on Low-RAM) */
+  .rabtv-epg-row {
+    position: relative;
+    overflow: hidden;
+    background: var(--rtv-bg-recessed);
+    border-color: var(--rtv-border-subtle);
+    contain: layout paint;
+    transition: transform 150ms ease, border-color 150ms ease, background-color 150ms ease;
+  }
+  .rabtv-epg-row--rich {
+    border-color: transparent;
+  }
+  .rabtv-epg-row--rich:hover {
+    transform: translateX(2px);
+  }
+  .rabtv-epg-row--lowram:hover {
+    border-color: var(--rtv-border-accent);
+    transform: none;
+  }
+  .rabtv-epg-row--lowram::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 14%;
+    bottom: 14%;
+    width: 3px;
+    border-radius: 9999px;
+    background: var(--rtv-accent-primary);
+    opacity: 0.72;
+    pointer-events: none;
+  }
+  .rabtv-epg-row-art {
+    position: absolute;
+    inset: 0;
+    background-size: 100% 100%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    opacity: 0.94;
+    filter: var(--rabtv-ltv-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rabtv-epg-row-scrim {
+    position: absolute;
+    inset: 8px 14px 8px 26px;
+    border-radius: 10px;
+    background: var(--rtv-bg-base);
+    opacity: 0.54;
+    pointer-events: none;
+    z-index: 1;
   }
 
   /* Broadcast Program Room Control Deck */
@@ -160,8 +508,8 @@ const LIVETV_VIEWPORT_STYLES = `
     position: relative;
     overflow: visible;
     box-sizing: border-box;
-    padding: clamp(24px, 5.5%, 36px) clamp(22px, 6%, 40px) !important;
-    background-color: rgba(12, 10, 9, 0.90);
+    padding: clamp(22px, 5%, 34px) clamp(18px, 5.5%, 38px) !important;
+    background-color: var(--rtv-bg-base);
   }
   .rabtv-ltv-deck-9slice {
     position: absolute;
@@ -195,9 +543,9 @@ const LIVETV_VIEWPORT_STYLES = `
     border-radius: 14px;
     background: linear-gradient(
       180deg,
-      rgba(12, 10, 9, 0.84) 0%,
-      rgba(12, 10, 9, 0.68) 58%,
-      rgba(12, 10, 9, 0.46) 100%
+      var(--rtv-bg-base) 0%,
+      var(--rtv-bg-recessed) 58%,
+      transparent 100%
     );
     pointer-events: none;
     z-index: 1;
@@ -207,7 +555,7 @@ const LIVETV_VIEWPORT_STYLES = `
   .rabtv-ltv-card-plate {
     position: relative;
     overflow: hidden;
-    background-color: #0c0a09;
+    background-color: var(--rtv-bg-base);
     contain: layout paint;
   }
   .rabtv-ltv-card-9slice {
@@ -237,7 +585,8 @@ const LIVETV_VIEWPORT_STYLES = `
     justify-content: flex-start;
     border-radius: 18px;
     overflow: hidden;
-    background-color: #0c0a09;
+    background-color: var(--rtv-bg-base);
+    border: 1px solid var(--rtv-border-subtle);
     contain: layout paint;
   }
   .rabtv-ltv-section-banner-bg {
@@ -260,7 +609,7 @@ const LIVETV_VIEWPORT_STYLES = `
   .rabtv-ltv-section-banner-scrim {
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, rgba(12, 10, 9, 0.64) 0%, rgba(12, 10, 9, 0.36) 62%, rgba(12, 10, 9, 0.08) 100%);
+    background: linear-gradient(90deg, var(--rtv-bg-base) 0%, var(--rtv-bg-recessed) 58%, transparent 100%);
     pointer-events: none;
     z-index: 1;
   }
@@ -273,7 +622,7 @@ const LIVETV_VIEWPORT_STYLES = `
     max-height: 220px;
     border-radius: 16px;
     overflow: hidden;
-    background-color: #0c0a09;
+    background-color: var(--rtv-bg-base);
     contain: layout paint;
   }
   .rabtv-ltv-studio-stage img {
@@ -313,7 +662,7 @@ const LIVETV_VIEWPORT_STYLES = `
   .rabtv-ltv-input-shell {
     position: relative;
     overflow: hidden;
-    background-color: #0c0a09;
+    background-color: var(--rtv-bg-base);
     contain: layout paint;
   }
   .rabtv-ltv-input-9slice {
@@ -333,7 +682,7 @@ const LIVETV_VIEWPORT_STYLES = `
   .rabtv-ltv-dd-shell {
     position: relative;
     overflow: hidden;
-    background-color: #0c0a09;
+    background-color: var(--rtv-bg-base);
     contain: layout paint;
   }
   .rabtv-ltv-dd-bg {
@@ -345,11 +694,11 @@ const LIVETV_VIEWPORT_STYLES = `
     z-index: 0;
   }
 
-  /* Armored Image Buttons & Pill Track */
+  /* Armored Image Buttons */
   .rabtv-ltv-btn {
     position: relative;
     overflow: hidden;
-    background-color: #0c0a09;
+    background-color: var(--rtv-bg-base);
     border: 0 !important;
     contain: layout paint;
     transition: transform 140ms ease, opacity 140ms ease;
@@ -367,34 +716,9 @@ const LIVETV_VIEWPORT_STYLES = `
   .rabtv-ltv-btn-scrim {
     position: absolute;
     inset: 0;
-    background: radial-gradient(ellipse 76% 68% at 50% 50%, rgba(12,10,9,0.42) 0%, rgba(12,10,9,0.16) 100%);
+    background: radial-gradient(ellipse 76% 68% at 50% 50%, var(--rtv-bg-recessed) 0%, transparent 100%);
     pointer-events: none;
     z-index: 1;
-  }
-  .rabtv-ltv-pill-track {
-    position: relative;
-    overflow: hidden;
-    background-color: rgba(12, 10, 9, 0.85);
-    contain: layout paint;
-  }
-  .rabtv-ltv-pill-track-bg {
-    position: absolute;
-    inset: 0;
-    background-size: 100% 100%;
-    opacity: 0.72;
-    filter: var(--rabtv-ltv-plate-filter);
-    pointer-events: none;
-    z-index: 0;
-  }
-  .rabtv-ltv-pill-scroll {
-    -webkit-mask-image: linear-gradient(to right, transparent 0%, black 14px, black calc(100% - 14px), transparent 100%);
-    mask-image: linear-gradient(to right, transparent 0%, black 14px, black calc(100% - 14px), transparent 100%);
-  }
-  .rabtv-epg-row {
-    transition: transform 160ms ease, border-color 160ms ease, background-color 160ms ease;
-  }
-  .rabtv-epg-row:hover {
-    transform: translateX(2px);
   }
 `;
 
@@ -1250,6 +1574,7 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
   isPinned,
   lastScannedAt,
   clockFormat,
+  isLowRam,
   tokens,
   onTogglePin,
   onHideChannel,
@@ -1261,6 +1586,7 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
   isPinned: boolean;
   lastScannedAt?: number;
   clockFormat: '12h' | '24h';
+  isLowRam: boolean;
   tokens: LiveTvThemeTokens;
   onTogglePin: (channelId: string, channelTitle: string) => void;
   onHideChannel: (channelId: string, channelTitle: string) => void;
@@ -1294,12 +1620,27 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
 
   return (
     <div
-      className={`rabtv-epg-row rounded-2xl border p-3 sm:p-3.5 flex flex-col lg:flex-row lg:items-center gap-3 ${
-        isPinned ? tokens.surfaceCardPinned : `${tokens.surfaceCard} ${tokens.borderHover}`
+      className={`rabtv-epg-row ${
+        isLowRam
+          ? 'rabtv-epg-row--lowram p-3 sm:p-3.5 pl-4'
+          : 'rabtv-epg-row--rich py-3.5 sm:py-4 pr-4 sm:pr-6 pl-7 sm:pl-10'
+      } rounded-2xl border flex flex-col lg:flex-row lg:items-center gap-3 ${
+        isPinned ? tokens.surfaceCardPinned : tokens.borderHover
       }`}
     >
+      {!isLowRam && (
+        <>
+          <div
+            className="rabtv-epg-row-art"
+            aria-hidden="true"
+            style={{ backgroundImage: `url(${IMG_LIVETV_GUIDE_ROW})` }}
+          />
+          <div className="rabtv-epg-row-scrim" aria-hidden="true" />
+        </>
+      )}
+
       {/* Column 1: Channel Identity, Logo & Regional Market */}
-      <div className="flex items-center gap-3 lg:w-[310px] shrink-0 min-w-0">
+      <div className="relative z-10 flex items-center gap-3 lg:w-[310px] shrink-0 min-w-0">
         <div className="relative h-14 w-16 sm:h-16 sm:w-20 shrink-0 rounded-xl border border-white/12 bg-black/85 p-1.5 flex items-center justify-center overflow-hidden">
           {safeLogo && !logoFailed ? (
             <img
@@ -1358,7 +1699,7 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
       </div>
 
       {/* Column 2: Regional Positioning + Optional Now / Up-Next Program Timeline (Missing fields omitted cleanly!) */}
-      <div className="flex-1 min-w-0 space-y-2 text-left">
+      <div className="relative z-10 flex-1 min-w-0 space-y-2 text-left">
         {nowProg?.title ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
             <div className="rounded-xl border border-emerald-500/30 bg-black/70 px-3 py-2 space-y-1 min-w-0">
@@ -1406,7 +1747,7 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
       </div>
 
       {/* Column 3: Direct Tune-In & Quick Controls */}
-      <div className="flex items-center gap-1.5 shrink-0 justify-end">
+      <div className="relative z-10 flex items-center gap-1.5 shrink-0 justify-end">
         <button
           type="button"
           onClick={() => onInspectChannel(channel)}
@@ -2295,6 +2636,7 @@ function LiveTvComponent() {
   const [pinToast, setPinToast] = useState<string | null>(null);
 
   const [loading, setLoading] = useState<boolean>(true);
+  const [hydratingCatalog, setHydratingCatalog] = useState<boolean>(true);
   const [probing, setProbing] = useState<boolean>(false);
   const [probeProgress, setProbeProgress] = useState<{ done: number; total: number }>({
     done: 0,
@@ -2333,7 +2675,6 @@ function LiveTvComponent() {
   const probeRunIdRef = useRef<number>(0);
   const probeAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const genreScrollRef = useRef<HTMLDivElement>(null);
 
   // Sync live settings whenever Sidebar changes anything
   useEffect(() => {
@@ -2411,15 +2752,6 @@ function LiveTvComponent() {
     window.addEventListener(STREAM_STATUS_UPDATED_EVENT, onStreamStatusChange);
     window.addEventListener(LIVE_LANGUAGES_UPDATED_EVENT, onLanguagesChange);
 
-    void syncVerifiedCatalogSnapshot(false).then((manifest) => {
-      setVerifiedMeta(getVerifiedCatalogMeta());
-      if (manifest && !isProbingRef.current) {
-        setCatalogRevision((r) => r + 1);
-      }
-    });
-    void syncDynamicLiveChannels(false).then(() => {
-      setDynamicStatus(getDynamicScrapeStatus());
-    });
     void fetchStreamStatusMap(false).then((m) => setStreamStatusMap({ ...m }));
 
     return () => {
@@ -2650,8 +2982,15 @@ function LiveTvComponent() {
   const loadChannelsInstantly = useCallback(
     async (opts?: { syncSnapshot?: boolean }) => {
       setLoading(true);
+      setHydratingCatalog(true);
       try {
-        await syncVerifiedCatalogSnapshot(Boolean(opts?.syncSnapshot));
+        // FULL HYDRATION BARRIER: awaits verified 12h snapshot + 24h dynamic FAST/FTA
+        // + OTA overrides + active language feeds BEFORE reading counts or scanning.
+        // Eliminates the 90 -> 1800 -> 2300 partial-count race completely!
+        await hydrateFullLiveCatalog({
+          selectedLanguages: getSelectedLiveLanguages(),
+          force: Boolean(opts?.syncSnapshot),
+        });
 
         const originalCategory =
           selectedCategory === 'All'
@@ -2665,12 +3004,15 @@ function LiveTvComponent() {
         });
 
         setRawChannels(verifiedPool);
+        setDynamicStatus(getDynamicScrapeStatus());
         setVerifiedMeta(getVerifiedCatalogMeta());
+        setHydratingCatalog(false);
         setLoading(false);
 
         void runFastBackgroundProbe(verifiedPool);
       } catch (err) {
         console.error('Failed to load verified live channels:', err);
+        setHydratingCatalog(false);
         setLoading(false);
       }
     },
@@ -2693,16 +3035,39 @@ function LiveTvComponent() {
     if (selectedLanguages.length === 0) return;
     let active = true;
     setSyncingLangFeeds(true);
-    void syncDynamicLanguagesFromIptvOrg(selectedLanguages, false).finally(() => {
-      if (active) setSyncingLangFeeds(false);
-    });
+    void syncDynamicLanguagesFromIptvOrg(selectedLanguages, false)
+      .then((added) => {
+        if (active && added > 0) {
+          const originalCategory =
+            selectedCategory === 'All'
+              ? 'All'
+              : reverseCategoryMapping[selectedCategory] || selectedCategory;
+          const nextPool = getVerifiedPlayableChannels({
+            region: originalCategory,
+            respectKidsMode: true,
+            includeCheckingWhenUnverified: true,
+          });
+          setRawChannels(nextPool);
+          setVerifiedMeta(getVerifiedCatalogMeta());
+          void runFastBackgroundProbe(nextPool);
+        }
+      })
+      .finally(() => {
+        if (active) setSyncingLangFeeds(false);
+      });
     return () => {
       active = false;
     };
-  }, [selectedLanguages]);
+  }, [selectedLanguages, selectedCategory, runFastBackgroundProbe]);
 
   const handleRefreshHealth = async () => {
-    await syncVerifiedCatalogSnapshot(true);
+    setHydratingCatalog(true);
+    await hydrateFullLiveCatalog({
+      selectedLanguages: getSelectedLiveLanguages(),
+      force: true,
+    });
+    setHydratingCatalog(false);
+    setDynamicStatus(getDynamicScrapeStatus());
     const originalCategory =
       selectedCategory === 'All'
         ? 'All'
@@ -2796,6 +3161,87 @@ function LiveTvComponent() {
     if (!kidsSafeActive) return base;
     return base.filter((ch) => isChannelKidsSafe(ch.name || ch.title));
   }, [rawChannels, kidsSafeActive, healthMap]);
+
+  // Live counts per Genre & per Region (computed from current verified/scannable set)
+  const genreFilterItems = useMemo<FilterOptionItem[]>(() => {
+    const langFiltered =
+      selectedLanguages.length > 0
+        ? ageSafeChannels.filter((c) => channelMatchesSelectedLanguages(c, selectedLanguages))
+        : ageSafeChannels;
+
+    const counts = new Map<string, number>();
+    counts.set('All Genres', langFiltered.length);
+
+    const lookupByGenre = new Map<string, Set<string>>();
+    for (const g of genreOptions) {
+      if (g === 'All Genres') continue;
+      const names = channelCategories[g] || [];
+      lookupByGenre.set(g, new Set(names.map(normalizeMatchText)));
+      counts.set(g, 0);
+    }
+
+    for (const ch of langFiltered) {
+      const normTitle = normalizeMatchText(ch.name || ch.title);
+      const grpLow = (ch.groupTitle || '').toLowerCase();
+      const catLow = (ch.category || '').toLowerCase();
+      const dynCatLow = ch.isDynamic
+        ? inferDynamicChannelGenre(ch.name || ch.title, ch.groupTitle).toLowerCase()
+        : '';
+
+      for (const g of genreOptions) {
+        if (g === 'All Genres') continue;
+        const gLow = g.toLowerCase();
+        const allowed = lookupByGenre.get(g);
+        if (
+          (allowed && allowed.size > 0 && allowed.has(normTitle)) ||
+          grpLow === gLow ||
+          catLow === gLow ||
+          (dynCatLow && dynCatLow === gLow)
+        ) {
+          counts.set(g, (counts.get(g) || 0) + 1);
+        }
+      }
+    }
+
+    return genreOptions
+      .map((g) => ({
+        id: g,
+        label: g,
+        count: counts.get(g) || 0,
+      }))
+      .filter((item) => item.id === 'All Genres' || item.count > 0)
+      .sort((a, b) => {
+        if (a.id === 'All Genres') return -1;
+        if (b.id === 'All Genres') return 1;
+        return b.count - a.count;
+      });
+  }, [ageSafeChannels, selectedLanguages, genreOptions]);
+
+  const regionFilterItems = useMemo<FilterOptionItem[]>(() => {
+    const fullPlayable = getVerifiedPlayableChannels({
+      respectKidsMode: true,
+      includeCheckingWhenUnverified: true,
+    });
+    const counts = new Map<string, number>();
+    counts.set('All', fullPlayable.length);
+    for (const ch of fullPlayable) {
+      const disp = (categoryMapping[ch.groupTitle] || ch.groupTitle || 'International').trim();
+      counts.set(disp, (counts.get(disp) || 0) + 1);
+    }
+    const allKeys = Array.from(new Set(['All', ...categories, ...Array.from(counts.keys())]));
+    return allKeys
+      .map((r) => ({
+        id: r,
+        label: r === 'All' ? 'All Regions' : r,
+        count: counts.get(r) || 0,
+      }))
+      .filter((item) => item.id === 'All' || item.count > 0)
+      .sort((a, b) => {
+        if (a.id === 'All') return -1;
+        if (b.id === 'All') return 1;
+        return b.count - a.count;
+      });
+  }, [categories, rawChannels, healthMap]);
 
   // Pinned Favorites shelf matching current loaded channels
   const pinnedChannels = useMemo(() => {
@@ -3091,9 +3537,26 @@ function LiveTvComponent() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 sm:gap-2 w-full">
+          {/* Theme-Aware Top Utility Telemetry Tray (Custom Armored Plate + Low-RAM CSS Fallback) */}
+          <div
+            className={`rabtv-rtv-top-tray ${
+              isLowRam
+                ? 'rabtv-rtv-top-tray--lowram px-3 py-2'
+                : 'rabtv-rtv-top-tray--rich px-5 sm:px-7 py-2.5'
+            } flex flex-wrap items-center justify-between sm:justify-end gap-1.5 sm:gap-2 w-full`}
+          >
+            {!isLowRam && (
+              <>
+                <div
+                  className="rabtv-rtv-plate-art"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_LIVETV_TOP_TRAY})` }}
+                />
+                <div className="rabtv-rtv-plate-scrim" aria-hidden="true" />
+              </>
+            )}
             <span
-              className={`rounded-full border px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tokens.subtleBadge}`}
+              className={`relative z-10 rounded-full border px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tokens.subtleBadge}`}
             >
               🕒 {guideClock}
             </span>
@@ -3107,7 +3570,7 @@ function LiveTvComponent() {
                 setDynamicStatus(getDynamicScrapeStatus());
                 showLiveToast(`✓ Guide updated! ${scraped.length} live dynamic channels synced.`);
               }}
-              className={`rounded-full border px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap cursor-pointer transition ${tokens.btnSecondary}`}
+              className={`relative z-10 rounded-full border px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap cursor-pointer transition ${tokens.btnSecondary}`}
               title="Auto-scrapes Pluto TV, Plex, Samsung TV Plus, Tubi, Roku, Free-TV & iptv-org every 24h — tap to rescrape now"
             >
               {dynamicStatus.isScraping
@@ -3119,7 +3582,7 @@ function LiveTvComponent() {
               <button
                 type="button"
                 onClick={handleRestoreHidden}
-                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] sm:text-xs font-bold whitespace-nowrap shadow transition cursor-pointer focus:outline-none focus:ring-2 ${tokens.btnSecondary} ${tokens.focusRing}`}
+                className={`relative z-10 inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] sm:text-xs font-bold whitespace-nowrap shadow transition cursor-pointer focus:outline-none focus:ring-2 ${tokens.btnSecondary} ${tokens.focusRing}`}
                 title="Restore all hidden channels back to the guide"
               >
                 <span>↺ Restore Hidden ({hiddenCount})</span>
@@ -3130,7 +3593,7 @@ function LiveTvComponent() {
               <button
                 type="button"
                 onClick={resetAllFilters}
-                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] sm:text-xs font-bold whitespace-nowrap shadow transition cursor-pointer focus:outline-none focus:ring-2 ${tokens.btnIdle} ${tokens.focusRing}`}
+                className={`relative z-10 inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] sm:text-xs font-bold whitespace-nowrap shadow transition cursor-pointer focus:outline-none focus:ring-2 ${tokens.btnIdle} ${tokens.focusRing}`}
               >
                 <span>✕ Reset</span>
               </button>
@@ -3207,7 +3670,7 @@ function LiveTvComponent() {
               />
               <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
               <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                📺 Live TV Working ({verifiedMeta.authoritativeWorkingCount || statusCounts.all})
+                📺 Live TV {hydratingCatalog ? '(Loading…)' : `(${statusCounts.all})`}
               </span>
             </button>
             <button
@@ -3458,103 +3921,18 @@ function LiveTvComponent() {
             </div>
           </div>
 
-          {/* 2. CATEGORIES & GENRES BAR (All Channels Unified by Genre) */}
-          <div className="relative z-10 w-full space-y-1.5">
-            <div className="flex items-center justify-between gap-2 px-0.5">
-              <p
-                className={`text-[10px] sm:text-[11px] font-extrabold uppercase tracking-widest ${tokens.subMutedText}`}
-              >
-                2. Categories & Genres
-              </p>
-              {selectedGenre !== 'All Genres' && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedGenre('All Genres')}
-                  className={`text-[11px] font-bold hover:underline cursor-pointer shrink-0 ${tokens.accentText}`}
-                >
-                  Show All Genres
-                </button>
-              )}
-            </div>
-            <div className="rabtv-ltv-pill-track rounded-2xl border border-white/10 px-2 py-2 flex items-center gap-1.5">
-              <div
-                className="rabtv-ltv-pill-track-bg"
-                aria-hidden="true"
-                style={{ backgroundImage: `url(${IMG_PILL_TRACK})` }}
-              />
-              <button
-                type="button"
-                aria-label="Scroll genres left"
-                onClick={() =>
-                  genreScrollRef.current?.scrollBy({
-                    left: -220,
-                    behavior: reducedMotion ? 'auto' : 'smooth',
-                  })
-                }
-                className="rabtv-ltv-btn relative z-10 h-8 w-8 shrink-0 rounded-full text-xs font-black text-white cursor-pointer flex items-center justify-center"
-              >
-                <span className="rabtv-ltv-btn-bg" style={{ backgroundImage: `url(${IMG_BTN_IDLE})` }} />
-                <span className="relative z-10">‹</span>
-              </button>
-
-              <div
-                ref={genreScrollRef}
-                className="rabtv-ltv-pill-scroll relative z-10 flex-1 min-w-0 flex items-center gap-2 overflow-x-auto scrollbar-none px-3 py-0.5"
-              >
-                {genreOptions.map((genre) => {
-                  const isActive = selectedGenre === genre;
-                  return (
-                    <button
-                      key={genre}
-                      type="button"
-                      onClick={() => handleGenreSelect(genre)}
-                      className="rabtv-ltv-btn shrink-0 rounded-xl px-5 py-2 text-xs font-extrabold text-white whitespace-nowrap cursor-pointer"
-                    >
-                      <span
-                        className="rabtv-ltv-btn-bg"
-                        aria-hidden="true"
-                        style={{
-                          backgroundImage: `url(${isActive ? IMG_PILL_ACTIVE : IMG_PILL_INACTIVE})`,
-                          opacity: isActive ? 0.98 : 0.86,
-                        }}
-                      />
-                      <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
-                      <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                        {genre}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                type="button"
-                aria-label="Scroll genres right"
-                onClick={() =>
-                  genreScrollRef.current?.scrollBy({
-                    left: 220,
-                    behavior: reducedMotion ? 'auto' : 'smooth',
-                  })
-                }
-                className="rabtv-ltv-btn relative z-10 h-8 w-8 shrink-0 rounded-full text-xs font-black text-white cursor-pointer flex items-center justify-center"
-              >
-                <span className="rabtv-ltv-btn-bg" style={{ backgroundImage: `url(${IMG_BTN_IDLE})` }} />
-                <span className="relative z-10">›</span>
-              </button>
-            </div>
-
-            {categories.length > 1 && (
-              <div className="pt-1">
-                <ScrollPillBar
-                  options={categories.map((cat) => ({ id: cat, label: cat }))}
-                  activeId={selectedCategory}
-                  onSelect={handleCategorySelect}
-                  appTheme={appTheme}
-                  getPrimaryBgColor={getPrimaryBgColor}
-                />
-              </div>
-            )}
-          </div>
+          {/* 2. REDESIGNED PROGRESSIVE-DISCLOSURE GENRES & REGIONS DECK */}
+          <LiveBrowseFilterDeck
+            genreOptions={genreFilterItems}
+            regionOptions={regionFilterItems}
+            selectedGenre={selectedGenre}
+            selectedRegion={selectedCategory}
+            onSelectGenre={handleGenreSelect}
+            onSelectRegion={handleCategorySelect}
+            isLowRam={isLowRam}
+            reducedMotion={reducedMotion}
+            largeButtons={largeButtons}
+          />
           </>
           )}
         </div>
@@ -3573,8 +3951,27 @@ function LiveTvComponent() {
         <>
         {/* DEDICATED PINNED FAVORITE CHANNELS SHELF (100% Theme-Matched) */}
         {pinnedChannels.length > 0 && !pinnedOnly && !searchQuery.trim() && (
-          <section className="space-y-3">
-            <div className="rabtv-ltv-section-banner shadow-xl">
+          <section
+            className={`rabtv-rtv-catalog-vault ${
+              isLowRam ? 'p-3 sm:p-4' : 'rabtv-rtv-catalog-vault--rich p-4 sm:p-6 pt-5 sm:pt-7'
+            } space-y-3`}
+          >
+            {!isLowRam && (
+              <>
+                <div
+                  className="rabtv-rtv-vault-art-top"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_LIVETV_CATALOG_VAULT})` }}
+                />
+                <div
+                  className="rabtv-rtv-vault-art-bottom"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_LIVETV_CATALOG_VAULT})` }}
+                />
+                <div className="rabtv-rtv-grunge-grain" aria-hidden="true" />
+              </>
+            )}
+            <div className="relative z-10 rabtv-ltv-section-banner shadow-xl">
               <div
                 className="rabtv-ltv-section-banner-bg"
                 aria-hidden="true"
@@ -3586,7 +3983,7 @@ function LiveTvComponent() {
               </h2>
             </div>
 
-            <div className={gridClass}>
+            <div className={`relative z-10 ${gridClass}`}>
               {pinnedChannels.map((channel) => {
                 const key = getChannelKey(channel);
                 return (
@@ -3617,9 +4014,29 @@ function LiveTvComponent() {
           </section>
         )}
 
-        {/* MAIN CHANNELS GRID SECTION */}
-        <section className="space-y-3.5 sm:space-y-4">
-          <div className="space-y-2.5">
+        {/* MAIN CHANNELS CATALOG VAULT (Custom Rabbit-Skull Vault Plate + Low-RAM CSS Fallback) */}
+        <section
+          className={`rabtv-rtv-catalog-vault ${
+            isLowRam ? 'p-3 sm:p-4' : 'rabtv-rtv-catalog-vault--rich p-4 sm:p-6 pt-5 sm:pt-7'
+          } space-y-4`}
+        >
+          {!isLowRam && (
+            <>
+              <div
+                className="rabtv-rtv-vault-art-top"
+                aria-hidden="true"
+                style={{ backgroundImage: `url(${IMG_LIVETV_CATALOG_VAULT})` }}
+              />
+              <div
+                className="rabtv-rtv-vault-art-bottom"
+                aria-hidden="true"
+                style={{ backgroundImage: `url(${IMG_LIVETV_CATALOG_VAULT})` }}
+              />
+              <div className="rabtv-rtv-grunge-grain" aria-hidden="true" />
+            </>
+          )}
+
+          <div className="relative z-10 space-y-2.5">
             <div className="rabtv-ltv-section-banner shadow-xl">
               <div
                 className="rabtv-ltv-section-banner-bg"
@@ -3633,28 +4050,70 @@ function LiveTvComponent() {
                   : selectedGenre !== 'All Genres'
                     ? selectedGenre
                     : 'All Channels'}{' '}
+                {selectedCategory !== 'All' ? `• ${selectedCategory}` : ''}
                 {statusFilter === 'online'
-                  ? '• Fast HD'
+                  ? ' • Fast HD'
                   : statusFilter === 'slow'
-                    ? '• Slow'
+                    ? ' • Slow'
                     : ''}
               </h3>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-1.5 sm:gap-2 px-1 text-[11px] sm:text-xs font-bold">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-cyan-950/80 border border-cyan-500/35 px-2.5 py-1 text-cyan-200 whitespace-nowrap">
-                <span>✓ {statusCounts.all} verified working</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-950/80 border border-emerald-500/30 px-2.5 py-1 text-emerald-300 whitespace-nowrap">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                <span>{statusCounts.online} fast HD</span>
-              </span>
-              {statusCounts.slow > 0 && (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-950/80 border border-amber-500/30 px-2.5 py-1 text-amber-300 whitespace-nowrap">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                  <span>{statusCounts.slow} slow</span>
-                </span>
+            {/* Wrapped Broadcast Telemetry Well (Custom Oscilloscope Plate + Low-RAM CSS Fallback) */}
+            <div
+              className={`rabtv-rtv-telemetry-well ${
+                isLowRam
+                  ? 'rabtv-rtv-telemetry-well--lowram px-3.5 py-2.5'
+                  : 'rabtv-rtv-telemetry-well--rich px-5 sm:px-7 py-3'
+              } flex flex-wrap items-center justify-center sm:justify-between gap-2 text-[11px] sm:text-xs font-bold`}
+            >
+              {!isLowRam && (
+                <>
+                  <div
+                    className="rabtv-rtv-plate-art"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_LIVETV_TELEMETRY_WELL})` }}
+                  />
+                  <div className="rabtv-rtv-plate-scrim" aria-hidden="true" />
+                </>
               )}
+              <div className="relative z-10 flex flex-wrap items-center justify-center sm:justify-start gap-1.5 sm:gap-2">
+                {hydratingCatalog ? (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 whitespace-nowrap ${tokens.badge}`}
+                  >
+                    <span className={`h-2 w-2 rounded-full animate-ping ${tokens.scanDot}`} />
+                    <span>Loading full channel lineup…</span>
+                  </span>
+                ) : (
+                  <>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 whitespace-nowrap ${tokens.badge}`}
+                    >
+                      <span>
+                        {statusCounts.checking > 0
+                          ? `📡 ${statusCounts.all} active (${statusCounts.online + statusCounts.slow} verified • ${statusCounts.checking} scanning)`
+                          : `✓ ${statusCounts.all} verified working`}
+                      </span>
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 whitespace-nowrap ${tokens.subtleBadge}`}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      <span>{statusCounts.online} fast HD</span>
+                    </span>
+                    {statusCounts.slow > 0 && (
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 whitespace-nowrap ${tokens.subtleBadge}`}
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                        <span>{statusCounts.slow} slow</span>
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+
               {(() => {
                 const win = getScanWindowSummary(
                   genreAndSearchFiltered.map((c) => getChannelKey(c))
@@ -3667,7 +4126,7 @@ function LiveTvComponent() {
                 return (
                   <span
                     title="Exact last scan timestamp — channels are locked for 4 hours before re-scanning"
-                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] whitespace-nowrap ${tokens.subtleBadge}`}
+                    className={`relative z-10 inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] whitespace-nowrap ${tokens.subtleBadge}`}
                   >
                     🕒 Scanned {tsLabel} (4h lock)
                   </span>
@@ -3678,7 +4137,7 @@ function LiveTvComponent() {
 
           {loading ? (
             <div
-              className={`rounded-3xl border ${
+              className={`relative z-10 rounded-3xl border ${
                 isLowRam ? '' : 'backdrop-blur-sm'
               } p-10 sm:p-12 flex flex-col justify-center items-center gap-3 text-center ${
                 tokens.surfacePanel
@@ -3688,13 +4147,13 @@ function LiveTvComponent() {
                 className={`animate-spin rounded-full h-9 w-9 border-2 border-t-transparent ${tokens.accentText}`}
               />
               <p className="text-sm font-bold text-white">
-                Loading broadcast channels…
+                Loading & hydrating full broadcast lineup…
               </p>
             </div>
           ) : paginatedChannels.length > 0 ? (
             <>
               {density === 'guide' ? (
-                <div className="space-y-2.5">
+                <div className="relative z-10 space-y-2.5">
                   {paginatedChannels.map((channel) => {
                     const key = getChannelKey(channel);
                     return (
@@ -3709,6 +4168,7 @@ function LiveTvComponent() {
                         isPinned={favoriteIdSet.has(key)}
                         lastScannedAt={scanTimeMap[key]}
                         clockFormat={clockFormat}
+                        isLowRam={isLowRam}
                         tokens={tokens}
                         onTogglePin={handleTogglePin}
                         onHideChannel={handleHideChannel}
@@ -3718,7 +4178,7 @@ function LiveTvComponent() {
                   })}
                 </div>
               ) : (
-                <div className={gridClass}>
+                <div className={`relative z-10 ${gridClass}`}>
                   {paginatedChannels.map((channel) => {
                     const key = getChannelKey(channel);
                     return (
@@ -3751,7 +4211,7 @@ function LiveTvComponent() {
               {/* Pagination Deck */}
               {totalPages > 1 && (
                 <div
-                  className={`mt-6 flex flex-wrap items-center justify-center gap-3 rounded-2xl border ${
+                  className={`relative z-10 mt-6 flex flex-wrap items-center justify-center gap-3 rounded-2xl border ${
                     isLowRam ? '' : 'backdrop-blur-sm'
                   } p-3 mx-auto w-full max-w-md shadow-2xl ${tokens.surfacePanel}`}
                 >
@@ -3801,7 +4261,7 @@ function LiveTvComponent() {
             </>
           ) : (
             <div
-              className={`rounded-3xl border ${
+              className={`relative z-10 rounded-3xl border ${
                 isLowRam ? '' : 'backdrop-blur-sm'
               } p-8 sm:p-10 text-center space-y-3 shadow-2xl ${tokens.surfacePanel}`}
             >
