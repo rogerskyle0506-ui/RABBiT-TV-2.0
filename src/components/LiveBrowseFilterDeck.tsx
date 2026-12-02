@@ -39,6 +39,9 @@ export interface LiveBrowseFilterDeckProps {
 
 type SheetKind = 'genre' | 'region' | null;
 
+const IMG_LIVETV_BROWSE_SHEET =
+  'https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-browse-sheet-bg.jpg';
+
 const POPULAR_GENRE_IDS = [
   'Sports',
   'News',
@@ -167,14 +170,52 @@ const BROWSE_DECK_STYLES = `
   }
 
   .rtv-browse-sheet {
+    position: relative;
     background: var(--rtv-bg-modal);
     border: 1.5px solid var(--rtv-border-strong);
     color: var(--rtv-text-primary);
     box-shadow: var(--rtv-modal-shadow);
+    contain: layout paint;
+  }
+  .rtv-browse-sheet--rich {
+    border-color: var(--rtv-border-accent);
+  }
+  .rtv-browse-sheet-art {
+    position: absolute;
+    inset: 0;
+    background-size: 100% 100%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    opacity: 0.92;
+    filter: var(--rabtv-ltv-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rtv-browse-sheet-scrim {
+    position: absolute;
+    inset: 14px;
+    border-radius: 16px;
+    background: var(--rtv-bg-base);
+    opacity: 0.72;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .rtv-browse-sheet-inner {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
   }
   .rtv-browse-sheet-header {
     background: var(--rtv-bg-recessed);
     border-bottom: 1px solid var(--rtv-border-subtle);
+  }
+  .rtv-browse-sheet-footer {
+    background: var(--rtv-bg-recessed);
+    border-top: 1px solid var(--rtv-border-subtle);
   }
   .rtv-browse-search {
     background: var(--rtv-bg-recessed);
@@ -534,9 +575,23 @@ export const LiveBrowseFilterDeck = memo(function LiveBrowseFilterDeck({
           <div
             onClick={(e) => e.stopPropagation()}
             className={`rtv-browse-sheet ${
+              isLowRam ? '' : 'rtv-browse-sheet--rich p-3 sm:p-4'
+            } ${
               allowAnim ? 'rtv-browse-sheet-anim' : ''
             } w-full max-w-2xl max-h-[86dvh] rounded-3xl flex flex-col overflow-hidden`}
           >
+            {!isLowRam && (
+              <>
+                <div
+                  className="rtv-browse-sheet-art"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_LIVETV_BROWSE_SHEET})` }}
+                />
+                <div className="rtv-browse-sheet-scrim" aria-hidden="true" />
+              </>
+            )}
+
+            <div className="rtv-browse-sheet-inner rounded-2xl">
             {/* Sheet Header + Mode Switcher + Search */}
             <div className="rtv-browse-sheet-header p-4 sm:p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
@@ -699,7 +754,7 @@ export const LiveBrowseFilterDeck = memo(function LiveBrowseFilterDeck({
             </div>
 
             {/* Lightweight Low-RAM Pagination + Footer */}
-            <div className="rtv-browse-sheet-header px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="rtv-browse-sheet-footer px-4 py-3 flex flex-wrap items-center justify-between gap-2">
               {totalSheetPages > 1 ? (
                 <div className="flex items-center gap-2">
                   <button
@@ -745,6 +800,7 @@ export const LiveBrowseFilterDeck = memo(function LiveBrowseFilterDeck({
               >
                 Reset {openSheet === 'genre' ? 'Genre' : 'Region'}
               </button>
+            </div>
             </div>
           </div>
         </div>
