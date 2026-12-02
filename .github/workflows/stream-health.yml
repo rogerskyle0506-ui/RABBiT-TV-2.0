@@ -1,14 +1,107 @@
-name: Automated Stream Provider Health Monitor
+name: Unified Stream Health, Live TV 12h Verifier & 24h Discovery
 
 on:
   schedule:
-    # Runs automatically every 6 hours on GitHub's free runners
+    # Every 6 hours (00:00, 06:00, 12:00, 18:00 UTC):
+    #   - Always probes Movie/TV embed providers (sources_manifest.json)
+    #   - On the 00:00 & 12:00 UTC ticks (every 12h), sequentially runs the
+    #     Live TV 4-stage ffprobe health verifier (live_catalog_verified.json)
     - cron: '0 */6 * * *'
+    # Every 24 hours (03:30 UTC daily):
+    #   - Runs Live TV new-stream discovery + 4-stage ffprobe admission pipeline
+    - cron: '30 3 * * *'
   workflow_dispatch:
+    inputs:
+      task:
+        description: 'Which check to run (all = providers + Live TV 12h health)'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - providers
+          - livetv-health
+          - livetv-discover
+
+# Single serialization lock prevents concurrent GitHub Gist PATCH or git push races
+concurrency:
+  group: rabtv-unified-stream-health
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
-  health-check:
+  # ---------------------------------------------------------------------------
+  # 0. ROUTING PLANNER (Deterministic, cron-delay-safe schedule routing)
+  # ---------------------------------------------------------------------------
+  plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_providers: ${{ steps.route.outputs.run_providers }}
+      run_livetv: ${{ steps.route.outputs.run_livetv }}
+      livetv_mode: ${{ steps.route.outputs.livetv_mode }}
+    steps:
+      - name: Determine Scheduled / Manual Jobs
+        id: route
+        run: |
+          EVENT="${{ github.event_name }}"
+          SCHED="${{ github.event.schedule }}"
+          TASK="${{ github.event.inputs.task }}"
+          UTC_HOUR=$(date -u +%H)
+
+          RUN_PROVIDERS="false"
+          RUN_LIVETV="false"
+          LIVETV_MODE="health"
+
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            case "$TASK" in
+              providers)
+                RUN_PROVIDERS="true"
+                ;;
+              livetv-health)
+                RUN_LIVETV="true"
+                LIVETV_MODE="health"
+                ;;
+              livetv-discover)
+                RUN_LIVETV="true"
+                LIVETV_MODE="discover"
+                ;;
+              *)
+                RUN_PROVIDERS="true"
+                RUN_LIVETV="true"
+                LIVETV_MODE="health"
+                ;;
+            esac
+          elif [ "$SCHED" = "30 3 * * *" ]; then
+            # 24-hour Live TV Discovery & Admission run
+            RUN_PROVIDERS="false"
+            RUN_LIVETV="true"
+            LIVETV_MODE="discover"
+          else
+            # 6-hour tick: always verify embed providers; run Live TV health on 00:00 & 12:00 UTC windows
+            RUN_PROVIDERS="true"
+            HOUR_NUM=$((10#$UTC_HOUR))
+            if [ "$HOUR_NUM" -lt 3 ] || { [ "$HOUR_NUM" -ge 12 ] && [ "$HOUR_NUM" -lt 15 ]; }; then
+              RUN_LIVETV="true"
+              LIVETV_MODE="health"
+            fi
+          fi
+
+          echo "run_providers=${RUN_PROVIDERS}" >> "$GITHUB_OUTPUT"
+          echo "run_livetv=${RUN_LIVETV}" >> "$GITHUB_OUTPUT"
+          echo "livetv_mode=${LIVETV_MODE}" >> "$GITHUB_OUTPUT"
+          echo "Plan -> providers=${RUN_PROVIDERS}, livetv=${RUN_LIVETV} (mode=${LIVETV_MODE}, utc_hour=${UTC_HOUR})"
+
+  # ---------------------------------------------------------------------------
+  # 1. EMBED STREAM PROVIDER HEALTH MONITOR (Every 6h -> sources_manifest.json)
+  # ---------------------------------------------------------------------------
+  provider-health:
+    needs: [plan]
+    if: needs.plan.outputs.run_providers == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Probe Enabled Stream Providers & Update sources_manifest.json on Gist
         env:
@@ -27,14 +120,14 @@ jobs:
           gh_pat = os.environ.get("GH_PAT", "").strip()
 
           if not gist_id or not gh_pat:
-              print("Skipping health check: VITE_GIST_ID or GH_PAT secret is missing.")
+              print("Skipping provider health check: VITE_GIST_ID or GH_PAT secret is missing.")
               raise SystemExit(0)
 
           gist_url = f"https://api.github.com/gists/{gist_id}"
           headers = {
               "Authorization": f"Bearer {gh_pat}",
               "Accept": "application/vnd.github+json",
-              "User-Agent": "RabbitTV-HealthMonitor/1.0",
+              "User-Agent": "RabbitTV-HealthMonitor/2.0",
           }
 
           req = urllib.request.Request(gist_url, headers=headers)
@@ -61,7 +154,7 @@ jobs:
               try:
                   preq = urllib.request.Request(
                       origin,
-                      headers={"User-Agent": "Mozilla/5.0 (compatible; RabbitTV-Health/1.0)"},
+                      headers={"User-Agent": "Mozilla/5.0 (compatible; RabbitTV-Health/2.0)"},
                       method="HEAD",
                   )
                   with urllib.request.urlopen(preq, timeout=6) as r:
@@ -71,7 +164,7 @@ jobs:
                           status = "degraded" if latency > 2500 else "healthy"
               except urllib.error.HTTPError as he:
                   latency = int((time.monotonic() - start) * 1000)
-                  # 403/405/404 on HEAD still proves origin TLS & edge are alive
+                  # 401/403/404/405 on HEAD still proves origin TLS & edge are alive
                   if he.code in (401, 403, 404, 405):
                       status = "degraded" if latency > 2500 else "healthy"
                   else:
@@ -110,3 +203,51 @@ jobs:
           with urllib.request.urlopen(patch_req, timeout=20) as presp:
               print(f"Updated sources_manifest.json cleanly (HTTP {presp.status}).")
           PYEOF
+
+  # ---------------------------------------------------------------------------
+  # 2. LIVE TV 12H HEALTH VERIFIER & 24H DISCOVERY PIPELINE (Runs sequentially
+  #    after provider-health so Gist writes NEVER collide!)
+  # ---------------------------------------------------------------------------
+  livetv-pipeline:
+    needs: [plan, provider-health]
+    if: always() && needs.plan.outputs.run_livetv == 'true' && (needs.provider-health.result == 'success' || needs.provider-health.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install ffprobe (Media Frame Verification)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffprobe -version | head -n 1
+
+      - name: Run 4-Stage Live TV Health / Discovery Pipeline
+        env:
+          VITE_GIST_ID: ${{ secrets.VITE_GIST_ID }}
+          VITE_GH_PAT: ${{ secrets.GH_PAT }}
+          PROBE_CONCURRENCY: "16"
+        run: |
+          node scripts/live-tv-pipeline.mjs --mode=${{ needs.plan.outputs.livetv_mode }}
+
+      - name: Commit Atomic Verified Static Mirror (skip CI build)
+        run: |
+          if [ -n "$(git status --porcelain public/live-catalog-verified.json)" ]; then
+            git config user.name "RABBiT TV Live Reliability Bot"
+            git config user.email "actions@users.noreply.github.com"
+            git add public/live-catalog-verified.json
+            COUNT=$(node -e "console.log(JSON.parse(require('fs').readFileSync('public/live-catalog-verified.json','utf8')).verifiedWorkingCount)")
+            git commit -m "chore(live-tv): atomic ${{ needs.plan.outputs.livetv_mode }} publish (${COUNT} verified streams) [skip ci]"
+            git pull --rebase origin "${GITHUB_REF_NAME:-main}" || true
+            git push
+          else
+            echo "No snapshot diff to commit."
+          fi
