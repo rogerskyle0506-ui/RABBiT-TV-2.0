@@ -951,16 +951,16 @@ function ensureCatalogIndexes(): void {
     map.set(s.channelId, { ...s, canonicalUrl: canonUrl });
   };
 
-  // 1. If the 12-hour verified snapshot is present, IT IS THE AUTHORITATIVE SOURCE OF TRUTH!
+  // 1. Authoritative 12-hour server-verified snapshot gets highest priority
   if (verified && verified.channels.length > 0) {
     for (const v of verified.channels) {
       admit(v);
     }
-  } else {
-    // Bootstrap fallback before first 12h snapshot is fetched
-    for (const s of liveFeedServices) admit(s);
-    for (const d of dynamic) admit(d);
   }
+  // 1b. Built-in & 24h dynamic feeds fill any newly discovered channels not yet in snapshot
+  //     (strictly filtered by 4h offline lock & canonical URL/identity dedup inside admit())
+  for (const s of liveFeedServices) admit(s);
+  for (const d of dynamic) admit(d);
 
   // 2. On-demand language scraped feeds (only admitted if not already purged offline)
   for (const langList of languageScrapedMem.values()) {
@@ -2256,6 +2256,77 @@ function toLiveChannel(
  * Strictly returns ONLY confirmed UP (`online`) or confirmed playable `slow` channels
  * (UP ranked ahead of SLOW), with zero dead, offline, DRM, or quarantined leaks!
  */
+export interface FullCatalogHydrationResult {
+  totalAvailable: number;
+  verifiedCount: number;
+  dueForScanCount: number;
+  hydratedAt: number;
+}
+
+let fullHydrationInFlight: Promise<FullCatalogHydrationResult> | null = null;
+let fullHydrationKey = "";
+
+/**
+ * SINGLE-FLIGHT FULL CATALOG HYDRATION BARRIER (Eliminates the 90 -> 1800 -> 2300 bug):
+ * Awaits ALL 4 Live TV sources in parallel BEFORE the UI displays a count or starts
+ * the background scanner:
+ *   1. 12h Verified Gist / Static Snapshot (`syncVerifiedCatalogSnapshot`)
+ *   2. 24h Dynamic FAST/FTA Feeds (`syncDynamicLiveChannels` — IndexedDB + network)
+ *   3. Admin OTA Overrides (`syncRemoteChannelOverrides`)
+ *   4. Active Language Feeds (`syncDynamicLanguagesFromIptvOrg` — IndexedDB + iptv-org)
+ *
+ * Guarantees the very first load always sees the complete, deduplicated scannable set.
+ */
+export async function hydrateFullLiveCatalog(options?: {
+  selectedLanguages?: string[];
+  force?: boolean;
+}): Promise<FullCatalogHydrationResult> {
+  const langs = (options?.selectedLanguages ?? getSelectedLiveLanguages())
+    .slice()
+    .sort();
+  const force = options?.force === true;
+  const reqKey = `${force ? "1" : "0"}:${langs.join(",")}`;
+
+  if (fullHydrationInFlight && !force && fullHydrationKey === reqKey) {
+    return fullHydrationInFlight;
+  }
+
+  const task = (async (): Promise<FullCatalogHydrationResult> => {
+    await Promise.allSettled([
+      syncVerifiedCatalogSnapshot(force),
+      syncDynamicLiveChannels(force),
+      syncRemoteChannelOverrides(force),
+      langs.length > 0
+        ? syncDynamicLanguagesFromIptvOrg(langs, force)
+        : Promise.resolve(0),
+    ]);
+
+    invalidateCatalogCache();
+    const pool = getVerifiedPlayableChannels({
+      respectKidsMode: true,
+      includeCheckingWhenUnverified: true,
+    });
+    const summary = getScanWindowSummary(pool.map((c) => c.channelId));
+
+    return {
+      totalAvailable: pool.length,
+      verifiedCount: summary.scannedWithin4hCount,
+      dueForScanCount: summary.dueForScanCount,
+      hydratedAt: Date.now(),
+    };
+  })();
+
+  fullHydrationKey = reqKey;
+  fullHydrationInFlight = task;
+  try {
+    return await task;
+  } finally {
+    if (fullHydrationInFlight === task) {
+      fullHydrationInFlight = null;
+    }
+  }
+}
+
 export function getVerifiedPlayableChannels(options?: {
   region?: string;
   genre?: string;
@@ -2295,8 +2366,9 @@ export function getVerifiedPlayableChannels(options?: {
         if (!channelMatchesSelectedLanguages(ch, options.languages)) return false;
       }
       if (ch.health === "online" || ch.health === "slow") return true;
-      // Only allow "checking" during initial client bootstrap if no 12h snapshot exists yet
-      if (!hasSnapshot && options?.includeCheckingWhenUnverified && ch.health === "checking") {
+      // Allow unscanned ("checking") channels into the scanner queue ONLY when caller
+      // explicitly opts in (Live TV page active scanner); dead/offline streams are NEVER admitted!
+      if (options?.includeCheckingWhenUnverified && ch.health === "checking") {
         return true;
       }
       return false;
