@@ -19,6 +19,11 @@ import {
   exportChannelsAsM3u,
   getChannelReliabilityScore,
   isChannelQuarantined,
+  getBackupStreamsForChannel,
+  syncVerifiedCatalogSnapshot,
+  getVerifiedCatalogMeta,
+  getVerifiedPlayableChannels,
+  purgeDeadStreamAtomically,
   syncDynamicLiveChannels,
   getDynamicScrapeStatus,
   inferDynamicChannelGenre,
@@ -30,6 +35,7 @@ import {
   channelMatchesSelectedLanguages,
   syncDynamicLanguagesFromIptvOrg,
   LIVE_CATALOG_UPDATED_EVENT,
+  LIVE_HEALTH_UPDATED_EVENT,
   type LiveChannel,
   type LiveFeedService,
   type DynamicScrapeStatus,
@@ -62,7 +68,12 @@ import {
   purgeOldTmdbCaches,
 } from '@/lib/settings';
 import { ScrollPillBar } from '@/components/scroll-pill-bar';
-import { getChannelDescription } from '@/lib/channel-descriptions';
+import {
+  getChannelDescription,
+  getChannelRichMeta,
+  formatEpisodeCode,
+  computeProgramProgressPct,
+} from '@/lib/channel-descriptions';
 import { channelCategories } from '@/lib/channel-categories';
 import { AppWallpaper } from '@/components/AppWallpaper';
 import { recordWatchHistory } from '@/lib/watch-history';
@@ -372,6 +383,12 @@ const LIVETV_VIEWPORT_STYLES = `
     -webkit-mask-image: linear-gradient(to right, transparent 0%, black 14px, black calc(100% - 14px), transparent 100%);
     mask-image: linear-gradient(to right, transparent 0%, black 14px, black calc(100% - 14px), transparent 100%);
   }
+  .rabtv-epg-row {
+    transition: transform 160ms ease, border-color 160ms ease, background-color 160ms ease;
+  }
+  .rabtv-epg-row:hover {
+    transform: translateX(2px);
+  }
 `;
 
 export const Route = createFileRoute('/live-tv')({
@@ -385,27 +402,23 @@ export const Route = createFileRoute('/live-tv')({
   }),
 });
 
-export type ExtendedHealthStatus = 'online' | 'timeout' | 'offline' | 'checking';
-export type HealthFilterOption = 'all' | 'online' | 'timeout' | 'offline';
+export type ExtendedHealthStatus = 'online' | 'slow' | 'checking';
+export type HealthFilterOption = 'all' | 'online' | 'slow';
 export type LiveSortOption = 'status' | 'reliability' | 'channelNumber' | 'az';
-export type LiveDensityOption = 'comfort' | 'compact';
+export type LiveDensityOption = 'guide' | 'comfort' | 'compact';
 
-const FAST_HEALTH_CACHE_KEY = 'rabtv_fast_live_health_v2';
-const FAST_HEALTH_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
-const MAX_CACHED_HEALTH_ENTRIES = 2600;
-const PROBE_TIMEOUT_MS = 2600;
-
+// Authentic Regional Market Labels (eliminates misleading Sydney->Toronto aliasing!)
 const categoryMapping: Record<string, string> = {
-  Nz: 'Atlantic Canada',
-  Sydney: 'Toronto',
-  Melbourne: 'Vancouver',
-  Brisbane: 'Montreal',
-  Perth: 'Calgary',
-  Adelaide: 'Ottawa',
-  Canberra: 'National',
-  Darwin: 'Northern',
-  Hobart: 'Pacific',
-  Au: 'Canada Feeds',
+  Nz: 'New Zealand',
+  Sydney: 'Sydney (NSW)',
+  Melbourne: 'Melbourne (VIC)',
+  Brisbane: 'Brisbane (QLD)',
+  Perth: 'Perth (WA)',
+  Adelaide: 'Adelaide (SA)',
+  Canberra: 'Canberra (ACT)',
+  Darwin: 'Darwin (NT)',
+  Hobart: 'Hobart (TAS)',
+  Au: 'Australia National',
   World: 'International',
 };
 
@@ -417,47 +430,7 @@ function isSafeHttpUrl(raw: string | undefined | null): boolean {
   return Boolean(raw && isSafeStreamUrl(raw, { allowLocalLan: true }));
 }
 
-interface CachedHealthMap {
-  timestamp: number;
-  statuses: Record<string, ExtendedHealthStatus>;
-}
 
-function loadCachedHealthMap(): Record<string, ExtendedHealthStatus> {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = localStorage.getItem(FAST_HEALTH_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as CachedHealthMap;
-    if (!parsed || Date.now() - parsed.timestamp > FAST_HEALTH_CACHE_TTL_MS) {
-      return {};
-    }
-    return parsed.statuses && typeof parsed.statuses === 'object'
-      ? parsed.statuses
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveCachedHealthMap(statuses: Record<string, ExtendedHealthStatus>): void {
-  if (typeof window === 'undefined') return;
-  const entries = Object.entries(statuses).slice(0, MAX_CACHED_HEALTH_ENTRIES);
-  const payload: CachedHealthMap = {
-    timestamp: Date.now(),
-    statuses: Object.fromEntries(entries),
-  };
-  const serialized = JSON.stringify(payload);
-  try {
-    localStorage.setItem(FAST_HEALTH_CACHE_KEY, serialized);
-  } catch {
-    try {
-      purgeOldTmdbCaches();
-      localStorage.setItem(FAST_HEALTH_CACHE_KEY, serialized);
-    } catch {
-      // Ignore if device storage is critically full
-    }
-  }
-}
 
 function isRemovedSevenflixChannel(channel: LiveChannel): boolean {
   const hay = `${channel.title || ''} ${channel.channelId || ''} ${channel.streamUrl || ''} ${channel.url || ''}`.toLowerCase();
@@ -480,15 +453,15 @@ function normalizeMatchText(text: string): string {
  * Delegates to live-feed-service's hardened single-flight prober (includes
  * #EXTM3U HTML error-page detection & AbortSignal support).
  */
-async function probeSingleChannelFast(
+async function probeSingleChannelStrict(
   url: string,
   parentSignal?: AbortSignal
-): Promise<ExtendedHealthStatus> {
+): Promise<'online' | 'slow' | 'offline' | 'checking'> {
   if (!isSafeHttpUrl(url) || parentSignal?.aborted) return 'offline';
   const res = await probeStreamWithLatency(url, parentSignal);
   if (parentSignal?.aborted || res.health === 'checking') return 'checking';
   if (res.health === 'online') return 'online';
-  if (res.health === 'unknown') return 'timeout';
+  if (res.health === 'slow') return 'slow';
   return 'offline';
 }
 
@@ -931,26 +904,14 @@ function StatusBadge({
     );
   }
 
-  if (status === 'timeout') {
+  if (status === 'slow') {
     return (
       <span
-        title="Slow response — may still play inside the video player"
+        title="Confirmed playable stream with elevated latency"
         className="inline-flex items-center gap-1 rounded-full bg-amber-950/90 border border-amber-400/50 px-1.5 sm:px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-300 shrink-0"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />
         <span>Slow</span>
-      </span>
-    );
-  }
-
-  if (status === 'offline') {
-    return (
-      <span
-        title="Stream Offline"
-        className="inline-flex items-center gap-1 rounded-full bg-red-950/90 border border-red-500/50 px-1.5 sm:px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-red-300 shrink-0"
-      >
-        <span className="h-1.5 w-1.5 rounded-full bg-red-500 shrink-0" />
-        <span>Off</span>
       </span>
     );
   }
@@ -975,6 +936,7 @@ const ChannelCard = memo(function ChannelCard({
   isPinned,
   onTogglePin,
   onHideChannel,
+  onInspectChannel,
   tokens,
   radiusClass,
   largeButtons,
@@ -988,6 +950,7 @@ const ChannelCard = memo(function ChannelCard({
   isPinned: boolean;
   onTogglePin: (channelId: string, channelTitle: string) => void;
   onHideChannel: (channelId: string, channelTitle: string) => void;
+  onInspectChannel: (channel: LiveChannel) => void;
   tokens: LiveTvThemeTokens;
   radiusClass: string;
   largeButtons: boolean;
@@ -1002,13 +965,18 @@ const ChannelCard = memo(function ChannelCard({
   const safeLogo = isSafeHttpUrl(channel.logo) ? channel.logo!.trim() : '';
   const channelId = getChannelKey(channel);
   const rawGroup = channel.groupTitle || (channel as any).category || '';
-  const displayRegion = rawGroup
-    ? categoryMapping[rawGroup] || rawGroup
-    : 'TV';
+  const displayRegion =
+    channel.region?.marketLabel ||
+    (rawGroup ? categoryMapping[rawGroup] || rawGroup : '');
   const description = useMemo(
-    () => getChannelDescription(channel.title),
-    [channel.title]
+    () =>
+      channel.description ||
+      getChannelDescription(channel.name || channel.title, channel),
+    [channel]
   );
+  const nowProg = channel.currentProgram;
+  const nowProgressPct = computeProgramProgressPct(nowProg);
+  const nowEpCode = formatEpisodeCode(nowProg);
 
   return (
     <div
@@ -1033,7 +1001,20 @@ const ChannelCard = memo(function ChannelCard({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => onTogglePin(channelId, channel.title)}
+            onClick={() => onInspectChannel(channel)}
+            aria-label={`Channel details for ${channel.displayTitle || channel.title}`}
+            title="Channel Info, Region & Schedule"
+            className={`flex ${
+              largeButtons ? 'h-8 w-8' : 'h-6 w-6'
+            } shrink-0 items-center justify-center rounded-full border text-[10px] font-black transition cursor-pointer focus:outline-none focus:ring-2 ${
+              tokens.focusRing
+            } ${tokens.pinIdle}`}
+          >
+            i
+          </button>
+          <button
+            type="button"
+            onClick={() => onTogglePin(channelId, channel.displayTitle || channel.title)}
             aria-label={
               isPinned
                 ? `Unpin ${channel.title} from Favorites`
@@ -1142,19 +1123,54 @@ const ChannelCard = memo(function ChannelCard({
           )}
         </div>
 
-        {/* Channel Info & Watch Action */}
+        {/* Channel Info, Regional Market & Graceful Optional EPG Now-Playing */}
         <div className="flex flex-col flex-1 justify-between space-y-2 z-10 min-w-0">
-          <div className="min-w-0">
+          <div className="min-w-0 space-y-1">
             <h4
               className={`${
                 compact ? 'text-xs' : 'text-xs sm:text-sm'
               } font-black text-white tracking-tight line-clamp-1`}
             >
-              {channel.title}
+              {channel.displayTitle || channel.title}
             </h4>
+            {displayRegion && (
+              <div className="flex items-center justify-center gap-1 flex-wrap">
+                <span
+                  className={`inline-block rounded-full border px-2 py-0.5 text-[9px] font-extrabold truncate max-w-full ${tokens.badge}`}
+                >
+                  📍 {displayRegion}
+                </span>
+                {channel.resolution && (
+                  <span className="inline-block rounded-full border border-white/15 bg-black/75 px-1.5 py-0.5 text-[8.5px] font-black text-cyan-200">
+                    {channel.resolution.split('x')[1]}p
+                  </span>
+                )}
+              </div>
+            )}
+            {nowProg?.title && (
+              <div className="rounded-lg bg-black/70 border border-white/10 px-2 py-1 text-left space-y-0.5">
+                <p className="text-[9.5px] font-black text-emerald-300 truncate">
+                  ON NOW: {nowProg.title}
+                  {nowEpCode ? ` (${nowEpCode})` : ''}
+                </p>
+                {nowProg.episodeTitle && (
+                  <p className="text-[9px] text-zinc-300 truncate">
+                    {nowProg.episodeTitle}
+                  </p>
+                )}
+                {nowProgressPct !== null && (
+                  <div className="h-1 w-full rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-400 transition-all"
+                      style={{ width: `${nowProgressPct}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
             {!compact && (
               <p
-                className={`text-[10px] sm:text-[11px] font-medium line-clamp-2 mt-0.5 leading-snug min-h-[2rem] ${tokens.subMutedText}`}
+                className={`text-[10px] sm:text-[11px] font-medium line-clamp-2 leading-snug ${tokens.subMutedText}`}
               >
                 {description}
               </p>
@@ -1199,6 +1215,401 @@ const ChannelCard = memo(function ChannelCard({
  * Isolated Custom Channels & M3U Playlist Manager Modal (uses uncontrolled refs
  * so Android WebView never flips typed characters on phones, tablets, or TVs).
  */
+
+const TruTvGuideRow = memo(function TruTvGuideRow({
+  channel,
+  status,
+  communityStatus,
+  isPinned,
+  clockFormat,
+  tokens,
+  onTogglePin,
+  onHideChannel,
+  onInspectChannel,
+}: {
+  channel: LiveChannel;
+  status: ExtendedHealthStatus;
+  communityStatus?: StreamStatusRecord | null;
+  isPinned: boolean;
+  clockFormat: '12h' | '24h';
+  tokens: LiveTvThemeTokens;
+  onTogglePin: (channelId: string, channelTitle: string) => void;
+  onHideChannel: (channelId: string, channelTitle: string) => void;
+  onInspectChannel: (channel: LiveChannel) => void;
+}) {
+  const [logoFailed, setLogoFailed] = useState(false);
+  const channelId = getChannelKey(channel);
+  const safeStream = isSafeHttpUrl(channel.streamUrl || channel.url)
+    ? (channel.streamUrl || channel.url).trim()
+    : '';
+  const safeLogo = isSafeHttpUrl(channel.logo) ? channel.logo!.trim() : '';
+  const nowProg = channel.currentProgram;
+  const nextProg = channel.nextProgram;
+  const progressPct = computeProgramProgressPct(nowProg);
+  const nowEpCode = formatEpisodeCode(nowProg);
+  const nextEpCode = formatEpisodeCode(nextProg);
+
+  const fmtSlotTime = (iso?: string) => {
+    if (!iso) return null;
+    const ms = Date.parse(iso);
+    if (Number.isNaN(ms)) return null;
+    return formatAppTime(new Date(ms), clockFormat);
+  };
+
+  const nowStartStr = fmtSlotTime(nowProg?.startTime);
+  const nextStartStr = fmtSlotTime(nextProg?.startTime);
+
+  return (
+    <div
+      className={`rabtv-epg-row rounded-2xl border p-3 sm:p-3.5 flex flex-col lg:flex-row lg:items-center gap-3 ${
+        isPinned ? tokens.surfaceCardPinned : `${tokens.surfaceCard} ${tokens.borderHover}`
+      }`}
+    >
+      {/* Column 1: Channel Identity, Logo & Regional Market */}
+      <div className="flex items-center gap-3 lg:w-[310px] shrink-0 min-w-0">
+        <div className="relative h-14 w-16 sm:h-16 sm:w-20 shrink-0 rounded-xl border border-white/12 bg-black/85 p-1.5 flex items-center justify-center overflow-hidden">
+          {safeLogo && !logoFailed ? (
+            <img
+              src={safeLogo}
+              alt={channel.displayTitle || channel.title}
+              loading="lazy"
+              decoding="async"
+              onError={() => setLogoFailed(true)}
+              className="max-h-full max-w-full object-contain"
+            />
+          ) : (
+            <span className={`text-[10px] font-black text-center uppercase leading-tight ${tokens.accentText}`}>
+              {channel.name.slice(0, 12)}
+            </span>
+          )}
+          {channel.channelNumber !== undefined && (
+            <span className="absolute top-0.5 left-0.5 rounded bg-black/85 px-1 text-[8.5px] font-mono font-black text-zinc-300">
+              {channel.channelNumber}
+            </span>
+          )}
+        </div>
+
+        <div className="min-w-0 flex-1 space-y-1 text-left">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <StatusBadge status={status} tokens={tokens} />
+            <StreamStatusPill record={communityStatus} />
+            {channel.resolution && (
+              <span className="rounded bg-black/80 border border-white/15 px-1.5 py-0.5 text-[8.5px] font-black text-cyan-200">
+                {channel.resolution.split('x')[1]}p
+              </span>
+            )}
+          </div>
+          <h4 className="text-xs sm:text-sm font-black text-white truncate">
+            {channel.displayTitle || channel.title}
+          </h4>
+          <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+            {channel.region?.marketLabel && (
+              <span className={`font-extrabold ${tokens.accentText}`}>
+                📍 {channel.region.marketLabel}
+              </span>
+            )}
+            {channel.region?.timezone && (
+              <span className={tokens.subMutedText}>• {channel.region.timezone}</span>
+            )}
+            <span className={tokens.subMutedText}>• {channel.category}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Column 2: Regional Positioning + Optional Now / Up-Next Program Timeline (Missing fields omitted cleanly!) */}
+      <div className="flex-1 min-w-0 space-y-2 text-left">
+        {nowProg?.title ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <div className="rounded-xl border border-emerald-500/30 bg-black/70 px-3 py-2 space-y-1 min-w-0">
+              <div className="flex items-center justify-between gap-2 text-[9.5px] font-black uppercase tracking-wider text-emerald-300">
+                <span>● On Now{nowStartStr ? ` • ${nowStartStr}` : ''}</span>
+                {nowEpCode && <span className="text-zinc-300">{nowEpCode}</span>}
+              </div>
+              <p className="text-xs font-black text-white truncate">{nowProg.title}</p>
+              {nowProg.episodeTitle && (
+                <p className="text-[10.5px] font-semibold text-zinc-300 truncate">
+                  {nowProg.episodeTitle}
+                </p>
+              )}
+              {nowProg.synopsis && (
+                <p className="text-[10px] text-zinc-400 line-clamp-1">{nowProg.synopsis}</p>
+              )}
+              {progressPct !== null && (
+                <div className="h-1 w-full rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+
+            {nextProg?.title && (
+              <div className="rounded-xl border border-white/12 bg-black/55 px-3 py-2 space-y-1 min-w-0">
+                <div className="flex items-center justify-between gap-2 text-[9.5px] font-black uppercase tracking-wider text-zinc-400">
+                  <span>Up Next{nextStartStr ? ` • ${nextStartStr}` : ''}</span>
+                  {nextEpCode && <span>{nextEpCode}</span>}
+                </div>
+                <p className="text-xs font-bold text-zinc-100 truncate">{nextProg.title}</p>
+                {nextProg.episodeTitle && (
+                  <p className="text-[10px] text-zinc-400 truncate">{nextProg.episodeTitle}</p>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className={`text-[11px] sm:text-xs leading-relaxed line-clamp-2 ${tokens.mutedText}`}>
+            {channel.description}
+          </p>
+        )}
+      </div>
+
+      {/* Column 3: Direct Tune-In & Quick Controls */}
+      <div className="flex items-center gap-1.5 shrink-0 justify-end">
+        <button
+          type="button"
+          onClick={() => onInspectChannel(channel)}
+          title="Channel Regional Info & Mirrors"
+          className={`h-9 px-2.5 rounded-xl border text-[11px] font-extrabold cursor-pointer ${tokens.btnIdle}`}
+        >
+          ℹ️ Info
+        </button>
+        <button
+          type="button"
+          onClick={() => onTogglePin(channelId, channel.displayTitle || channel.title)}
+          title={isPinned ? 'Unpin Favorite' : 'Pin Favorite'}
+          className={`h-9 w-9 rounded-xl border flex items-center justify-center text-xs cursor-pointer ${
+            isPinned ? tokens.pinActive : tokens.pinIdle
+          }`}
+        >
+          {isPinned ? '★' : '☆'}
+        </button>
+        <Link
+          to="/live-player"
+          search={{
+            url: safeStream,
+            title: channel.displayTitle || channel.title,
+            logo: safeLogo,
+            channelId,
+          }}
+          onClick={() => {
+            bgAudio.pause();
+            recordSportsFromTitle(channel.title, 2);
+            recordWatchHistory({
+              id: channelId,
+              title: channel.displayTitle || channel.title,
+              posterPath: safeLogo,
+              type: 'livetv',
+            });
+          }}
+          className="rabtv-ltv-btn h-9 px-4 rounded-xl text-xs font-black uppercase tracking-wider text-white inline-flex items-center justify-center gap-1.5"
+        >
+          <span
+            className="rabtv-ltv-btn-bg"
+            aria-hidden="true"
+            style={{ backgroundImage: `url(${IMG_BTN_PLAY})` }}
+          />
+          <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
+          <span className="relative z-10">▶ Tune</span>
+        </Link>
+        <button
+          type="button"
+          onClick={() => onHideChannel(channelId, channel.displayTitle || channel.title)}
+          title="Hide channel"
+          aria-label={`Hide ${channel.displayTitle || channel.title}`}
+          className={`h-9 w-8 rounded-xl border text-[11px] font-bold cursor-pointer ${tokens.pinIdle}`}
+        >
+          ✕
+        </button>
+      </div>
+    </div>
+  );
+});
+
+const ChannelDetailModal = memo(function ChannelDetailModal({
+  channel,
+  status,
+  isPinned,
+  tokens,
+  onClose,
+  onTogglePin,
+}: {
+  channel: LiveChannel | null;
+  status: ExtendedHealthStatus;
+  isPinned: boolean;
+  tokens: LiveTvThemeTokens;
+  onClose: () => void;
+  onTogglePin: (channelId: string, channelTitle: string) => void;
+}) {
+  useEffect(() => {
+    if (!channel) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [channel, onClose]);
+
+  if (!channel) return null;
+
+  const rich = getChannelRichMeta(channel.name || channel.title, channel);
+  const backups = getBackupStreamsForChannel(channel.channelId);
+  const channelId = getChannelKey(channel);
+  const safeStream = isSafeHttpUrl(channel.streamUrl || channel.url)
+    ? (channel.streamUrl || channel.url).trim()
+    : '';
+  const safeLogo = isSafeHttpUrl(channel.logo) ? channel.logo!.trim() : '';
+
+  return (
+    <div
+      className="rabtv-vidsrc-protected fixed inset-0 z-50 flex items-center justify-center bg-black/84 p-3 sm:p-5 backdrop-blur-md"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full max-w-lg max-h-[88dvh] overflow-y-auto scrollbar-none rounded-3xl border p-5 space-y-4 ${tokens.surfacePanel}`}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            {safeLogo && (
+              <div className="h-14 w-16 shrink-0 rounded-xl border border-white/15 bg-black/85 p-1.5 flex items-center justify-center">
+                <img src={safeLogo} alt={rich.displayTitle} className="max-h-full max-w-full object-contain" />
+              </div>
+            )}
+            <div className="min-w-0 text-left">
+              <h3 className="text-base sm:text-lg font-black text-white leading-tight">
+                {rich.displayTitle}
+              </h3>
+              <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                <StatusBadge status={status} tokens={tokens} />
+                <span className={`rounded-full border px-2 py-0.5 text-[9.5px] font-extrabold ${tokens.badge}`}>
+                  {rich.categoryIcon} {rich.category}
+                </span>
+                <span className="rounded-full border border-white/15 bg-black/70 px-2 py-0.5 text-[9.5px] font-bold text-zinc-200">
+                  {rich.contentRating}
+                </span>
+                {channel.resolution && (
+                  <span className="rounded-full border border-cyan-400/40 bg-cyan-950/75 px-2 py-0.5 text-[9.5px] font-black text-cyan-200">
+                    {channel.resolution}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close channel info"
+            className={`h-8 w-8 shrink-0 rounded-full border text-xs font-bold cursor-pointer ${tokens.btnSecondary}`}
+          >
+            ✕
+          </button>
+        </div>
+
+        <p className={`text-xs sm:text-sm leading-relaxed text-left ${tokens.mutedText}`}>
+          {rich.description}
+        </p>
+
+        {rich.region && (
+          <div className="rounded-2xl border border-white/12 bg-black/65 p-3 space-y-1 text-left text-xs">
+            <p className={`font-black uppercase tracking-wider text-[10px] ${tokens.accentText}`}>
+              📍 Regional Broadcast Profile
+            </p>
+            <p className="text-zinc-200 font-bold">
+              {rich.region.marketLabel} • {rich.region.country} ({rich.region.timezone})
+            </p>
+            <p className="text-[11px] text-zinc-400">{rich.region.localFlavor}</p>
+            {rich.region.sportsFocus && (
+              <p className="text-[11px] text-emerald-300 font-semibold">
+                🏆 Local Sports: {rich.region.sportsFocus}
+              </p>
+            )}
+          </div>
+        )}
+
+        {channel.currentProgram?.title && (
+          <div className="rounded-2xl border border-emerald-400/35 bg-emerald-950/25 p-3 space-y-1 text-left text-xs">
+            <p className="text-[10px] font-black uppercase tracking-wider text-emerald-300">
+              ● Currently Airing
+            </p>
+            <p className="font-black text-white">{channel.currentProgram.title}</p>
+            {channel.currentProgram.episodeTitle && (
+              <p className="text-zinc-200 text-[11px]">{channel.currentProgram.episodeTitle}</p>
+            )}
+            {channel.currentProgram.synopsis && (
+              <p className="text-zinc-400 text-[11px]">{channel.currentProgram.synopsis}</p>
+            )}
+          </div>
+        )}
+
+        {backups.length > 0 && (
+          <div className="space-y-1.5 text-left">
+            <p className={`text-[10px] font-black uppercase tracking-wider ${tokens.subMutedText}`}>
+              🔄 Other Verified Regional Editions ({backups.length})
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {backups.slice(0, 6).map((alt) => (
+                <Link
+                  key={alt.channelId}
+                  to="/live-player"
+                  search={{
+                    url: alt.streamUrl || alt.url,
+                    title: alt.displayTitle || alt.title,
+                    logo: alt.logo || '',
+                    channelId: alt.channelId,
+                  }}
+                  onClick={() => {
+                    bgAudio.pause();
+                    onClose();
+                  }}
+                  className={`rounded-xl border px-2.5 py-1 text-[10.5px] font-bold transition ${tokens.btnSecondary}`}
+                >
+                  ▶ {alt.region?.marketLabel || alt.displayTitle}
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center gap-2 pt-2 border-t border-white/10">
+          <Link
+            to="/live-player"
+            search={{
+              url: safeStream,
+              title: rich.displayTitle,
+              logo: safeLogo,
+              channelId,
+            }}
+            onClick={() => {
+              bgAudio.pause();
+              recordWatchHistory({
+                id: channelId,
+                title: rich.displayTitle,
+                posterPath: safeLogo,
+                type: 'livetv',
+              });
+              onClose();
+            }}
+            className={`flex-1 py-2.5 rounded-xl text-center text-xs font-black uppercase tracking-wider ${tokens.btnActive}`}
+          >
+            ▶ Watch Live Now
+          </Link>
+          <button
+            type="button"
+            onClick={() => onTogglePin(channelId, rich.displayTitle)}
+            className={`px-4 py-2.5 rounded-xl border text-xs font-extrabold cursor-pointer ${
+              isPinned ? tokens.btnPinned : tokens.btnSecondary
+            }`}
+          >
+            {isPinned ? '★ Pinned' : '☆ Pin'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 const CustomChannelManagerModal = memo(function CustomChannelManagerModal({
   isOpen,
   tokens,
@@ -1797,15 +2208,16 @@ function LiveTvComponent() {
   const [syncingLangFeeds, setSyncingLangFeeds] = useState<boolean>(false);
   const [statusFilter, setStatusFilter] = useState<HealthFilterOption>('all');
   const [sortBy, setSortBy] = useState<LiveSortOption>('status');
-  const [density, setDensity] = useState<LiveDensityOption>('comfort');
+  const [density, setDensity] = useState<LiveDensityOption>('guide');
   const [pinnedOnly, setPinnedOnly] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [searchResetNonce, setSearchResetNonce] = useState<number>(0);
+  const [inspectedChannel, setInspectedChannel] = useState<LiveChannel | null>(null);
+  const [verifiedMeta, setVerifiedMeta] = useState(() => getVerifiedCatalogMeta());
+  const [clockFormat, setClockFormatState] = useState<'12h' | '24h'>(() => getClockFormat());
 
   const [rawChannels, setRawChannels] = useState<LiveChannel[]>([]);
-  const [healthMap, setHealthMap] = useState<Record<string, ExtendedHealthStatus>>(
-    () => loadCachedHealthMap()
-  );
+  const [healthMap, setHealthMap] = useState<Record<string, ExtendedHealthStatus>>({});
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
     getFavoriteChannelIds()
   );
@@ -1870,7 +2282,10 @@ function LiveTvComponent() {
       setChannelsPerPage(limits.liveChannelsPerPage);
       setFavoriteIds(getFavoriteChannelIds());
       setKidsSafeActive(getKidsModeLocked() || getSavedUserAge() < 13);
-      setGuideClock(formatAppTime(new Date(), getClockFormat()));
+      const cf = getClockFormat();
+      setClockFormatState(cf);
+      setGuideClock(formatAppTime(new Date(), cf));
+      setVerifiedMeta(getVerifiedCatalogMeta());
     };
 
     syncSettings();
@@ -1914,10 +2329,14 @@ function LiveTvComponent() {
     };
 
     window.addEventListener(LIVE_CATALOG_UPDATED_EVENT, onCatalogChange);
+    window.addEventListener(LIVE_HEALTH_UPDATED_EVENT, onCatalogChange);
     window.addEventListener(STREAM_STATUS_UPDATED_EVENT, onStreamStatusChange);
     window.addEventListener(LIVE_LANGUAGES_UPDATED_EVENT, onLanguagesChange);
 
-    // Auto-scrape dynamic FAST/FTA channels once every 24 hours + hydrate community statuses
+    void syncVerifiedCatalogSnapshot(false).then(() => {
+      setVerifiedMeta(getVerifiedCatalogMeta());
+      setCatalogRevision((r) => r + 1);
+    });
     void syncDynamicLiveChannels(false).then(() => {
       setDynamicStatus(getDynamicScrapeStatus());
     });
@@ -1925,6 +2344,7 @@ function LiveTvComponent() {
 
     return () => {
       window.removeEventListener(LIVE_CATALOG_UPDATED_EVENT, onCatalogChange);
+      window.removeEventListener(LIVE_HEALTH_UPDATED_EVENT, onCatalogChange);
       window.removeEventListener(STREAM_STATUS_UPDATED_EVENT, onStreamStatusChange);
       window.removeEventListener(LIVE_LANGUAGES_UPDATED_EVENT, onLanguagesChange);
     };
@@ -1961,117 +2381,85 @@ function LiveTvComponent() {
       probeAbortRef.current = runController;
 
       const runId = ++probeRunIdRef.current;
-      const existingCache = forceRefresh ? {} : loadCachedHealthMap();
-
       const favSet = new Set(getFavoriteChannelIds());
+      const workingMap: Record<string, ExtendedHealthStatus> = {};
       const pending: LiveChannel[] = [];
+
       for (const ch of channelsToProbe) {
         const key = getChannelKey(ch);
-        if (
-          !forceRefresh &&
-          existingCache[key] &&
-          existingCache[key] !== 'checking'
-        ) {
+        if (!forceRefresh && (ch.health === 'online' || ch.health === 'slow')) {
+          workingMap[key] = ch.health;
           continue;
         }
+        workingMap[key] = 'checking';
         pending.push(ch);
       }
 
-      // Scan pinned favorites & verified built-in feeds FIRST so top of guide lights up within 1-2 seconds
+      setHealthMap({ ...workingMap });
+
+      if (pending.length === 0) {
+        setProbing(false);
+        setVerifiedMeta(getVerifiedCatalogMeta());
+        return;
+      }
+
       pending.sort((a, b) => {
         const aFav = favSet.has(getChannelKey(a)) ? 0 : 1;
         const bFav = favSet.has(getChannelKey(b)) ? 0 : 1;
         if (aFav !== bFav) return aFav - bFav;
-        const aDyn = a.isDynamic ? 1 : 0;
-        const bDyn = b.isDynamic ? 1 : 0;
-        return aDyn - bDyn;
+        return (a.isDynamic ? 1 : 0) - (b.isDynamic ? 1 : 0);
       });
-
-      if (pending.length === 0) {
-        setProbing(false);
-        return;
-      }
 
       setProbing(true);
       setProbeProgress({ done: 0, total: pending.length });
 
-      const workingMap: Record<string, ExtendedHealthStatus> = {
-        ...existingCache,
-      };
-
-      for (const ch of pending) {
-        const key = getChannelKey(ch);
-        if (!workingMap[key]) {
-          workingMap[key] = 'checking';
-        }
-      }
-      setHealthMap({ ...workingMap });
-
       let completed = 0;
       let cursor = 0;
       let lastFlushTime = 0;
-      let lastSaveCount = 0;
-      const concurrency = getHardwareLimits().effectiveMode === 'low' ? 6 : 14;
+      const concurrency = getHardwareLimits().effectiveMode === 'low' ? 6 : 12;
 
       const worker = async () => {
         while (cursor < pending.length) {
-          if (
-            probeRunIdRef.current !== runId ||
-            runController.signal.aborted
-          ) {
-            return;
-          }
-          const currentIndex = cursor++;
-          const channel = pending[currentIndex];
+          if (probeRunIdRef.current !== runId || runController.signal.aborted) return;
+          const channel = pending[cursor++];
           if (!channel) continue;
 
           const key = getChannelKey(channel);
           const targetUrl = channel.streamUrl || channel.url;
-          let result: ExtendedHealthStatus = 'offline';
+          let result: 'online' | 'slow' | 'offline' | 'checking' = 'offline';
           try {
-            result = await probeSingleChannelFast(
-              targetUrl,
-              runController.signal
-            );
+            result = await probeSingleChannelStrict(targetUrl, runController.signal);
           } catch {
             result = 'offline';
           }
 
-          if (
-            probeRunIdRef.current !== runId ||
-            runController.signal.aborted
-          ) {
-            return;
-          }
+          if (probeRunIdRef.current !== runId || runController.signal.aborted) return;
 
-          workingMap[key] = result;
+          if (result === 'offline') {
+            delete workingMap[key];
+            purgeDeadStreamAtomically(key);
+          } else {
+            workingMap[key] = result;
+          }
           completed++;
 
           const now = Date.now();
-          if (
-            completed === 1 ||
-            now - lastFlushTime >= 450 ||
-            completed === pending.length
-          ) {
+          if (completed === 1 || now - lastFlushTime >= 400 || completed === pending.length) {
             lastFlushTime = now;
             setHealthMap({ ...workingMap });
             setProbeProgress({ done: completed, total: pending.length });
           }
-
-          if (completed - lastSaveCount >= 60) {
-            lastSaveCount = completed;
-            saveCachedHealthMap(workingMap);
-          }
         }
       };
 
-      const workerCount = Math.min(concurrency, pending.length);
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, pending.length) }, () => worker())
+      );
 
       if (probeRunIdRef.current === runId && !runController.signal.aborted) {
         setHealthMap({ ...workingMap });
-        saveCachedHealthMap(workingMap);
         setProbing(false);
+        setVerifiedMeta(getVerifiedCatalogMeta());
       }
     },
     []
@@ -2081,51 +2469,26 @@ function LiveTvComponent() {
     async (opts?: { forceProbe?: boolean }) => {
       setLoading(true);
       try {
-        let fetched: LiveChannel[] = [];
+        await syncVerifiedCatalogSnapshot(Boolean(opts?.forceProbe));
 
-        if (selectedCategory === 'All') {
-          fetched = await fetchAllChannels({
-            probe: false,
-            hideOffline: false,
-          });
-        } else {
-          const originalCategory =
-            reverseCategoryMapping[selectedCategory] || selectedCategory;
-          fetched = await fetchChannelsByCategory(originalCategory, {
-            probe: false,
-            hideOffline: false,
-          });
-        }
+        const originalCategory =
+          selectedCategory === 'All'
+            ? 'All'
+            : reverseCategoryMapping[selectedCategory] || selectedCategory;
 
-        const byTitle = new Map<string, LiveChannel>();
-        const seenKeys = new Set<string>();
-        for (const ch of fetched) {
-          const streamTarget = ch.streamUrl || ch.url;
-          if (!isSafeHttpUrl(streamTarget) || isRemovedSevenflixChannel(ch)) continue;
-          const key = getChannelKey(ch);
-          if (seenKeys.has(key)) continue;
-          seenKeys.add(key);
-          const normTitle = normalizeMatchText(ch.title) || key;
-          const existing = byTitle.get(normTitle);
-          if (!existing) {
-            byTitle.set(normTitle, ch);
-          } else {
-            // Keep the healthier / higher-reliability regional mirror as the single card
-            const prevScore = getChannelReliabilityScore(getChannelKey(existing));
-            const nextScore = getChannelReliabilityScore(key);
-            if (nextScore > prevScore) {
-              byTitle.set(normTitle, ch);
-            }
-          }
-        }
-        const uniqueChannels = Array.from(byTitle.values());
+        const verifiedPool = getVerifiedPlayableChannels({
+          region: originalCategory,
+          respectKidsMode: true,
+          includeCheckingWhenUnverified: true,
+        });
 
-        setRawChannels(uniqueChannels);
+        setRawChannels(verifiedPool);
+        setVerifiedMeta(getVerifiedCatalogMeta());
         setLoading(false);
 
-        void runFastBackgroundProbe(uniqueChannels, opts?.forceProbe);
+        void runFastBackgroundProbe(verifiedPool, opts?.forceProbe);
       } catch (err) {
-        console.error('Failed to load live channels:', err);
+        console.error('Failed to load verified live channels:', err);
         setLoading(false);
       }
     },
@@ -2157,12 +2520,8 @@ function LiveTvComponent() {
   }, [selectedLanguages]);
 
   const handleRefreshHealth = async () => {
-    try {
-      localStorage.removeItem(FAST_HEALTH_CACHE_KEY);
-    } catch {
-      // ignore
-    }
     setHealthMap({});
+    await refreshLiveHealth();
     await loadChannelsInstantly({ forceProbe: true });
   };
 
@@ -2210,23 +2569,26 @@ function LiveTvComponent() {
   const resolveChannelStatus = useCallback(
     (channel: LiveChannel): ExtendedHealthStatus => {
       const key = getChannelKey(channel);
-      if (isChannelQuarantined(key)) return 'offline';
       const cached = healthMap[key];
       if (cached) return cached;
       if (channel.health === 'online') return 'online';
-      if (channel.health === 'offline') return 'offline';
-      if (channel.health === 'checking') return 'checking';
-      return probing ? 'checking' : 'timeout';
+      if (channel.health === 'slow') return 'slow';
+      return 'checking';
     },
-    [healthMap, probing]
+    [healthMap]
   );
 
   // Strip 7flix globally + apply Kids Safe Mode Lock first
   const ageSafeChannels = useMemo(() => {
-    const base = rawChannels.filter((ch) => !isRemovedSevenflixChannel(ch));
+    const base = rawChannels.filter((ch) => {
+      if (isRemovedSevenflixChannel(ch)) return false;
+      const key = getChannelKey(ch);
+      if (isChannelQuarantined(key) || ch.health === 'offline') return false;
+      return true;
+    });
     if (!kidsSafeActive) return base;
-    return base.filter((ch) => isChannelKidsSafe(ch.title));
-  }, [rawChannels, kidsSafeActive]);
+    return base.filter((ch) => isChannelKidsSafe(ch.name || ch.title));
+  }, [rawChannels, kidsSafeActive, healthMap]);
 
   // Pinned Favorites shelf matching current loaded channels
   const pinnedChannels = useMemo(() => {
@@ -2279,7 +2641,9 @@ function LiveTvComponent() {
       const q = searchQuery.trim().toLowerCase();
       list = list.filter(
         (c) =>
-          c.title.toLowerCase().includes(q) ||
+          (c.displayTitle || c.title).toLowerCase().includes(q) ||
+          (c.region?.marketLabel || '').toLowerCase().includes(q) ||
+          (c.description || '').toLowerCase().includes(q) ||
           String(c.channelNumber || '').includes(q)
       );
     }
@@ -2291,16 +2655,14 @@ function LiveTvComponent() {
     const counts = {
       all: genreAndSearchFiltered.length,
       online: 0,
-      timeout: 0,
-      offline: 0,
+      slow: 0,
       checking: 0,
     };
 
     for (const ch of genreAndSearchFiltered) {
       const st = resolveChannelStatus(ch);
       if (st === 'online') counts.online++;
-      else if (st === 'timeout') counts.timeout++;
-      else if (st === 'offline') counts.offline++;
+      else if (st === 'slow') counts.slow++;
       else counts.checking++;
     }
 
@@ -2310,18 +2672,13 @@ function LiveTvComponent() {
   const finalFilteredChannels = useMemo(() => {
     const filtered = genreAndSearchFiltered.filter((ch) => {
       if (statusFilter === 'all') return true;
-      const st = resolveChannelStatus(ch);
-      if (statusFilter === 'timeout') {
-        return st === 'timeout' || st === 'checking';
-      }
-      return st === statusFilter;
+      return resolveChannelStatus(ch) === statusFilter;
     });
 
     const rank: Record<ExtendedHealthStatus, number> = {
       online: 1,
       checking: 2,
-      timeout: 3,
-      offline: 4,
+      slow: 3,
     };
 
     return [...filtered].sort((a, b) => {
@@ -2643,7 +3000,7 @@ function LiveTvComponent() {
               />
               <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
               <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                📺 Live TV Channels ({genreAndSearchFiltered.length})
+                📺 Live TV Working ({verifiedMeta.authoritativeWorkingCount || statusCounts.all})
               </span>
             </button>
             <button
@@ -2724,28 +3081,30 @@ function LiveTvComponent() {
 
             {/* Row 2: Compact / Add M3U / Language Reset / Refresh */}
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 w-full min-w-0">
-              {!largeButtons && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDensity((d) =>
-                      d === 'comfort' ? 'compact' : 'comfort'
-                    )
-                  }
-                  className="rabtv-ltv-btn h-10 px-5 rounded-xl text-xs font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Switch Card Layout Density"
-                >
-                  <span
-                    className="rabtv-ltv-btn-bg"
-                    aria-hidden="true"
-                    style={{ backgroundImage: `url(${IMG_BTN_IDLE})` }}
-                  />
-                  <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
-                  <span className="relative z-10">
-                    {density === 'comfort' ? '▦ Compact' : '▢ Comfort'}
-                  </span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setDensity((d) =>
+                    d === 'guide' ? 'comfort' : d === 'comfort' ? 'compact' : 'guide'
+                  )
+                }
+                className="rabtv-ltv-btn h-10 px-5 rounded-xl text-xs font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                title="Switch between TruTV Program Guide, Cards & Compact Grid"
+              >
+                <span
+                  className="rabtv-ltv-btn-bg"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${density === 'guide' ? IMG_PILL_ACTIVE : IMG_BTN_IDLE})` }}
+                />
+                <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
+                <span className="relative z-10">
+                  {density === 'guide'
+                    ? '📺 Guide View'
+                    : density === 'comfort'
+                      ? '▢ Cards'
+                      : '▦ Compact'}
+                </span>
+              </button>
 
               <button
                 type="button"
@@ -2834,33 +3193,27 @@ function LiveTvComponent() {
               </button>
             </div>
 
-            {/* 4 Armored Status Filter Pills (Collision-Proof in Portrait & Landscape) */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
+            {/* 3 Armored Verified Stream Filter Pills (Dead/Offline Streams Completely Purged!) */}
+            <div className="grid grid-cols-3 gap-2 pt-0.5">
               {(
                 [
                   {
                     id: 'all' as HealthFilterOption,
-                    label: 'All',
+                    label: 'Working',
                     dot: 'bg-cyan-400',
                     count: statusCounts.all,
                   },
                   {
                     id: 'online' as HealthFilterOption,
-                    label: 'Online',
+                    label: 'Fast HD',
                     dot: 'bg-emerald-400',
                     count: statusCounts.online,
                   },
                   {
-                    id: 'timeout' as HealthFilterOption,
-                    label: 'Slow / ?',
+                    id: 'slow' as HealthFilterOption,
+                    label: 'Slow',
                     dot: 'bg-amber-400',
-                    count: statusCounts.timeout + statusCounts.checking,
-                  },
-                  {
-                    id: 'offline' as HealthFilterOption,
-                    label: 'Offline',
-                    dot: 'bg-red-500',
-                    count: statusCounts.offline,
+                    count: statusCounts.slow,
                   },
                 ]
               ).map((st) => {
@@ -2978,6 +3331,18 @@ function LiveTvComponent() {
                 <span className="relative z-10">›</span>
               </button>
             </div>
+
+            {categories.length > 1 && (
+              <div className="pt-1">
+                <ScrollPillBar
+                  options={categories.map((cat) => ({ id: cat, label: cat }))}
+                  activeId={selectedCategory}
+                  onSelect={handleCategorySelect}
+                  appTheme={appTheme}
+                  getPrimaryBgColor={getPrimaryBgColor}
+                />
+              </div>
+            )}
           </div>
           </>
           )}
@@ -3025,6 +3390,7 @@ function LiveTvComponent() {
                     isPinned={true}
                     onTogglePin={handleTogglePin}
                     onHideChannel={handleHideChannel}
+                    onInspectChannel={setInspectedChannel}
                     tokens={tokens}
                     radiusClass={cardRadiusClass}
                     largeButtons={largeButtons}
@@ -3055,28 +3421,32 @@ function LiveTvComponent() {
                     ? selectedGenre
                     : 'All Channels'}{' '}
                 {statusFilter === 'online'
-                  ? '• Online'
-                  : statusFilter === 'timeout'
-                    ? '• Slow / ?'
-                    : statusFilter === 'offline'
-                      ? '• Offline'
-                      : ''}
+                  ? '• Fast HD'
+                  : statusFilter === 'slow'
+                    ? '• Slow'
+                    : ''}
               </h3>
             </div>
 
             <div className="flex flex-wrap items-center justify-center sm:justify-end gap-1.5 sm:gap-2 px-1 text-[11px] sm:text-xs font-bold">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-cyan-950/80 border border-cyan-500/35 px-2.5 py-1 text-cyan-200 whitespace-nowrap">
+                <span>✓ {statusCounts.all} verified working</span>
+              </span>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-950/80 border border-emerald-500/30 px-2.5 py-1 text-emerald-300 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                <span>{statusCounts.online} online</span>
+                <span>{statusCounts.online} fast HD</span>
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-950/80 border border-amber-500/30 px-2.5 py-1 text-amber-300 whitespace-nowrap">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                <span>{statusCounts.timeout + statusCounts.checking} slow</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-red-950/80 border border-red-500/30 px-2.5 py-1 text-red-300 whitespace-nowrap">
-                <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
-                <span>{statusCounts.offline} offline</span>
-              </span>
+              {statusCounts.slow > 0 && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-950/80 border border-amber-500/30 px-2.5 py-1 text-amber-300 whitespace-nowrap">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                  <span>{statusCounts.slow} slow</span>
+                </span>
+              )}
+              {verifiedMeta.generatedAt && (
+                <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] whitespace-nowrap ${tokens.subtleBadge}`}>
+                  🛡️ 12h Verified {formatAppTime(new Date(verifiedMeta.generatedAt), clockFormat)}
+                </span>
+              )}
             </div>
           </div>
 
@@ -3097,31 +3467,57 @@ function LiveTvComponent() {
             </div>
           ) : paginatedChannels.length > 0 ? (
             <>
-              <div className={gridClass}>
-                {paginatedChannels.map((channel) => {
-                  const key = getChannelKey(channel);
-                  return (
-                    <ChannelCard
-                      key={key}
-                      channel={channel}
-                      status={resolveChannelStatus(channel)}
-                      communityStatus={
-                        streamStatusMap[buildStreamStatusKey({ mediaKind: 'livetv', id: key })] ||
-                        getCachedStreamStatus(buildStreamStatusKey({ mediaKind: 'livetv', id: key }))
-                      }
-                      isPinned={favoriteIdSet.has(key)}
-                      onTogglePin={handleTogglePin}
-                      onHideChannel={handleHideChannel}
-                      tokens={tokens}
-                      radiusClass={cardRadiusClass}
-                      largeButtons={largeButtons}
-                      compact={isCompactMode}
-                      glowOff={glowOff}
-                      isLowRam={isLowRam}
-                    />
-                  );
-                })}
-              </div>
+              {density === 'guide' ? (
+                <div className="space-y-2.5">
+                  {paginatedChannels.map((channel) => {
+                    const key = getChannelKey(channel);
+                    return (
+                      <TruTvGuideRow
+                        key={key}
+                        channel={channel}
+                        status={resolveChannelStatus(channel)}
+                        communityStatus={
+                          streamStatusMap[buildStreamStatusKey({ mediaKind: 'livetv', id: key })] ||
+                          getCachedStreamStatus(buildStreamStatusKey({ mediaKind: 'livetv', id: key }))
+                        }
+                        isPinned={favoriteIdSet.has(key)}
+                        clockFormat={clockFormat}
+                        tokens={tokens}
+                        onTogglePin={handleTogglePin}
+                        onHideChannel={handleHideChannel}
+                        onInspectChannel={setInspectedChannel}
+                      />
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className={gridClass}>
+                  {paginatedChannels.map((channel) => {
+                    const key = getChannelKey(channel);
+                    return (
+                      <ChannelCard
+                        key={key}
+                        channel={channel}
+                        status={resolveChannelStatus(channel)}
+                        communityStatus={
+                          streamStatusMap[buildStreamStatusKey({ mediaKind: 'livetv', id: key })] ||
+                          getCachedStreamStatus(buildStreamStatusKey({ mediaKind: 'livetv', id: key }))
+                        }
+                        isPinned={favoriteIdSet.has(key)}
+                        onTogglePin={handleTogglePin}
+                        onHideChannel={handleHideChannel}
+                        onInspectChannel={setInspectedChannel}
+                        tokens={tokens}
+                        radiusClass={cardRadiusClass}
+                        largeButtons={largeButtons}
+                        compact={isCompactMode}
+                        glowOff={glowOff}
+                        isLowRam={isLowRam}
+                      />
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Pagination Deck */}
               {totalPages > 1 && (
@@ -3205,6 +3601,15 @@ function LiveTvComponent() {
         </>
         )}
       </div>
+
+      <ChannelDetailModal
+        channel={inspectedChannel}
+        status={inspectedChannel ? resolveChannelStatus(inspectedChannel) : 'online'}
+        isPinned={Boolean(inspectedChannel && favoriteIdSet.has(getChannelKey(inspectedChannel)))}
+        tokens={tokens}
+        onClose={() => setInspectedChannel(null)}
+        onTogglePin={handleTogglePin}
+      />
 
       <CustomChannelManagerModal
         isOpen={customModalOpen}
