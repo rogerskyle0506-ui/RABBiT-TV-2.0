@@ -79,6 +79,9 @@ export type LiveChannel = LiveFeedService & {
   reliabilityScore?: number;
   health?: ChannelHealth;
   healthCheckedAt?: number;
+  lastScannedAt?: number;
+  lastScannedAtIso?: string;
+  nextScanDueAt?: number;
   latencyMs?: number;
 };
 
@@ -143,10 +146,12 @@ export interface M3uImportResult {
 export const LIVE_CATALOG_UPDATED_EVENT = "rabtv_live_catalog_updated";
 export const LIVE_HEALTH_UPDATED_EVENT = "rabtv_live_health_updated";
 
-const CACHE_TTL_MS = 12 * 60 * 60 * 1000; // Strict 12-hour health cadence
+/** Exact 4-hour per-channel rescan cooldown (14,400,000 ms — verified down to the second) */
+export const CLIENT_SCAN_COOLDOWN_MS = 4 * 60 * 60 * 1000;
+const CACHE_TTL_MS = CLIENT_SCAN_COOLDOWN_MS;
 const REMOTE_OVERRIDES_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const VERIFIED_MANIFEST_TTL_MS = 30 * 60 * 1000; // Re-check Gist snapshot every 30 min (ETag 304 free)
-const QUARANTINE_DURATION_MS = 12 * 60 * 60 * 1000; // 12-hour auto-purge until next health cycle
+const QUARANTINE_DURATION_MS = CLIENT_SCAN_COOLDOWN_MS; // 4-hour auto-purge until next verification window
 const QUARANTINE_FAILURE_THRESHOLD = 2; // Purge dead playback fast after 2 failures
 
 const HEALTH_CACHE_KEY = "rabtv_cache_live_health_v5";
@@ -791,12 +796,18 @@ export async function syncVerifiedCatalogSnapshot(
         slowCount: sanitizedChannels.filter((c) => c.verifiedHealth === "slow").length,
       };
 
-      // Hydrate verified statuses atomically into client healthCache
+      // Hydrate verified statuses into client healthCache WITHOUT overwriting newer client 4h scan stamps
       const now = Date.now();
       for (const ch of sanitizedChannels) {
+        const incomingTs = ch.verifiedAt || now;
+        const existing = healthCache[ch.channelId];
+        if (existing && existing.checkedAt >= incomingTs && now - existing.checkedAt < CLIENT_SCAN_COOLDOWN_MS) {
+          continue;
+        }
         healthCache[ch.channelId] = {
           health: ch.verifiedHealth === "slow" ? "slow" : "online",
-          checkedAt: ch.verifiedAt || now,
+          checkedAt: incomingTs,
+          lastScannedAtIso: new Date(incomingTs).toISOString(),
           latencyMs: ch.verifiedLatencyMs || 0,
         };
       }
@@ -854,7 +865,10 @@ export function getVerifiedCatalogMeta(): {
  * verified snapshot, localStorage cache, Next/Prev queue, player strip, and
  * authoritative working count.
  */
-export function purgeDeadStreamAtomically(channelIdOrUrl: string): void {
+export function purgeDeadStreamAtomically(
+  channelIdOrUrl: string,
+  options?: { silent?: boolean; skipPersist?: boolean }
+): void {
   const key = String(channelIdOrUrl || "").trim();
   if (!key) return;
   atomicPurgedIds.add(key);
@@ -863,12 +877,16 @@ export function purgeDeadStreamAtomically(channelIdOrUrl: string): void {
   const targetId = resolved?.channelId || key;
   atomicPurgedIds.add(targetId);
 
+  const now = Date.now();
   healthCache[targetId] = {
     health: "offline",
-    checkedAt: Date.now(),
+    checkedAt: now,
+    lastScannedAtIso: new Date(now).toISOString(),
     latencyMs: 0,
   };
-  saveHealthCache(healthCache);
+  if (!options?.skipPersist) {
+    saveHealthCache(healthCache);
+  }
 
   if (verifiedManifestMem) {
     const nextChannels = verifiedManifestMem.channels.filter(
@@ -883,13 +901,17 @@ export function purgeDeadStreamAtomically(channelIdOrUrl: string): void {
         slowCount: nextChannels.filter((c) => c.verifiedHealth === "slow").length,
         purgedDownCount: (verifiedManifestMem.purgedDownCount || 0) + 1,
       };
-      safeWriteStorage(VERIFIED_MANIFEST_CACHE_KEY, verifiedManifestMem);
+      if (!options?.skipPersist) {
+        safeWriteStorage(VERIFIED_MANIFEST_CACHE_KEY, verifiedManifestMem);
+      }
     }
   }
 
   invalidateCatalogCache();
-  dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
-  dispatchLiveEvent(LIVE_HEALTH_UPDATED_EVENT);
+  if (!options?.silent) {
+    dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
+    dispatchLiveEvent(LIVE_HEALTH_UPDATED_EVENT);
+  }
 }
 
 function ensureCatalogIndexes(): void {
@@ -909,6 +931,14 @@ function ensureCatalogIndexes(): void {
   const admit = (s: LiveFeedService) => {
     if (!s || !s.channelId || !s.url) return;
     if (atomicPurgedIds.has(s.channelId)) return;
+    const recentStamp = healthCache[s.channelId];
+    if (
+      recentStamp &&
+      recentStamp.health === "offline" &&
+      Date.now() - recentStamp.checkedAt < CLIENT_SCAN_COOLDOWN_MS
+    ) {
+      return;
+    }
     if (isDrmProtectedChannel(s)) return;
     if (s.name.toLowerCase().includes("7flix")) return;
     const canonUrl = s.canonicalUrl || canonicalizeUrlForDedup(s.url);
@@ -1668,11 +1698,13 @@ export function getChannelReliabilityScore(channelId: string): number {
 // 7. HARDWARE-AWARE HEALTH PROBING (SINGLE-FLIGHT + HLS CHECK)
 // ============================================================
 
-type HealthCacheEntry = {
+export interface ChannelScanStamp {
   health: ChannelHealth;
   checkedAt: number;
+  lastScannedAtIso: string;
   latencyMs?: number;
-};
+}
+type HealthCacheEntry = ChannelScanStamp;
 type HealthCache = Record<string, HealthCacheEntry>;
 
 function loadHealthCache(): HealthCache {
@@ -1680,12 +1712,27 @@ function loadHealthCache(): HealthCache {
   try {
     const raw = localStorage.getItem(HEALTH_CACHE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as HealthCache;
+    const parsed = JSON.parse(raw) as Record<string, Partial<HealthCacheEntry>>;
     const now = Date.now();
     const fresh: HealthCache = {};
     for (const [id, entry] of Object.entries(parsed)) {
-      if (entry && now - entry.checkedAt < CACHE_TTL_MS) {
-        fresh[id] = entry;
+      if (
+        entry &&
+        typeof entry.checkedAt === "number" &&
+        entry.checkedAt > 0 &&
+        now - entry.checkedAt < CLIENT_SCAN_COOLDOWN_MS &&
+        entry.health &&
+        entry.health !== "checking"
+      ) {
+        fresh[id] = {
+          health: entry.health,
+          checkedAt: entry.checkedAt,
+          lastScannedAtIso:
+            typeof entry.lastScannedAtIso === "string" && entry.lastScannedAtIso
+              ? entry.lastScannedAtIso
+              : new Date(entry.checkedAt).toISOString(),
+          latencyMs: typeof entry.latencyMs === "number" ? entry.latencyMs : 0,
+        };
       }
     }
     return fresh;
@@ -1695,10 +1742,170 @@ function loadHealthCache(): HealthCache {
 }
 
 function saveHealthCache(cache: HealthCache) {
-  safeWriteStorage(HEALTH_CACHE_KEY, cache);
+  // Prune expired (>4h) entries before persisting so localStorage stays compact on TVs
+  const now = Date.now();
+  const active: HealthCache = {};
+  for (const [id, entry] of Object.entries(cache)) {
+    if (entry && entry.checkedAt > 0 && now - entry.checkedAt < CLIENT_SCAN_COOLDOWN_MS) {
+      active[id] = entry;
+    }
+  }
+  safeWriteStorage(HEALTH_CACHE_KEY, active);
 }
 
 let healthCache: HealthCache = loadHealthCache();
+
+/**
+ * Formats an exact scan timestamp down to the date, hour, minute, and second.
+ * Returns null if the channel has not been scanned yet.
+ */
+export function formatExactScanTimestamp(
+  ts: number | string | undefined | null,
+  clockFormat: "12h" | "24h" = "12h"
+): string | null {
+  if (ts === undefined || ts === null || ts === "") return null;
+  const ms = typeof ts === "number" ? ts : Date.parse(ts);
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  const d = new Date(ms);
+  const datePart = d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+  const timePart = d.toLocaleTimeString(undefined, {
+    hour: clockFormat === "24h" ? "2-digit" : "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: clockFormat !== "24h",
+  });
+  return `${datePart} • ${timePart}`;
+}
+
+/**
+ * Returns the saved per-channel scan stamp if it is still within the exact 4-hour window.
+ */
+export function getChannelScanStamp(channelId: string): ChannelScanStamp | null {
+  const cleanId = String(channelId || "").trim();
+  if (!cleanId) return null;
+  const entry = healthCache[cleanId];
+  if (!entry || !entry.checkedAt) return null;
+  if (Date.now() - entry.checkedAt >= CLIENT_SCAN_COOLDOWN_MS) {
+    return null;
+  }
+  return entry;
+}
+
+/**
+ * Strict 4-hour gate: returns TRUE only if the channel has NEVER been scanned OR
+ * at least 4 full hours (14,400,000 ms, down to the exact second) have passed since
+ * its last verified scan timestamp.
+ */
+export function isChannelDueForClientScan(
+  channelId: string,
+  now = Date.now()
+): boolean {
+  const cleanId = String(channelId || "").trim();
+  if (!cleanId) return false;
+  const entry = healthCache[cleanId];
+  if (!entry || !entry.checkedAt || entry.health === "checking" || entry.health === "unknown") {
+    return true;
+  }
+  return now - entry.checkedAt >= CLIENT_SCAN_COOLDOWN_MS;
+}
+
+/**
+ * Records a channel's scan outcome with its exact date + HH:MM:SS timestamp.
+ * Does NOT emit catalog-reset events unless explicitly requested, preventing
+ * mid-scan abort loops!
+ */
+export function recordChannelScanResult(
+  channelId: string,
+  health: ChannelHealth,
+  latencyMs = 0,
+  options?: { persistNow?: boolean; emitEvent?: boolean }
+): ChannelScanStamp {
+  const cleanId = String(channelId || "").trim();
+  const now = Date.now();
+  const stamp: ChannelScanStamp = {
+    health,
+    checkedAt: now,
+    lastScannedAtIso: new Date(now).toISOString(),
+    latencyMs: Math.max(0, Math.round(latencyMs)),
+  };
+  if (cleanId) {
+    healthCache[cleanId] = stamp;
+    if (health === "online" || health === "slow") {
+      atomicPurgedIds.delete(cleanId);
+      reportChannelPlaybackSuccess(cleanId, latencyMs);
+    }
+    if (options?.persistNow) {
+      saveHealthCache(healthCache);
+    }
+    if (options?.emitEvent) {
+      dispatchLiveEvent(LIVE_HEALTH_UPDATED_EVENT);
+    }
+  }
+  return stamp;
+}
+
+/**
+ * Flushes all buffered 4-hour channel scan timestamps & manifest updates to localStorage.
+ * Call in batches during scans and on unmount/pagehide so progress is NEVER lost.
+ */
+export function flushHealthCacheToStorage(): void {
+  saveHealthCache(healthCache);
+  if (verifiedManifestMem) {
+    safeWriteStorage(VERIFIED_MANIFEST_CACHE_KEY, verifiedManifestMem);
+  }
+}
+
+/**
+ * Returns the latest scan timestamp and earliest next-scan-due timestamp across
+ * the provided channel IDs for clean status HUD display.
+ */
+export function getScanWindowSummary(channelIds: string[]): {
+  scannedWithin4hCount: number;
+  dueForScanCount: number;
+  latestScannedAt: number | null;
+  nextDueAt: number | null;
+} {
+  const now = Date.now();
+  let scannedWithin4hCount = 0;
+  let dueForScanCount = 0;
+  let latestScannedAt: number | null = null;
+  let earliestCheckedAt: number | null = null;
+
+  for (const id of channelIds) {
+    const entry = healthCache[id];
+    if (
+      entry &&
+      entry.checkedAt > 0 &&
+      entry.health !== "checking" &&
+      entry.health !== "unknown" &&
+      now - entry.checkedAt < CLIENT_SCAN_COOLDOWN_MS
+    ) {
+      scannedWithin4hCount++;
+      if (latestScannedAt === null || entry.checkedAt > latestScannedAt) {
+        latestScannedAt = entry.checkedAt;
+      }
+      if (earliestCheckedAt === null || entry.checkedAt < earliestCheckedAt) {
+        earliestCheckedAt = entry.checkedAt;
+      }
+    } else {
+      dueForScanCount++;
+    }
+  }
+
+  return {
+    scannedWithin4hCount,
+    dueForScanCount,
+    latestScannedAt,
+    nextDueAt:
+      earliestCheckedAt !== null
+        ? earliestCheckedAt + CLIENT_SCAN_COOLDOWN_MS
+        : null,
+  };
+}
 const inFlightProbes = new Map<
   string,
   Promise<{ health: ChannelHealth; latencyMs: number }>
@@ -1881,9 +2088,11 @@ export async function enrichChannelsWithHealth(
           options?.signal
         );
         if (!options?.signal?.aborted) {
+          const scanNow = Date.now();
           healthCache[ch.channelId] = {
             health: res.health,
-            checkedAt: Date.now(),
+            checkedAt: scanNow,
+            lastScannedAtIso: new Date(scanNow).toISOString(),
             latencyMs: res.latencyMs,
           };
           if (res.health === "online") {
@@ -1995,10 +2204,13 @@ function toLiveChannel(
   const displayTitle = buildRegionalDisplayTitle(s.name, regionalCtx);
   const description = getChannelDescription(s.name, regionalCtx);
 
+  const stampFresh = Boolean(
+    cached && cached.checkedAt > 0 && Date.now() - cached.checkedAt < CLIENT_SCAN_COOLDOWN_MS
+  );
   let resolvedHealth: ChannelHealth = "checking";
-  if (quarantined) {
+  if (quarantined || (stampFresh && cached?.health === "offline")) {
     resolvedHealth = "offline";
-  } else if (cached?.health) {
+  } else if (stampFresh && cached?.health) {
     resolvedHealth = cached.health;
   } else if (s.verifiedHealth === "up") {
     resolvedHealth = "online";
@@ -2026,6 +2238,14 @@ function toLiveChannel(
     reliabilityScore: getChannelReliabilityScore(s.channelId),
     health: resolvedHealth,
     healthCheckedAt: cached?.checkedAt || s.verifiedAt,
+    lastScannedAt: cached?.checkedAt || s.verifiedAt,
+    lastScannedAtIso:
+      cached?.lastScannedAtIso ||
+      (s.verifiedAt ? new Date(s.verifiedAt).toISOString() : undefined),
+    nextScanDueAt:
+      (cached?.checkedAt || s.verifiedAt)
+        ? (cached?.checkedAt || s.verifiedAt)! + CLIENT_SCAN_COOLDOWN_MS
+        : undefined,
     latencyMs: cached?.latencyMs || s.verifiedLatencyMs,
   };
 }
