@@ -19,14 +19,21 @@ import {
   purgeOldTmdbCaches,
 } from "./settings";
 import { getChannelCategory } from "./channel-categories";
-import { matchesChannelSearch } from "./channel-descriptions";
+import {
+  matchesChannelSearch,
+  buildRegionalDisplayTitle,
+  detectChannelRegion,
+  getChannelDescription,
+  type RegionalIdentity,
+  type ChannelProgramSlot,
+} from "./channel-descriptions";
 import {
   isGistConfigured,
   readGistJsonFile,
   generateSecureId,
 } from "./gist-client";
 
-export type ChannelHealth = "online" | "offline" | "checking" | "unknown";
+export type ChannelHealth = "online" | "slow" | "offline" | "checking" | "unknown";
 
 export interface LiveFeedService {
   channelId: string;
@@ -46,26 +53,54 @@ export interface LiveFeedService {
   sourceHub?: string;
   /** ISO 639-3 language codes (e.g. ["eng"], ["fra"], ["spa"]) */
   languages?: string[];
+  canonicalUrl?: string;
+  regionCode?: string;
+  resolution?: string;
+  verifiedHealth?: "up" | "slow";
+  verifiedAt?: number;
+  verifiedLatencyMs?: number;
+  currentProgram?: ChannelProgramSlot;
+  nextProgram?: ChannelProgramSlot;
 }
 
 /** What the rest of the app imports */
 export type LiveChannel = LiveFeedService & {
   streamUrl: string;
   title: string;
+  displayTitle: string;
+  description: string;
+  region?: RegionalIdentity;
   category: string;
   isDrm: boolean;
   isFavorite: boolean;
   isHidden?: boolean;
   isQuarantined?: boolean;
+  isSlow?: boolean;
   reliabilityScore?: number;
   health?: ChannelHealth;
   healthCheckedAt?: number;
   latencyMs?: number;
 };
 
+export interface VerifiedCatalogManifest {
+  schemaVersion: number;
+  generatedAt: string;
+  generatedAtMs: number;
+  nextHealthCheckAt?: string;
+  mode: "health" | "discover";
+  ffprobeVerified: boolean;
+  verifiedWorkingCount: number;
+  upCount: number;
+  slowCount: number;
+  purgedDownCount: number;
+  channels: LiveFeedService[];
+}
+
 export interface CatalogHealthStats {
   total: number;
+  working: number;
   online: number;
+  slow: number;
   offline: number;
   unknown: number;
   checking: number;
@@ -108,12 +143,15 @@ export interface M3uImportResult {
 export const LIVE_CATALOG_UPDATED_EVENT = "rabtv_live_catalog_updated";
 export const LIVE_HEALTH_UPDATED_EVENT = "rabtv_live_health_updated";
 
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const CACHE_TTL_MS = 12 * 60 * 60 * 1000; // Strict 12-hour health cadence
 const REMOTE_OVERRIDES_TTL_MS = 30 * 60 * 1000; // 30 minutes
-const QUARANTINE_DURATION_MS = 6 * 60 * 60 * 1000; // 6-hour auto-cooldown
-const QUARANTINE_FAILURE_THRESHOLD = 3;
+const VERIFIED_MANIFEST_TTL_MS = 30 * 60 * 1000; // Re-check Gist snapshot every 30 min (ETag 304 free)
+const QUARANTINE_DURATION_MS = 12 * 60 * 60 * 1000; // 12-hour auto-purge until next health cycle
+const QUARANTINE_FAILURE_THRESHOLD = 2; // Purge dead playback fast after 2 failures
 
-const HEALTH_CACHE_KEY = "rabtv_cache_live_health_v4";
+const HEALTH_CACHE_KEY = "rabtv_cache_live_health_v5";
+const VERIFIED_MANIFEST_CACHE_KEY = "rabtv_verified_live_manifest_v2";
+const LEGACY_MIGRATION_DONE_KEY = "rabtv_live_cleanup_migration_v2";
 const REMOTE_OVERRIDES_CACHE_KEY = "rabtv_cache_live_remote_v1";
 const CUSTOM_CHANNELS_KEY = "rabtv_custom_live_channels_v1";
 const HIDDEN_CHANNELS_KEY = "rabtv_hidden_live_channels_v1";
@@ -216,12 +254,9 @@ export const liveFeedServices: LiveFeedService[] = [
   defineChannel("mjh-mood-1286", "Big Rig", "Nz", "https://i.mjh.nz/.r/mood-1286.m3u8", "https://gizmeon-vod.lg.mncdn.com/thumbnails/fastchannel/1744244778333.png"),
   defineChannel("mjh-mood-1288", "Melo", "Nz", "https://i.mjh.nz/.r/mood-1288.m3u8", "https://gizmeon-vod.lg.mncdn.com/thumbnails/fastchannel/1744280017572.png"),
   defineChannel("mjh-mood-1287", "The Groat", "Nz", "https://i.mjh.nz/.r/mood-1287.m3u8", "https://gizmeon-vod.lg.mncdn.com/thumbnails/fastchannel/1743730111010.png"),
-  defineChannel("mjh-tvnz-1", "TVNZ 1", "Nz", "https://i.mjh.nz/.r/tvnz-1.mpd", "https://i.mjh.nz/.images/tvnz-1.png", 1, { manifestType: "mpd", licenseType: "com.widevine.alpha", licenseKey: "https://c.mjh.nz/tvnz-1-wv" }),
-  defineChannel("mjh-tvnz-2", "TVNZ 2", "Nz", "https://i.mjh.nz/.r/tvnz-2.mpd", "https://i.mjh.nz/.images/tvnz-2.png", 2, { manifestType: "mpd", licenseType: "com.widevine.alpha", licenseKey: "https://c.mjh.nz/tvnz-2-wv" }),
   defineChannel("mjh-three", "Three", "Nz", "https://i.mjh.nz/.r/three.m3u8", "https://i.mjh.nz/.images/three.png", 3),
   defineChannel("mjh-bravo", "Bravo", "Nz", "https://i.mjh.nz/.r/bravo.m3u8", "https://i.mjh.nz/.images/bravo.png", 4),
   defineChannel("mjh-maori-tv", "Whakaata Maori", "Nz", "https://i.mjh.nz/.r/maori-tv.m3u8", "https://i.mjh.nz/.images/maori-tv.png", 5),
-  defineChannel("mjh-tvnz-duke", "DUKE", "Nz", "https://i.mjh.nz/.r/tvnz-duke.mpd", "https://i.mjh.nz/.images/tvnz-duke.png", 6, { manifestType: "mpd", licenseType: "com.widevine.alpha", licenseKey: "https://c.mjh.nz/tvnz-duke-wv" }),
   defineChannel("mjh-prime", "Sky Open", "Nz", "https://i.mjh.nz/.r/prime.m3u8", "https://i.mjh.nz/.images/sky-open.png", 8),
   defineChannel("mjh-rush-nz", "RUSH", "Nz", "https://i.mjh.nz/.r/rush-nz.m3u8", "https://i.mjh.nz/.images/rush-nz.png", 9),
   defineChannel("mjh-te-reo", "Te Reo", "Nz", "https://i.mjh.nz/.r/te-reo.m3u8", "https://i.mjh.nz/.images/te-reo.png", 10),
@@ -242,20 +277,18 @@ export const liveFeedServices: LiveFeedService[] = [
   defineChannel("mjh-seven-syd", "Seven", "Sydney", "https://i.mjh.nz/.r/seven-syd.m3u8", "https://i.mjh.nz/.images/auto-seven-syd-9608a4.png", 71),
   defineChannel("mjh-7two-syd", "7two", "Sydney", "https://i.mjh.nz/.r/7two-syd.m3u8", "https://i.mjh.nz/.images/auto-7two-syd-701123.png", 72),
   defineChannel("mjh-7mate-syd", "7mate", "Sydney", "https://i.mjh.nz/.r/7mate-syd.m3u8", "https://i.mjh.nz/.images/auto-7mate-syd-360d60.png", 74),
-  defineChannel("mjh-7flix-syd", "7flix", "Sydney", "https://i.mjh.nz/.r/7flix-syd.m3u8", "https://i.mjh.nz/.images/auto-7flix-syd-c6badc.png", 76),
   defineChannel("mjh-channel-9-nsw", "Channel 9", "Sydney", "https://i.mjh.nz/.r/channel-9-nsw.m3u8", "https://imageresizer.static9.net.au/lx1XIWcrYZRtnfJOqvxNn9CshDI=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F09%2F630608%2F9nine-1.png", 91),
   defineChannel("mjh-gem-nsw", "9Gem", "Sydney", "https://i.mjh.nz/.r/gem-nsw.m3u8", "https://imageresizer.static9.net.au/d00389KKc5T4o5isRaDE9Pl9DWk=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F08%2F620929%2F9gem-1.png", 92),
   defineChannel("mjh-go-nsw", "9Go!", "Sydney", "https://i.mjh.nz/.r/go-nsw.m3u8", "https://imageresizer.static9.net.au/fcTwzkAJT4q81emfp2kYkgoxlDA=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F03%2F574470%2F9go.png", 93),
   defineChannel("mjh-life-nsw", "9Life", "Sydney", "https://i.mjh.nz/.r/life-nsw.m3u8", "https://imageresizer.static9.net.au/wMK3kBDybfEoN2iqyDDflC91D1U=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F03%2F574472%2F9life.png", 94),
   defineChannel("mjh-rush-nsw", "9Rush", "Sydney", "https://i.mjh.nz/.r/rush-nsw.m3u8", "https://imageresizer.static9.net.au/5B2ZDlD8Ji6dCecGQEfwy2U2m4Y=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F03%2F574473%2F9rush.png", 96),
-  defineChannel("mjh-channel-9-lismore", "Channel 9 (Norther Rivers)", "Sydney", "https://i.mjh.nz/.r/channel-9-lismore.m3u8", "https://imageresizer.static9.net.au/lx1XIWcrYZRtnfJOqvxNn9CshDI=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F09%2F630608%2F9nine-1.png"),
+  defineChannel("mjh-channel-9-lismore", "Channel 9 (Northern Rivers)", "Sydney", "https://i.mjh.nz/.r/channel-9-lismore.m3u8", "https://imageresizer.static9.net.au/lx1XIWcrYZRtnfJOqvxNn9CshDI=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F09%2F630608%2F9nine-1.png"),
   defineChannel("mjh-channel-9-newcastle", "Channel 9 (Newcastle)", "Sydney", "https://i.mjh.nz/.r/channel-9-newcastle.m3u8", "https://imageresizer.static9.net.au/lx1XIWcrYZRtnfJOqvxNn9CshDI=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F09%2F630608%2F9nine-1.png"),
   defineChannel("mjh-abc-nsw", "ABC TV", "Sydney", "https://c.mjh.nz/abc-nsw.m3u8", "https://i.mjh.nz/.images/abc-nsw.png", 21),
   defineChannel("mjh-snowy-mountains", "Snowy Mountains Television", "Sydney", "https://i.mjh.nz/.r/snowy-mountains.m3u8", "https://i.mjh.nz/.images/smtv.png", undefined, { referrer: "https://player.castr.com/" }),
   defineChannel("mjh-seven-mel", "Seven", "Melbourne", "https://i.mjh.nz/.r/seven-mel.m3u8", "https://i.mjh.nz/.images/auto-seven-mel-9608a4.png", 71),
   defineChannel("mjh-7two-mel", "7two", "Melbourne", "https://i.mjh.nz/.r/7two-mel.m3u8", "https://i.mjh.nz/.images/auto-7two-mel-701123.png", 72),
   defineChannel("mjh-7mate-mel", "7mate", "Melbourne", "https://i.mjh.nz/.r/7mate-mel.m3u8", "https://i.mjh.nz/.images/auto-7mate-mel-360d60.png", 74),
-  defineChannel("mjh-7flix-mel", "7flix", "Melbourne", "https://i.mjh.nz/.r/7flix-mel.m3u8", "https://i.mjh.nz/.images/auto-7flix-mel-c6badc.png", 76),
   defineChannel("mjh-channel-9-vic", "Channel 9", "Melbourne", "https://i.mjh.nz/.r/channel-9-vic.m3u8", "https://imageresizer.static9.net.au/lx1XIWcrYZRtnfJOqvxNn9CshDI=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F09%2F630608%2F9nine-1.png", 91),
   defineChannel("mjh-gem-vic", "9Gem", "Melbourne", "https://i.mjh.nz/.r/gem-vic.m3u8", "https://imageresizer.static9.net.au/d00389KKc5T4o5isRaDE9Pl9DWk=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F08%2F620929%2F9gem-1.png", 92),
   defineChannel("mjh-go-vic", "9Go!", "Melbourne", "https://i.mjh.nz/.r/go-vic.m3u8", "https://imageresizer.static9.net.au/fcTwzkAJT4q81emfp2kYkgoxlDA=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F03%2F574470%2F9go.png", 93),
@@ -266,9 +299,7 @@ export const liveFeedServices: LiveFeedService[] = [
   defineChannel("mjh-seven-bri", "Seven", "Brisbane", "https://i.mjh.nz/.r/seven-bri.m3u8", "https://i.mjh.nz/.images/auto-seven-bri-9608a4.png", 71),
   defineChannel("mjh-7two-bri", "7two", "Brisbane", "https://i.mjh.nz/.r/7two-bri.m3u8", "https://i.mjh.nz/.images/auto-7two-bri-701123.png", 72),
   defineChannel("mjh-7mate-bri", "7mate", "Brisbane", "https://i.mjh.nz/.r/7mate-bri.m3u8", "https://i.mjh.nz/.images/auto-7mate-bri-360d60.png", 74),
-  defineChannel("mjh-7flix-bri", "7flix", "Brisbane", "https://i.mjh.nz/.r/7flix-bri.m3u8", "https://i.mjh.nz/.images/auto-7flix-bri-c6badc.png", 76),
   defineChannel("mjh-seven-cns", "Seven Cairns", "Brisbane", "https://i.mjh.nz/.r/seven-cns.m3u8", "https://i.mjh.nz/.images/auto-seven-cns-9608a4.png"),
-  defineChannel("mjh-7flix-regional", "7flix Regional", "Brisbane", "https://i.mjh.nz/.r/7flix-regional.m3u8", "https://i.mjh.nz/.images/auto-7flix-regional-c6badc.png"),
   defineChannel("mjh-7two-regional", "7two Regional", "Brisbane", "https://i.mjh.nz/.r/7two-regional.m3u8", "https://i.mjh.nz/.images/auto-7two-regional-701123.png"),
   defineChannel("mjh-7mate-regional", "7mate Regional", "Brisbane", "https://i.mjh.nz/.r/7mate-regional.m3u8", "https://i.mjh.nz/.images/auto-7mate-regional-360d60.png"),
   defineChannel("mjh-seven-mky", "Seven Mackay", "Brisbane", "https://i.mjh.nz/.r/seven-mky.m3u8", "https://i.mjh.nz/.images/auto-seven-mky-9608a4.png"),
@@ -287,7 +318,6 @@ export const liveFeedServices: LiveFeedService[] = [
   defineChannel("mjh-seven-per", "Seven", "Perth", "https://i.mjh.nz/.r/seven-per.m3u8", "https://i.mjh.nz/.images/auto-seven-per-9608a4.png", 71),
   defineChannel("mjh-7two-per", "7two", "Perth", "https://i.mjh.nz/.r/7two-per.m3u8", "https://i.mjh.nz/.images/auto-7two-per-701123.png", 72),
   defineChannel("mjh-7mate-per", "7mate", "Perth", "https://i.mjh.nz/.r/7mate-per.m3u8", "https://i.mjh.nz/.images/auto-7mate-per-360d60.png", 74),
-  defineChannel("mjh-7flix-per", "7flix", "Perth", "https://i.mjh.nz/.r/7flix-per.m3u8", "https://i.mjh.nz/.images/auto-7flix-per-c6badc.png", 76),
   defineChannel("mjh-channel-9-wa", "Channel 9", "Perth", "https://i.mjh.nz/.r/channel-9-wa.m3u8", "https://imageresizer.static9.net.au/lx1XIWcrYZRtnfJOqvxNn9CshDI=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F09%2F630608%2F9nine-1.png", 91),
   defineChannel("mjh-gem-wa", "9Gem", "Perth", "https://i.mjh.nz/.r/gem-wa.m3u8", "https://imageresizer.static9.net.au/d00389KKc5T4o5isRaDE9Pl9DWk=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F08%2F620929%2F9gem-1.png", 92),
   defineChannel("mjh-go-wa", "9Go!", "Perth", "https://i.mjh.nz/.r/go-wa.m3u8", "https://imageresizer.static9.net.au/fcTwzkAJT4q81emfp2kYkgoxlDA=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F03%2F574470%2F9go.png", 93),
@@ -297,7 +327,6 @@ export const liveFeedServices: LiveFeedService[] = [
   defineChannel("mjh-seven-ade", "Seven", "Adelaide", "https://i.mjh.nz/.r/seven-ade.m3u8", "https://i.mjh.nz/.images/auto-seven-ade-9608a4.png", 71),
   defineChannel("mjh-7two-ade", "7two", "Adelaide", "https://i.mjh.nz/.r/7two-ade.m3u8", "https://i.mjh.nz/.images/auto-7two-ade-701123.png", 72),
   defineChannel("mjh-7mate-ade", "7mate", "Adelaide", "https://i.mjh.nz/.r/7mate-ade.m3u8", "https://i.mjh.nz/.images/auto-7mate-ade-360d60.png", 74),
-  defineChannel("mjh-7flix-ade", "7flix", "Adelaide", "https://i.mjh.nz/.r/7flix-ade.m3u8", "https://i.mjh.nz/.images/auto-7flix-ade-c6badc.png", 76),
   defineChannel("mjh-channel-9-sa", "Channel 9", "Adelaide", "https://i.mjh.nz/.r/channel-9-sa.m3u8", "https://imageresizer.static9.net.au/lx1XIWcrYZRtnfJOqvxNn9CshDI=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F09%2F630608%2F9nine-1.png", 91),
   defineChannel("mjh-gem-sa", "9Gem", "Adelaide", "https://i.mjh.nz/.r/gem-sa.m3u8", "https://imageresizer.static9.net.au/d00389KKc5T4o5isRaDE9Pl9DWk=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F08%2F620929%2F9gem-1.png", 92),
   defineChannel("mjh-go-sa", "9Go!", "Adelaide", "https://i.mjh.nz/.r/go-sa.m3u8", "https://imageresizer.static9.net.au/fcTwzkAJT4q81emfp2kYkgoxlDA=/768x0/https%3A%2F%2Fvms-tv-images-prod.s3-ap-southeast-2.amazonaws.com%2F2024%2F03%2F574470%2F9go.png", 93),
@@ -592,47 +621,340 @@ if (typeof window !== "undefined") {
   });
 }
 
+// ─── Authoritative 12-Hour Verified Catalog Snapshot & Atomic Purge Engine ───
+let verifiedManifestMem: VerifiedCatalogManifest | null = null;
+let verifiedManifestLoadedAt = 0;
+let verifiedManifestInFlight: Promise<VerifiedCatalogManifest | null> | null = null;
+const atomicPurgedIds = new Set<string>();
+
+function canonicalizeUrlForDedup(rawUrl: string): string {
+  try {
+    const u = new URL(String(rawUrl || "").trim());
+    u.hash = "";
+    const ephemeral = ["sid", "sessionid", "deviceid", "clientid", "token", "exp", "expires", "sig", "_"];
+    for (const k of Array.from(u.searchParams.keys())) {
+      if (ephemeral.includes(k.toLowerCase())) u.searchParams.delete(k);
+    }
+    u.searchParams.sort();
+    return `${u.protocol}//${u.hostname.toLowerCase()}${u.pathname}${u.search}`;
+  } catch {
+    return String(rawUrl || "").trim().toLowerCase();
+  }
+}
+
+function buildCanonicalChannelIdentity(s: LiveFeedService): string {
+  const baseName = normalizeChannelBaseName(s.name);
+  const reg = s.regionCode || detectChannelRegion(s.name, s)?.regionCode || "global";
+  return `${baseName || s.channelId}::${reg}`;
+}
+
+function loadCachedVerifiedManifest(): VerifiedCatalogManifest | null {
+  if (verifiedManifestMem) return verifiedManifestMem;
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(VERIFIED_MANIFEST_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as VerifiedCatalogManifest;
+    if (parsed && Array.isArray(parsed.channels) && parsed.channels.length > 0) {
+      verifiedManifestMem = parsed;
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/**
+ * One-time migration that cleans stale legacy health caches (`rabtv_cache_live_health_v4`,
+ * `rabtv_fast_live_health_v2`) so previously leaked dead/misclassified streams are
+ * wiped cleanly on upgrade.
+ */
+export function runLiveTvLegacyCacheMigration(): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (localStorage.getItem(LEGACY_MIGRATION_DONE_KEY) === "1") return;
+    localStorage.removeItem("rabtv_cache_live_health_v4");
+    localStorage.removeItem("rabtv_fast_live_health_v2");
+    localStorage.removeItem("rabtv_dynamic_live_fallback_v1");
+    localStorage.setItem(LEGACY_MIGRATION_DONE_KEY, "1");
+  } catch {
+    // ignore
+  }
+}
+
+if (typeof window !== "undefined") {
+  runLiveTvLegacyCacheMigration();
+}
+
+/**
+ * Synchronizes the authoritative 12-hour `ffprobe`-verified catalog snapshot from:
+ *   1. Private GitHub Gist (`live_catalog_verified.json`) via ETag conditional GET
+ *   2. Static CDN mirror (`./live-catalog-verified.json`) committed by CI
+ * Automatically hydrates verified `online`/`slow` health states into `healthCache`.
+ */
+export async function syncVerifiedCatalogSnapshot(
+  force = false
+): Promise<VerifiedCatalogManifest | null> {
+  if (typeof window === "undefined") return null;
+
+  const cached = loadCachedVerifiedManifest();
+  if (
+    !force &&
+    cached &&
+    verifiedManifestLoadedAt > 0 &&
+    Date.now() - verifiedManifestLoadedAt < VERIFIED_MANIFEST_TTL_MS
+  ) {
+    return cached;
+  }
+
+  if (verifiedManifestInFlight && !force) return verifiedManifestInFlight;
+
+  const task = (async (): Promise<VerifiedCatalogManifest | null> => {
+    let manifest: VerifiedCatalogManifest | null = null;
+
+    if (isGistConfigured()) {
+      try {
+        const fromGist = await readGistJsonFile<VerifiedCatalogManifest | null>(
+          "live_catalog_verified.json",
+          null,
+          { force, maxAgeMs: VERIFIED_MANIFEST_TTL_MS, timeoutMs: 7500 }
+        );
+        if (fromGist && Array.isArray(fromGist.channels) && fromGist.channels.length > 0) {
+          manifest = fromGist;
+        }
+      } catch {
+        // fall through to static mirror
+      }
+    }
+
+    if (!manifest) {
+      try {
+        const base = (import.meta as any).env?.BASE_URL || "/";
+        const mirrorUrl = `${String(base).replace(/\/$/, "")}/live-catalog-verified.json`;
+        const res = await fetch(mirrorUrl, { cache: "no-store" });
+        if (res.ok) {
+          const parsed = (await res.json()) as VerifiedCatalogManifest;
+          if (parsed && Array.isArray(parsed.channels) && parsed.channels.length > 0) {
+            manifest = parsed;
+          }
+        }
+      } catch {
+        // fallback to existing cache
+      }
+    }
+
+    if (manifest && Array.isArray(manifest.channels)) {
+      const sanitizedChannels: LiveFeedService[] = manifest.channels
+        .filter(
+          (ch: any) =>
+            ch &&
+            typeof ch.channelId === "string" &&
+            (ch.health === "up" || ch.health === "slow" || ch.verifiedHealth === "up" || ch.verifiedHealth === "slow") &&
+            !atomicPurgedIds.has(ch.channelId) &&
+            isSafeStreamUrl(ch.url)
+        )
+        .map((ch: any) => {
+          const vHealth: "up" | "slow" =
+            ch.health === "slow" || ch.verifiedHealth === "slow" ? "slow" : "up";
+          return {
+            ...defineChannel(
+              sanitizeChannelText(ch.channelId, 80),
+              sanitizeChannelText(ch.name, 56),
+              sanitizeChannelText(ch.groupTitle || "World", 30),
+              String(ch.url).trim(),
+              ch.logo && isSafeStreamUrl(ch.logo) ? String(ch.logo).trim() : undefined,
+              typeof ch.channelNumber === "number" ? ch.channelNumber : undefined,
+              {
+                referrer: ch.referrer || "",
+                isDynamic: Boolean(ch.isDynamic),
+                sourceHub: ch.sourceHub || "Verified Broadcast",
+                languages: Array.isArray(ch.languages) ? ch.languages : undefined,
+              }
+            ),
+            canonicalUrl: ch.canonicalUrl || canonicalizeUrlForDedup(ch.url),
+            regionCode: ch.regionCode,
+            resolution: ch.resolution,
+            verifiedHealth: vHealth,
+            verifiedAt: Number(ch.verifiedAt) || manifest!.generatedAtMs || Date.now(),
+            verifiedLatencyMs: Number(ch.latencyMs || ch.verifiedLatencyMs) || 0,
+            currentProgram: ch.currentProgram,
+            nextProgram: ch.nextProgram,
+          };
+        });
+
+      const normalizedManifest: VerifiedCatalogManifest = {
+        ...manifest,
+        channels: sanitizedChannels,
+        verifiedWorkingCount: sanitizedChannels.length,
+        upCount: sanitizedChannels.filter((c) => c.verifiedHealth === "up").length,
+        slowCount: sanitizedChannels.filter((c) => c.verifiedHealth === "slow").length,
+      };
+
+      // Hydrate verified statuses atomically into client healthCache
+      const now = Date.now();
+      for (const ch of sanitizedChannels) {
+        healthCache[ch.channelId] = {
+          health: ch.verifiedHealth === "slow" ? "slow" : "online",
+          checkedAt: ch.verifiedAt || now,
+          latencyMs: ch.verifiedLatencyMs || 0,
+        };
+      }
+      saveHealthCache(healthCache);
+
+      verifiedManifestMem = normalizedManifest;
+      verifiedManifestLoadedAt = now;
+      safeWriteStorage(VERIFIED_MANIFEST_CACHE_KEY, normalizedManifest);
+      invalidateCatalogCache();
+      dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
+      dispatchLiveEvent(LIVE_HEALTH_UPDATED_EVENT);
+      return normalizedManifest;
+    }
+
+    return cached;
+  })();
+
+  verifiedManifestInFlight = task;
+  try {
+    return await task;
+  } finally {
+    verifiedManifestInFlight = null;
+  }
+}
+
+export function getVerifiedCatalogMeta(): {
+  hasVerifiedSnapshot: boolean;
+  generatedAt: string | null;
+  nextHealthCheckAt: string | null;
+  ffprobeVerified: boolean;
+  upCount: number;
+  slowCount: number;
+  purgedDownCount: number;
+  authoritativeWorkingCount: number;
+} {
+  const m = loadCachedVerifiedManifest();
+  const playable = getVerifiedPlayableChannels({ respectKidsMode: false });
+  const up = playable.filter((c) => c.health === "online").length;
+  const slow = playable.filter((c) => c.health === "slow").length;
+  return {
+    hasVerifiedSnapshot: Boolean(m && m.channels.length > 0),
+    generatedAt: m?.generatedAt || null,
+    nextHealthCheckAt: m?.nextHealthCheckAt || null,
+    ffprobeVerified: Boolean(m?.ffprobeVerified),
+    upCount: up,
+    slowCount: slow,
+    purgedDownCount: m?.purgedDownCount || 0,
+    authoritativeWorkingCount: playable.length,
+  };
+}
+
+/**
+ * Atomic Dead-Stream Removal:
+ * Immediately purges a confirmed-DOWN channel from every in-memory index,
+ * verified snapshot, localStorage cache, Next/Prev queue, player strip, and
+ * authoritative working count.
+ */
+export function purgeDeadStreamAtomically(channelIdOrUrl: string): void {
+  const key = String(channelIdOrUrl || "").trim();
+  if (!key) return;
+  atomicPurgedIds.add(key);
+
+  const resolved = byIdIndexMem?.get(key) || byUrlIndexMem?.get(key);
+  const targetId = resolved?.channelId || key;
+  atomicPurgedIds.add(targetId);
+
+  healthCache[targetId] = {
+    health: "offline",
+    checkedAt: Date.now(),
+    latencyMs: 0,
+  };
+  saveHealthCache(healthCache);
+
+  if (verifiedManifestMem) {
+    const nextChannels = verifiedManifestMem.channels.filter(
+      (c) => c.channelId !== targetId && c.url !== key
+    );
+    if (nextChannels.length !== verifiedManifestMem.channels.length) {
+      verifiedManifestMem = {
+        ...verifiedManifestMem,
+        channels: nextChannels,
+        verifiedWorkingCount: nextChannels.length,
+        upCount: nextChannels.filter((c) => c.verifiedHealth === "up").length,
+        slowCount: nextChannels.filter((c) => c.verifiedHealth === "slow").length,
+        purgedDownCount: (verifiedManifestMem.purgedDownCount || 0) + 1,
+      };
+      safeWriteStorage(VERIFIED_MANIFEST_CACHE_KEY, verifiedManifestMem);
+    }
+  }
+
+  invalidateCatalogCache();
+  dispatchLiveEvent(LIVE_CATALOG_UPDATED_EVENT);
+  dispatchLiveEvent(LIVE_HEALTH_UPDATED_EVENT);
+}
+
 function ensureCatalogIndexes(): void {
   if (mergedServicesMem && byIdIndexMem && byUrlIndexMem && byBaseNameIndexMem) {
     return;
   }
 
+  const verified = loadCachedVerifiedManifest();
   const remote = loadCachedRemoteOverrides();
   const dynamic = getDynamicScrapedChannels();
   const custom = getCustomLiveChannels();
 
   const map = new Map<string, LiveFeedService>();
-  const seenUrls = new Set<string>();
-  // 1. Hardcoded verified channels always keep top priority
-  for (const s of liveFeedServices) {
-    map.set(s.channelId, s);
-    seenUrls.add(s.url);
+  const seenCanonUrls = new Set<string>();
+  const seenIdentityKeys = new Set<string>();
+
+  const admit = (s: LiveFeedService) => {
+    if (!s || !s.channelId || !s.url) return;
+    if (atomicPurgedIds.has(s.channelId)) return;
+    if (isDrmProtectedChannel(s)) return;
+    if (s.name.toLowerCase().includes("7flix")) return;
+    const canonUrl = s.canonicalUrl || canonicalizeUrlForDedup(s.url);
+    const idKey = buildCanonicalChannelIdentity(s);
+    if (seenCanonUrls.has(canonUrl) || seenIdentityKeys.has(idKey) || map.has(s.channelId)) {
+      return;
+    }
+    seenCanonUrls.add(canonUrl);
+    seenIdentityKeys.add(idKey);
+    map.set(s.channelId, { ...s, canonicalUrl: canonUrl });
+  };
+
+  // 1. If the 12-hour verified snapshot is present, IT IS THE AUTHORITATIVE SOURCE OF TRUTH!
+  if (verified && verified.channels.length > 0) {
+    for (const v of verified.channels) {
+      admit(v);
+    }
+  } else {
+    // Bootstrap fallback before first 12h snapshot is fetched
+    for (const s of liveFeedServices) admit(s);
+    for (const d of dynamic) admit(d);
   }
-  // 2. Dynamically scraped 24-hour FAST & public broadcast channels
-  for (const d of dynamic) {
-    if (seenUrls.has(d.url) || map.has(d.channelId)) continue;
-    seenUrls.add(d.url);
-    map.set(d.channelId, d);
-  }
-  // 2b. On-demand language-specific scraped channels (iptv-org/languages/{code}.m3u)
+
+  // 2. On-demand language scraped feeds (only admitted if not already purged offline)
   for (const langList of languageScrapedMem.values()) {
     for (const d of langList) {
-      if (seenUrls.has(d.url) || map.has(d.channelId)) continue;
-      seenUrls.add(d.url);
-      map.set(d.channelId, d);
+      if (healthCache[d.channelId]?.health === "offline") continue;
+      admit(d);
     }
   }
+
   // 3. Remote admin Gist overrides
   for (const r of remote) {
     if (r.disabled) {
       map.delete(r.channelId);
-    } else {
+    } else if (!atomicPurgedIds.has(r.channelId)) {
       const prev = map.get(r.channelId);
       map.set(r.channelId, prev ? { ...prev, ...r } : r);
     }
   }
+
+  // 4. User custom streams
   for (const c of custom) {
-    map.set(c.channelId, c);
+    if (!atomicPurgedIds.has(c.channelId)) {
+      map.set(c.channelId, c);
+    }
   }
 
   const merged = Array.from(map.values());
@@ -1300,13 +1622,7 @@ export function reportChannelPlaybackFailure(channelId: string): {
   persistReliabilityMap();
 
   if (shouldQuarantine) {
-    healthCache[cleanId] = {
-      health: "offline",
-      checkedAt: Date.now(),
-      latencyMs: prev.avgLatencyMs || 0,
-    };
-    saveHealthCache(healthCache);
-    dispatchLiveEvent(LIVE_HEALTH_UPDATED_EVENT);
+    purgeDeadStreamAtomically(cleanId);
   }
 
   return {
@@ -1410,7 +1726,7 @@ export async function probeStreamWithLatency(
     latencyMs: number;
   }> => {
     const isLowRam = getHardwareLimits().effectiveMode === "low";
-    const timeoutMs = isLowRam ? 2000 : 2800;
+    const timeoutMs = isLowRam ? 3600 : 5200;
     const startedAt = Date.now();
 
     const controller = new AbortController();
@@ -1444,46 +1760,41 @@ export async function probeStreamWithLatency(
 
         const latencyMs = Date.now() - startedAt;
         if (res.ok || res.status === 206) {
-          if (cleanUrl.toLowerCase().includes(".m3u8")) {
-            const contentType = (res.headers.get("content-type") || "").toLowerCase();
-            if (contentType.includes("text/html")) {
-              void res.body?.cancel().catch(() => {});
-              return { health: "offline", latencyMs };
-            }
-            // Read only the first chunk via ReadableStream (non-blocking cancel prevents WebView stalls)
+          const contentType = (res.headers.get("content-type") || "").toLowerCase();
+          if (contentType.includes("text/html") || contentType.includes("application/json")) {
+            void res.body?.cancel().catch(() => {});
+            return { health: "offline", latencyMs };
+          }
+          if (cleanUrl.toLowerCase().includes(".m3u8") || cleanUrl.toLowerCase().includes("playlist")) {
             try {
-              const reader = res.body?.getReader();
-              if (reader) {
-                const { value } = await reader.read();
-                void reader.cancel().catch(() => {});
-                if (value && value.length > 0) {
-                  const snippet = new TextDecoder().decode(value.slice(0, 256)).trim();
-                  if (snippet && !snippet.startsWith("#EXTM3U") && /<!doctype|<html/i.test(snippet)) {
-                    return { health: "offline", latencyMs };
-                  }
-                }
+              const text = (await res.text()).slice(0, 16384).trim();
+              if (!text || !text.startsWith("#EXTM3U")) {
+                return { health: "offline", latencyMs };
+              }
+              if (/(urn:uuid:edef8ba9|com\.apple\.streamingkeydelivery|SAMPLE-AES)/i.test(text)) {
+                return { health: "offline", latencyMs };
+              }
+              const hasPlayableEntries =
+                text.includes("#EXTINF:") || text.includes("#EXT-X-STREAM-INF:");
+              if (!hasPlayableEntries) {
+                return { health: "offline", latencyMs };
               }
             } catch {
-              // If chunk read fails, HTTP 200 is still healthy
+              return { health: "offline", latencyMs };
             }
           } else {
             void res.body?.cancel().catch(() => {});
           }
-          return { health: "online", latencyMs };
+          // Confirmed playable! Distinguish UP (<= 2500ms) vs SLOW (> 2500ms)
+          return { health: latencyMs > 2500 ? "slow" : "online", latencyMs };
         }
         void res.body?.cancel().catch(() => {});
-        if (res.status === 401 || res.status === 403) {
-          return { health: "unknown", latencyMs };
-        }
-        if (res.status >= 400) {
-          return { health: "offline", latencyMs };
-        }
-        return { health: "unknown", latencyMs };
+        // STRICT: Any HTTP 4xx/5xx (including 401/403 geo-block or expired token) is DOWN!
+        return { health: "offline", latencyMs };
       } catch (err: any) {
         const latencyMs = Date.now() - startedAt;
         if (signal?.aborted) return { health: "checking", latencyMs };
-        if (err?.name === "AbortError") return { health: "offline", latencyMs };
-        if (err?.name === "TypeError") return { health: "unknown", latencyMs };
+        // STRICT: Timeouts, DNS errors, TLS errors, and connection refused are DOWN — NEVER "slow"!
         return { health: "offline", latencyMs };
       }
     };
@@ -1607,13 +1918,22 @@ export async function enrichChannelsWithHealth(
 }
 
 /** Drop offline, quarantined, unknown, or checking channels — only keep online channels */
+/**
+ * STRICT ADMISSION GATE:
+ * Only confirmed-playable channels (`online` or `slow`) survive.
+ * `slow` channels are deprioritized below `online` channels.
+ * Dead/offline/quarantined/unknown streams are completely purged.
+ */
 export function filterHealthyChannels(
   channels: LiveChannel[],
   hideOffline = HIDE_OFFLINE_BY_DEFAULT
 ): LiveChannel[] {
   if (!hideOffline) return channels;
   return channels.filter(
-    (ch) => ch.health === "online" && !ch.isQuarantined
+    (ch) =>
+      (ch.health === "online" || ch.health === "slow") &&
+      !ch.isQuarantined &&
+      !atomicPurgedIds.has(ch.channelId)
   );
 }
 
@@ -1622,7 +1942,9 @@ export function getCatalogHealthStats(
 ): CatalogHealthStats {
   const stats: CatalogHealthStats = {
     total: channels.length,
+    working: 0,
     online: 0,
+    slow: 0,
     offline: 0,
     unknown: 0,
     checking: 0,
@@ -1633,6 +1955,11 @@ export function getCatalogHealthStats(
     switch (ch.health) {
       case "online":
         stats.online++;
+        stats.working++;
+        break;
+      case "slow":
+        stats.slow++;
+        stats.working++;
         break;
       case "offline":
         stats.offline++;
@@ -1657,11 +1984,35 @@ function toLiveChannel(
 ): LiveChannel {
   const cached = healthCache[s.channelId];
   const favSet = favoriteSet ?? new Set(getFavoriteChannelIds());
-  const quarantined = isChannelQuarantined(s.channelId);
+  const quarantined = isChannelQuarantined(s.channelId) || atomicPurgedIds.has(s.channelId);
+  const regionalCtx = {
+    channelId: s.channelId,
+    url: s.url,
+    groupTitle: s.groupTitle,
+    sourceHub: s.sourceHub,
+  };
+  const region = detectChannelRegion(s.name, regionalCtx);
+  const displayTitle = buildRegionalDisplayTitle(s.name, regionalCtx);
+  const description = getChannelDescription(s.name, regionalCtx);
+
+  let resolvedHealth: ChannelHealth = "checking";
+  if (quarantined) {
+    resolvedHealth = "offline";
+  } else if (cached?.health) {
+    resolvedHealth = cached.health;
+  } else if (s.verifiedHealth === "up") {
+    resolvedHealth = "online";
+  } else if (s.verifiedHealth === "slow") {
+    resolvedHealth = "slow";
+  }
+
   return {
     ...s,
     streamUrl: s.url,
-    title: s.name,
+    title: displayTitle,
+    displayTitle,
+    description,
+    region,
     category: s.isDynamic ? inferDynamicChannelGenre(s.name, s.groupTitle) : getChannelCategory(s.name),
     languages:
       s.languages && s.languages.length > 0
@@ -1671,11 +2022,101 @@ function toLiveChannel(
     isFavorite: favSet.has(s.channelId),
     isHidden: isLiveChannelHidden(s.channelId),
     isQuarantined: quarantined,
+    isSlow: resolvedHealth === "slow",
     reliabilityScore: getChannelReliabilityScore(s.channelId),
-    health: quarantined ? "offline" : cached?.health ?? "checking",
-    healthCheckedAt: cached?.checkedAt,
-    latencyMs: cached?.latencyMs,
+    health: resolvedHealth,
+    healthCheckedAt: cached?.checkedAt || s.verifiedAt,
+    latencyMs: cached?.latencyMs || s.verifiedLatencyMs,
   };
+}
+
+/**
+ * SINGLE AUTHORITATIVE PLAYABLE CHANNEL LIST:
+ * Used by Guide, Main TV Page, Player Next/Prev, Under-Player Strip, Search & Totals.
+ * Strictly returns ONLY confirmed UP (`online`) or confirmed playable `slow` channels
+ * (UP ranked ahead of SLOW), with zero dead, offline, DRM, or quarantined leaks!
+ */
+export function getVerifiedPlayableChannels(options?: {
+  region?: string;
+  genre?: string;
+  languages?: string[];
+  respectKidsMode?: boolean;
+  includeCheckingWhenUnverified?: boolean;
+}): LiveChannel[] {
+  const kidsGuard = options?.respectKidsMode !== false && isKidsFilterActive();
+  const favSet = new Set(getFavoriteChannelIds());
+  const hasSnapshot = Boolean(loadCachedVerifiedManifest()?.channels?.length);
+
+  return getMergedLiveServices()
+    .filter((s) => {
+      if (isLiveChannelHidden(s.channelId)) return false;
+      if (isChannelQuarantined(s.channelId) || atomicPurgedIds.has(s.channelId)) return false;
+      if (kidsGuard && !isChannelKidsSafe(s.name)) return false;
+      if (
+        options?.region &&
+        options.region !== "All" &&
+        s.groupTitle.toLowerCase() !== options.region.toLowerCase()
+      ) {
+        return false;
+      }
+      if (
+        options?.genre &&
+        options.genre !== "All Genres" &&
+        (s.isDynamic ? inferDynamicChannelGenre(s.name, s.groupTitle) : getChannelCategory(s.name)).toLowerCase() !==
+          options.genre.toLowerCase()
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((s) => toLiveChannel(s, favSet))
+    .filter((ch) => {
+      if (options?.languages && options.languages.length > 0) {
+        if (!channelMatchesSelectedLanguages(ch, options.languages)) return false;
+      }
+      if (ch.health === "online" || ch.health === "slow") return true;
+      // Only allow "checking" during initial client bootstrap if no 12h snapshot exists yet
+      if (!hasSnapshot && options?.includeCheckingWhenUnverified && ch.health === "checking") {
+        return true;
+      }
+      return false;
+    })
+    .sort((a, b) => {
+      const aFav = a.isFavorite ? 0 : 1;
+      const bFav = b.isFavorite ? 0 : 1;
+      if (aFav !== bFav) return aFav - bFav;
+      // Strict UP before SLOW deprioritization
+      const aSlow = a.health === "slow" ? 1 : 0;
+      const bSlow = b.health === "slow" ? 1 : 0;
+      if (aSlow !== bSlow) return aSlow - bSlow;
+      return a.displayTitle.localeCompare(b.displayTitle);
+    });
+}
+
+/**
+ * Single authoritative count of confirmed-working streams across the entire app.
+ */
+export function getAuthoritativeWorkingCount(): number {
+  return getVerifiedPlayableChannels({ respectKidsMode: true }).length;
+}
+
+/**
+ * Returns the deduplicated, guaranteed-playable catalog strip rendered under the
+ * Live Player (zero dead streams, UP prioritized over SLOW).
+ */
+export function getVerifiedPlayerCatalogStrip(
+  currentIdOrUrl?: string,
+  options?: { limit?: number; genre?: string }
+): LiveChannel[] {
+  const pool = getVerifiedPlayableChannels({
+    genre: options?.genre,
+    respectKidsMode: true,
+  });
+  const limit = Math.max(1, options?.limit ?? 36);
+  const filtered = currentIdOrUrl
+    ? pool.filter((c) => c.channelId !== currentIdOrUrl && c.url !== currentIdOrUrl)
+    : pool;
+  return filtered.slice(0, limit);
 }
 
 export async function fetchLiveCategories(): Promise<string[]> {
@@ -1747,6 +2188,7 @@ export async function fetchAllChannels(options?: {
   const kidsGuard = options?.respectKidsMode === true && isKidsFilterActive();
   const favSet = new Set(getFavoriteChannelIds());
 
+  await syncVerifiedCatalogSnapshot(false);
   void syncRemoteChannelOverrides(false);
   void syncDynamicLiveChannels(false);
 
@@ -1826,9 +2268,11 @@ export function getBackupStreamsForChannel(idOrUrl: string): LiveChannel[] {
         s.channelId !== current.channelId &&
         s.url !== current.url &&
         !isLiveChannelHidden(s.channelId) &&
-        !isChannelQuarantined(s.channelId)
+        !isChannelQuarantined(s.channelId) &&
+        !atomicPurgedIds.has(s.channelId)
     )
     .map((s) => toLiveChannel(s, favSet))
+    .filter((ch) => ch.health === "online" || ch.health === "slow")
     .sort((a, b) => {
       const scoreDiff = (b.reliabilityScore || 0) - (a.reliabilityScore || 0);
       if (scoreDiff !== 0) return scoreDiff;
@@ -1839,37 +2283,20 @@ export function getBackupStreamsForChannel(idOrUrl: string): LiveChannel[] {
 /**
  * Instant CH+ / CH- Channel Zapping helper for TV remotes & live-player surfing.
  */
+/**
+ * Instant CH+ / CH- Channel Zapping for Live Player Next/Previous navigation.
+ * STRICT GUARANTEE: Exclusively traverses confirmed-playable (`online` | `slow`)
+ * channels — dead/offline streams are NEVER injectable into Next/Previous!
+ */
 export function getAdjacentChannels(
   currentIdOrUrl: string,
   options?: { region?: string; genre?: string; onlineOnly?: boolean }
 ): { prev: LiveChannel | null; next: LiveChannel | null } {
-  const kidsGuard = isKidsFilterActive();
-  const favSet = new Set(getFavoriteChannelIds());
-
-  const pool = getMergedLiveServices()
-    .filter((s) => {
-      if (isLiveChannelHidden(s.channelId)) return false;
-      if (kidsGuard && !isChannelKidsSafe(s.name)) return false;
-      if (
-        options?.region &&
-        options.region !== "All" &&
-        s.groupTitle.toLowerCase() !== options.region.toLowerCase()
-      ) {
-        return false;
-      }
-      if (
-        options?.genre &&
-        options.genre !== "All Genres" &&
-        getChannelCategory(s.name).toLowerCase() !== options.genre.toLowerCase()
-      ) {
-        return false;
-      }
-      if (options?.onlineOnly && healthCache[s.channelId]?.health !== "online") {
-        return false;
-      }
-      return true;
-    })
-    .map((s) => toLiveChannel(s, favSet));
+  const pool = getVerifiedPlayableChannels({
+    region: options?.region,
+    genre: options?.genre,
+    respectKidsMode: true,
+  });
 
   if (pool.length === 0) return { prev: null, next: null };
 
@@ -1892,24 +2319,12 @@ export function getAdjacentChannels(
 export function getRandomHealthyChannel(
   excludeIdOrUrl?: string
 ): LiveChannel | null {
-  const kidsGuard = isKidsFilterActive();
-  const favSet = new Set(getFavoriteChannelIds());
-
-  const candidates = getMergedLiveServices()
-    .filter(
-      (s) =>
-        s.channelId !== excludeIdOrUrl &&
-        s.url !== excludeIdOrUrl &&
-        !isLiveChannelHidden(s.channelId) &&
-        !isChannelQuarantined(s.channelId) &&
-        (!kidsGuard || isChannelKidsSafe(s.name))
-    )
-    .map((s) => toLiveChannel(s, favSet));
-
+  const candidates = getVerifiedPlayableChannels({ respectKidsMode: true }).filter(
+    (c) => c.channelId !== excludeIdOrUrl && c.url !== excludeIdOrUrl
+  );
   if (candidates.length === 0) return null;
-
-  const online = candidates.filter((c) => c.health === "online");
-  const pool = online.length > 0 ? online : candidates;
+  const fastUp = candidates.filter((c) => c.health === "online");
+  const pool = fastUp.length > 0 ? fastUp : candidates;
   return pool[Math.floor(Math.random() * pool.length)] || null;
 }
 
@@ -1917,18 +2332,9 @@ export function getRandomHealthyChannel(
  * Returns the fastest & most reliable online channels for "Quick Watch" shelves.
  */
 export function getMostReliableChannels(limit = 12): LiveChannel[] {
-  const kidsGuard = isKidsFilterActive();
-  const favSet = new Set(getFavoriteChannelIds());
-
-  return getMergedLiveServices()
-    .filter(
-      (s) =>
-        !isLiveChannelHidden(s.channelId) &&
-        !isChannelQuarantined(s.channelId) &&
-        (!kidsGuard || isChannelKidsSafe(s.name))
-    )
-    .map((s) => toLiveChannel(s, favSet))
+  return getVerifiedPlayableChannels({ respectKidsMode: true })
     .sort((a, b) => {
+      if (a.health !== b.health) return a.health === "online" ? -1 : 1;
       const scoreDiff = (b.reliabilityScore || 0) - (a.reliabilityScore || 0);
       if (scoreDiff !== 0) return scoreDiff;
       return (a.latencyMs || 9999) - (b.latencyMs || 9999);
@@ -1963,37 +2369,18 @@ export function searchLiveChannels(
 ): LiveChannel[] {
   const q = String(query || "").trim().toLowerCase();
   const queryWords = q ? q.split(/\s+/).filter(Boolean) : [];
-  const favSet = new Set(getFavoriteChannelIds());
-  const kidsGuard = isKidsFilterActive();
-  ensureCatalogIndexes();
+  const pool = getVerifiedPlayableChannels({
+    region: options?.region,
+    genre: options?.genre,
+    respectKidsMode: true,
+  });
 
-  return mergedServicesMem!
-    .filter((s) => {
-      if (!options?.includeHidden && isLiveChannelHidden(s.channelId)) {
-        return false;
-      }
-      if (kidsGuard && !isChannelKidsSafe(s.name)) return false;
-      if (
-        options?.region &&
-        options.region !== "All" &&
-        s.groupTitle.toLowerCase() !== options.region.toLowerCase()
-      ) {
-        return false;
-      }
-      if (
-        options?.genre &&
-        options.genre !== "All Genres" &&
-        getChannelCategory(s.name).toLowerCase() !== options.genre.toLowerCase()
-      ) {
-        return false;
-      }
-      if (queryWords.length === 0) return true;
-
-      const indexed = searchTokensMem!.get(s.channelId) || "";
-      if (queryWords.every((w) => indexed.includes(w))) return true;
-      return matchesChannelSearch(s.name, q);
-    })
-    .map((s) => toLiveChannel(s, favSet));
+  if (queryWords.length === 0) return pool;
+  return pool.filter((ch) => {
+    const haystack = `${ch.displayTitle} ${ch.name} ${ch.description} ${ch.category} ${ch.region?.marketLabel || ""} ${ch.channelNumber ?? ""}`.toLowerCase();
+    if (queryWords.every((w) => haystack.includes(w))) return true;
+    return matchesChannelSearch(ch.name, q, ch);
+  });
 }
 
 /**
@@ -2015,8 +2402,9 @@ export function getLiveCatalogSummary(): LiveCatalogSummary {
     }
   }
 
+  const workingNow = getAuthoritativeWorkingCount();
   return {
-    totalChannels: merged.length,
+    totalChannels: workingNow,
     builtInCount: liveFeedServices.length,
     dynamicScrapedCount: getDynamicScrapedChannels().length,
     customCount: getCustomLiveChannels().length,
@@ -2026,7 +2414,7 @@ export function getLiveCatalogSummary(): LiveCatalogSummary {
     drmCount,
     regionCount: regions.size,
     pinnedCount: getFavoriteChannelIds().length,
-    cachedOnlineCount,
+    cachedOnlineCount: workingNow,
   };
 }
 
@@ -2041,7 +2429,9 @@ export async function refreshLiveHealth(options?: {
   }
   persistReliabilityMap();
 
+  atomicPurgedIds.clear();
   await Promise.all([
+    syncVerifiedCatalogSnapshot(true),
     syncRemoteChannelOverrides(true),
     syncDynamicLiveChannels(true),
   ]);
@@ -2473,6 +2863,7 @@ function parseDynamicSourceM3u(
       const logoMatch = line.match(/tvg-logo="([^"]+)"/i);
       const groupMatch = line.match(/group-title="([^"]+)"/i);
       const numMatch = line.match(/tvg-chno="(\d+)"/i);
+      const langMatch = line.match(/tvg-language="([^"]+)"/i);
       const commaIdx = line.lastIndexOf(",");
       const rawTitle = commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : "";
       const cleanName = sanitizeChannelText(
