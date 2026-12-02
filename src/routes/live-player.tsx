@@ -14,22 +14,35 @@ import {
   getClockFormat,
   formatAppTime,
   getSleepTimerMinutes,
+  getFavoriteChannelIds,
   isFavoriteChannel,
   toggleFavoriteChannel,
   MAX_FAVORITE_CHANNELS,
 } from '@/lib/settings';
 import {
-  fetchAllChannels,
+  syncVerifiedCatalogSnapshot,
+  getVerifiedPlayableChannels,
+  getAdjacentChannels,
+  getVerifiedPlayerCatalogStrip,
+  getChannelById,
   getBackupStreamsForChannel,
   getChannelReliabilityScore,
   reportChannelPlaybackSuccess,
   reportChannelPlaybackFailure,
+  purgeDeadStreamAtomically,
   hideLiveChannel,
   isSafeStreamUrl,
+  LIVE_CATALOG_UPDATED_EVENT,
+  LIVE_HEALTH_UPDATED_EVENT,
   type LiveChannel,
 } from '@/lib/live-feed-service';
 import { logLiveChannelWatch } from '@/lib/watch-history';
-import { getChannelDescription } from '@/lib/channel-descriptions';
+import {
+  getChannelDescription,
+  getChannelRichMeta,
+  formatEpisodeCode,
+  computeProgramProgressPct,
+} from '@/lib/channel-descriptions';
 import { AppWallpaper } from '@/components/AppWallpaper';
 import { bgAudio } from '@/lib/background-audio';
 import { LiveMiniGuide, type MiniGuideMode } from '@/components/LiveMiniGuide';
@@ -620,8 +633,12 @@ function LivePlayerComponent() {
     formatAppTime(new Date(), getClockFormat())
   );
 
-  // Channel list for Prev/Next surfing & suggestions
-  const [allChannels, setAllChannels] = useState<LiveChannel[]>([]);
+  // Single authoritative verified playable channel pool (zero dead streams!)
+  const [allChannels, setAllChannels] = useState<LiveChannel[]>(() =>
+    getVerifiedPlayableChannels({ respectKidsMode: true, includeCheckingWhenUnverified: true })
+  );
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => getFavoriteChannelIds());
+  const [catalogVersion, setCatalogVersion] = useState<number>(0);
   const [loadingSuggestions, setLoadingSuggestions] = useState(true);
 
   // Playback & HUD state
@@ -749,6 +766,7 @@ function LivePlayerComponent() {
       setSleepTimerMin(getSleepTimerMinutes());
       setHudClock(formatAppTime(new Date(), getClockFormat()));
       setIsPinned(isFavoriteChannel(resolvedChannelId));
+      setFavoriteIds(getFavoriteChannelIds());
     };
 
     syncSettings();
@@ -768,84 +786,44 @@ function LivePlayerComponent() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Load deduplicated channel list without probing (fast & RAM-safe)
+  // Hydrate exclusively from the 12-hour verified playable pool & react to atomic purges in real time
   useEffect(() => {
     let cancelled = false;
-    setLoadingSuggestions(true);
 
-    const loadChannels = async () => {
-      try {
-        const rawList = await fetchAllChannels({
-          probe: false,
-          hideOffline: false,
-        });
-        if (cancelled) return;
-
-        const seenUrls = new Set<string>();
-        const seenNames = new Set<string>();
-        const unique: LiveChannel[] = [];
-        for (const ch of rawList) {
-          const u = (ch.streamUrl || ch.url || '').trim();
-          const hay = `${ch.title || ''} ${ch.channelId || ''} ${u}`.toLowerCase();
-          if (!u || seenUrls.has(u) || hay.includes('7flix') || hay.includes('sevenflix')) continue;
-          const normName = (ch.title || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-          if (normName && seenNames.has(normName) && u !== streamUrl) continue;
-          seenUrls.add(u);
-          if (normName) seenNames.add(normName);
-          unique.push(ch);
-        }
-        setAllChannels(unique);
-      } catch {
-        if (!cancelled) setAllChannels([]);
-      } finally {
-        if (!cancelled) setLoadingSuggestions(false);
-      }
+    const refreshVerifiedPool = () => {
+      if (cancelled) return;
+      const playable = getVerifiedPlayableChannels({
+        respectKidsMode: true,
+        includeCheckingWhenUnverified: true,
+      });
+      setAllChannels(playable);
+      setCatalogVersion((v) => v + 1);
+      setLoadingSuggestions(false);
     };
 
-    void loadChannels();
+    refreshVerifiedPool();
+    void syncVerifiedCatalogSnapshot(false).then(refreshVerifiedPool);
+
+    window.addEventListener(LIVE_CATALOG_UPDATED_EVENT, refreshVerifiedPool);
+    window.addEventListener(LIVE_HEALTH_UPDATED_EVENT, refreshVerifiedPool);
     return () => {
       cancelled = true;
+      window.removeEventListener(LIVE_CATALOG_UPDATED_EVENT, refreshVerifiedPool);
+      window.removeEventListener(LIVE_HEALTH_UPDATED_EVENT, refreshVerifiedPool);
     };
   }, []);
 
-  // Compute Prev/Next channels for instant cable-box surfing + 6 suggestions
+  // Strictly Verified Next / Prev Channel Zapping + Under-Player Catalog Strip (ZERO dead leaks!)
   const { prevChannel, nextChannel, suggestedChannels } = useMemo(() => {
-    if (!allChannels.length) {
-      return {
-        prevChannel: null as LiveChannel | null,
-        nextChannel: null as LiveChannel | null,
-        suggestedChannels: [] as LiveChannel[],
-      };
-    }
-
-    const currentIdx = allChannels.findIndex(
-      (c) => (c.streamUrl || c.url) === streamUrl
-    );
-    const prev =
-      currentIdx >= 0
-        ? allChannels[(currentIdx - 1 + allChannels.length) % allChannels.length]
-        : allChannels[allChannels.length - 1];
-    const next =
-      currentIdx >= 0
-        ? allChannels[(currentIdx + 1) % allChannels.length]
-        : allChannels[0];
-
-    const suggestions: LiveChannel[] = [];
-    const seenTitles = new Set<string>([(title || '').trim().toLowerCase()]);
-    const startIdx = currentIdx >= 0 ? currentIdx + 1 : 0;
-
-    for (let offset = 0; offset < allChannels.length; offset++) {
-      const ch = allChannels[(startIdx + offset) % allChannels.length];
-      const u = (ch.streamUrl || ch.url || '').trim();
-      const normTitle = (ch.title || '').trim().toLowerCase();
-      if (!u || u === streamUrl || seenTitles.has(normTitle)) continue;
-      seenTitles.add(normTitle);
-      suggestions.push(ch);
-      if (suggestions.length >= 6) break;
-    }
-
-    return { prevChannel: prev, nextChannel: next, suggestedChannels: suggestions };
-  }, [allChannels, streamUrl, title]);
+    const currentRef = resolvedChannelId || streamUrl;
+    const adj = getAdjacentChannels(currentRef);
+    const strip = getVerifiedPlayerCatalogStrip(currentRef, { limit: 12 });
+    return {
+      prevChannel: adj.prev,
+      nextChannel: adj.next,
+      suggestedChannels: strip,
+    };
+  }, [resolvedChannelId, streamUrl, allChannels, catalogVersion]);
 
   const surfToChannel = useCallback(
     (ch: LiveChannel | null) => {
@@ -854,7 +832,7 @@ function LivePlayerComponent() {
         to: '/live-player',
         search: {
           url: ch.streamUrl || ch.url,
-          title: ch.title,
+          title: ch.displayTitle || ch.title,
           logo: ch.logo || '',
           channelId: ch.channelId || '',
         },
@@ -1154,11 +1132,13 @@ function LivePlayerComponent() {
         return true;
       }
 
-      if (report.quarantined) {
-        showTempBanner(
-          '⚠️ Stream failed 3× — temporarily quarantined for 6h so it won’t slow your guide.'
-        );
-      }
+      // Atomically purge confirmed-dead stream across guide, Next/Prev, strip, and counts
+      purgeDeadStreamAtomically(failedId);
+      showTempBanner(
+        report.quarantined
+          ? '⚠️ Stream offline — purged from guide, Next/Prev & working count.'
+          : '⚠️ Stream unavailable — removed from active session lineup.'
+      );
       return false;
     },
     [showTempBanner]
@@ -1190,9 +1170,12 @@ function LivePlayerComponent() {
     }
   }, [resolvedChannelId, title, nextChannel, surfToChannel, navigate, showTempBanner]);
 
-  const handleTogglePin = () => {
-    const result = toggleFavoriteChannel(resolvedChannelId);
-    setIsPinned(result.added);
+  const handleTogglePinChannel = useCallback((targetId: string, targetTitle: string) => {
+    const result = toggleFavoriteChannel(targetId);
+    setFavoriteIds(result.favorites);
+    if (targetId === resolvedChannelId) {
+      setIsPinned(result.added);
+    }
     if (result.limitReached) {
       setPinFeedback(
         `Max ${MAX_FAVORITE_CHANNELS} pinned channels reached — unpin one first.`
@@ -1200,12 +1183,31 @@ function LivePlayerComponent() {
     } else {
       setPinFeedback(
         result.added
-          ? `⭐ Pinned "${title}" to your Live TV Favorites!`
-          : `Removed "${title}" from Pinned Favorites.`
+          ? `⭐ Pinned "${targetTitle}" to your Live TV Favorites!`
+          : `Removed "${targetTitle}" from Pinned Favorites.`
       );
     }
     window.setTimeout(() => setPinFeedback(null), 3000);
+  }, [resolvedChannelId]);
+
+  const handleTogglePin = () => {
+    handleTogglePinChannel(resolvedChannelId, title);
   };
+
+  const handleOpenSplitDirectly = useCallback(
+    (ch: LiveChannel) => {
+      if (isLowRam) return;
+      setSplitChannel(ch);
+      setActiveAudioPane('secondary');
+      logLiveChannelWatch({
+        title: ch.displayTitle || ch.title || 'Live Channel',
+        logo: ch.logo || '',
+        streamUrl: ch.streamUrl || ch.url,
+        channelId: ch.channelId || ch.streamUrl || ch.url,
+      });
+    },
+    [isLowRam]
+  );
 
   // TV Remote & Keyboard Shortcuts
   useEffect(() => {
@@ -1750,9 +1752,16 @@ function LivePlayerComponent() {
 
   const handleSwapSplitScreens = useCallback(() => {
     if (!splitChannel) return;
-    const oldPrimary: LiveChannel = {
+    const oldPrimary: LiveChannel = activeChannelRecord || {
       channelId: resolvedChannelId,
+      name: title || 'Live Channel',
+      groupTitle: 'World',
       title: title || 'Live Channel',
+      displayTitle: activeChannelRich.displayTitle || title || 'Live Channel',
+      description: channelDescription,
+      category: activeChannelRich.category,
+      isDrm: false,
+      isFavorite: isPinned,
       logo: logo || '',
       url: streamUrl,
       streamUrl,
@@ -1782,12 +1791,21 @@ function LivePlayerComponent() {
         ? 'object-fill'
         : 'object-contain';
 
-  const channelDescription = useMemo(
-    () =>
-      getChannelDescription(title || 'Live Channel') ||
-      'Live broadcast feed streaming in real time.',
-    [title]
+  const activeChannelRecord = useMemo(
+    () => getChannelById(resolvedChannelId || streamUrl),
+    [resolvedChannelId, streamUrl, catalogVersion]
   );
+
+  const activeChannelRich = useMemo(
+    () =>
+      getChannelRichMeta(
+        activeChannelRecord?.name || title || 'Live Channel',
+        activeChannelRecord || { channelId: resolvedChannelId, url: streamUrl }
+      ),
+    [activeChannelRecord, title, resolvedChannelId, streamUrl]
+  );
+
+  const channelDescription = activeChannelRich.description;
 
   const hudBtnSize = largeButtons ? 'h-10 w-10 sm:h-11 sm:w-11' : 'h-8 w-8 sm:h-9 sm:w-9';
   const canUsePiP =
@@ -2737,12 +2755,22 @@ function LivePlayerComponent() {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 flex-wrap min-w-0">
                 <h1 className="text-base sm:text-xl font-black tracking-tight text-white truncate">
-                  {title || 'Live Channel'}
+                  {activeChannelRich.displayTitle || title || 'Live Channel'}
                 </h1>
+                {activeChannelRich.region && (
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold whitespace-nowrap ${themeStyles.badge}`}
+                  >
+                    📍 {activeChannelRich.region.marketLabel} • {activeChannelRich.region.timezone}
+                  </span>
+                )}
                 <span className={`text-[11px] font-bold ${themeStyles.subMutedText}`}>
                   {streamStatus === 'offline'
                     ? 'Off-Air'
                     : `${qualityLabel} • ${isLowRam ? 'Lite' : 'HD Buffer'}`}
+                </span>
+                <span className="rounded-full border border-white/15 bg-black/70 px-2 py-0.5 text-[9.5px] font-bold text-zinc-200">
+                  {activeChannelRich.contentRating}
                 </span>
                 <span
                   className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold whitespace-nowrap ${
@@ -2764,12 +2792,51 @@ function LivePlayerComponent() {
                   </span>
                 )}
               </div>
-
-
             </div>
-            <p className={`text-xs leading-relaxed line-clamp-2 ${themeStyles.mutedText}`}>
+            <p className={`text-xs leading-relaxed ${themeStyles.mutedText}`}>
               {channelDescription}
             </p>
+
+            {/* Optional On-Now Program Slot (Omitted completely when EPG data absent) */}
+            {activeChannelRecord?.currentProgram?.title && (
+              <div className="pt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="font-black text-emerald-300">
+                  ● ON NOW: {activeChannelRecord.currentProgram.title}
+                  {formatEpisodeCode(activeChannelRecord.currentProgram)
+                    ? ` (${formatEpisodeCode(activeChannelRecord.currentProgram)})`
+                    : ''}
+                </span>
+                {activeChannelRecord.currentProgram.episodeTitle && (
+                  <span className="text-zinc-300">
+                    — {activeChannelRecord.currentProgram.episodeTitle}
+                  </span>
+                )}
+                {computeProgramProgressPct(activeChannelRecord.currentProgram) !== null && (
+                  <span className="text-zinc-400 font-bold">
+                    ({computeProgramProgressPct(activeChannelRecord.currentProgram)}%)
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Verified Regional Editions Quick-Switcher */}
+            {backupMirrors.length > 0 && (
+              <div className="pt-1.5 flex items-center gap-1.5 flex-wrap">
+                <span className={`text-[10px] font-extrabold uppercase tracking-wider ${themeStyles.subMutedText}`}>
+                  Regional Feeds:
+                </span>
+                {backupMirrors.slice(0, 5).map((m) => (
+                  <button
+                    key={m.channelId}
+                    type="button"
+                    onClick={() => surfToChannel(m)}
+                    className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold cursor-pointer transition ${themeStyles.btnSecondary}`}
+                  >
+                    📍 {m.region?.marketLabel || m.displayTitle}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -2805,26 +2872,49 @@ function LivePlayerComponent() {
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
               {suggestedChannels.map((channel) => {
                 const targetUrl = channel.streamUrl || channel.url;
+                const cardTitle = channel.displayTitle || channel.title;
+                const isSlowCard = channel.health === 'slow' || Boolean(channel.isSlow);
                 return (
                   <Link
-                    key={channel.channelId || targetUrl || channel.title}
+                    key={channel.channelId || targetUrl || cardTitle}
                     to="/live-player"
                     search={{
                       url: targetUrl,
-                      title: channel.title,
+                      title: cardTitle,
                       logo: channel.logo || '',
                       channelId: channel.channelId || '',
                     }}
-                    className={`rabtv-lp-ch-card group flex flex-col w-full min-w-0 box-border rounded-2xl border ${themeStyles.surfaceCard} ${themeStyles.borderHover} p-4 transition-all duration-200 hover:-translate-y-0.5 overflow-hidden text-left focus:outline-none focus:ring-2 ${themeStyles.focusRing}`}
+                    className={`rabtv-lp-ch-card group flex flex-col w-full min-w-0 box-border rounded-2xl border ${themeStyles.surfaceCard} ${themeStyles.borderHover} p-3.5 sm:p-4 transition-all duration-200 hover:-translate-y-0.5 overflow-hidden text-left focus:outline-none focus:ring-2 ${themeStyles.focusRing}`}
                   >
                     <div className="rabtv-lp-ch-9slice" aria-hidden="true" />
+                    <div className="relative z-10 flex items-center justify-between gap-1 mb-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[8.5px] font-black uppercase border ${
+                          isSlowCard
+                            ? 'bg-amber-950/90 border-amber-400/50 text-amber-200'
+                            : 'bg-emerald-950/90 border-emerald-400/50 text-emerald-300'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            isSlowCard ? 'bg-amber-400' : 'bg-emerald-400'
+                          }`}
+                        />
+                        {isSlowCard ? 'Slow' : 'Live'}
+                      </span>
+                      {channel.region?.marketLabel && (
+                        <span className="text-[8.5px] font-extrabold text-zinc-300 truncate max-w-[68%]">
+                          📍 {channel.region.marketLabel}
+                        </span>
+                      )}
+                    </div>
                     <div
-                      className={`relative z-10 w-full h-16 sm:h-20 rounded-xl border mb-2 p-2.5 flex items-center justify-center overflow-hidden ${themeStyles.logoStage}`}
+                      className={`relative z-10 w-full h-14 sm:h-16 rounded-xl border mb-2 p-2 flex items-center justify-center overflow-hidden ${themeStyles.logoStage}`}
                     >
                       {channel.logo ? (
                         <img
                           src={channel.logo}
-                          alt={channel.title}
+                          alt={cardTitle}
                           className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-300"
                           loading="lazy"
                           decoding="async"
@@ -2839,12 +2929,12 @@ function LivePlayerComponent() {
                     </div>
 
                     <span className="relative z-10 block text-xs font-extrabold line-clamp-1 text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
-                      {channel.title}
+                      {cardTitle}
                     </span>
                     <p
-                      className={`relative z-10 text-[10px] line-clamp-1 mt-0.5 ${themeStyles.subMutedText}`}
+                      className={`relative z-10 text-[10px] line-clamp-2 mt-0.5 leading-snug ${themeStyles.subMutedText}`}
                     >
-                      {getChannelDescription(channel.title)}
+                      {channel.description || getChannelDescription(channel.name || channel.title, channel)}
                     </p>
                   </Link>
                 );
@@ -2870,9 +2960,13 @@ function LivePlayerComponent() {
         channels={allChannels}
         currentStreamUrl={safePrimaryUrl}
         secondaryStreamUrl={splitStreamUrl}
+        favoriteIds={favoriteIds}
         isLowRam={isLowRam}
         largeButtons={largeButtons}
+        reducedMotion={reducedMotion}
         onSelectChannel={handleMiniGuideSelect}
+        onOpenSplitChannel={handleOpenSplitDirectly}
+        onTogglePin={handleTogglePinChannel}
         onClose={() => setMiniGuideOpen(false)}
       />
     </div>
