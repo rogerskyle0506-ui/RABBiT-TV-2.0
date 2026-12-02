@@ -1,16 +1,65 @@
 // src/lib/channel-descriptions.ts
+/**
+ * ============================================================================
+ * RABBiT TV — REGIONAL IDENTITY & LOCATION-AWARE CHANNEL METADATA ENGINE v2
+ * ============================================================================
+ * Eliminates generic duplicate descriptions across multi-market broadcast
+ * families (Seven, Channel 9, 9Gem, 9Go!, 9Life, 9Rush, ABC TV, TVNZ, Pluto,
+ * Plex, Samsung TV Plus, CBC, CTV, Global, BBC, etc.).
+ *
+ * Inspects channelId, canonical stream URL, groupTitle, and sourceHub to
+ * derive:
+ *  - Exact regional market (city, state/province, country, timezone)
+ *  - Unmistakable regional display title (e.g. "Channel 9 Sydney (NSW)" vs
+ *    "Channel 9 Melbourne (VIC)" vs "Channel 9 Gold Coast (QLD)")
+ *  - Rich, market-specific description explaining local newsrooms, sports codes,
+ *    and flagship programming
+ *  - Graceful EPG program-slot helpers that omit missing fields cleanly
+ */
+
 import { getChannelCategory, getCategoryMeta } from "./channel-categories";
 
 export type BroadcastRating = "TV-Y" | "TV-G" | "TV-PG" | "TV-14" | "TV-MA";
 
+export interface ChannelRegionalContext {
+  channelId?: string;
+  url?: string;
+  groupTitle?: string;
+  sourceHub?: string;
+}
+
+export interface RegionalIdentity {
+  regionCode: string;
+  marketLabel: string; // e.g. "Sydney (NSW)"
+  country: string; // e.g. "Australia"
+  timezone: string; // e.g. "AEST/AEDT"
+  localFlavor: string;
+  sportsFocus?: string;
+}
+
+export interface ChannelProgramSlot {
+  title: string;
+  episodeTitle?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  startTime?: string; // ISO-8601
+  endTime?: string; // ISO-8601
+  synopsis?: string;
+  rating?: string;
+  isLive?: boolean;
+}
+
 export interface ChannelRichMeta {
   name: string;
+  displayTitle: string;
   category: string;
   categoryIcon: string;
   description: string;
   shortTagline: string;
   contentRating: BroadcastRating;
   vibeTags: string[];
+  region?: RegionalIdentity;
+  networkBrand?: string;
   isRadioFeed: boolean;
   isKidsSafe: boolean;
 }
@@ -237,13 +286,335 @@ export const channelDescriptions: Record<string, string> = {
   "DW English": "European international news channel covering politics, culture, and global tech.",
 };
 
+
+// ─── Regional Market Directory (Derived from URL Slugs, IDs & Group Signals) ─
+
+const REGIONAL_MARKETS: Record<string, RegionalIdentity> = {
+  syd: {
+    regionCode: "syd",
+    marketLabel: "Sydney (NSW)",
+    country: "Australia",
+    timezone: "AEST/AEDT",
+    localFlavor: "Sydney Harbour & New South Wales metropolitan bulletins, state politics, and eastern seaboard prime-time",
+    sportsFocus: "NRL rugby league, NSW Waratahs, Sydney Swans, and Harbour racing",
+  },
+  nsw: {
+    regionCode: "nsw",
+    marketLabel: "Sydney & NSW",
+    country: "Australia",
+    timezone: "AEST/AEDT",
+    localFlavor: "Sydney and New South Wales metro newsrooms, state affairs, and east-coast prime-time schedules",
+    sportsFocus: "NRL Premiership, State of Origin NSW coverage, and Sydney cricket",
+  },
+  newcastle: {
+    regionCode: "newcastle",
+    marketLabel: "Newcastle & Hunter (NSW)",
+    country: "Australia",
+    timezone: "AEST/AEDT",
+    localFlavor: "Newcastle, Central Coast, and Hunter Valley regional news, coastal weather, and community reporting",
+    sportsFocus: "Newcastle Knights NRL and Hunter Valley regional sports",
+  },
+  lismore: {
+    regionCode: "lismore",
+    marketLabel: "Northern Rivers (NSW)",
+    country: "Australia",
+    timezone: "AEST/AEDT",
+    localFlavor: "Lismore, Byron Bay, and Northern Rivers regional news, severe weather alerts, and coastal NSW updates",
+    sportsFocus: "Northern NSW regional league and surf-coast sport",
+  },
+  mel: {
+    regionCode: "mel",
+    marketLabel: "Melbourne (VIC)",
+    country: "Australia",
+    timezone: "AEST/AEDT",
+    localFlavor: "Melbourne & Victorian metropolitan newsrooms, arts coverage, and southern capital prime-time",
+    sportsFocus: "AFL football from the MCG, Australian Open tennis, and Spring Racing Carnival",
+  },
+  vic: {
+    regionCode: "vic",
+    marketLabel: "Melbourne & VIC",
+    country: "Australia",
+    timezone: "AEST/AEDT",
+    localFlavor: "Melbourne and Victoria statewide bulletins, Victorian parliament, and Melbourne prime-time schedules",
+    sportsFocus: "AFL, Melbourne Cup racing, and Victorian cricket",
+  },
+  bri: {
+    regionCode: "bri",
+    marketLabel: "Brisbane (QLD)",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Brisbane & Southeast Queensland local news, subtropical weather, and Queensland prime-time (non-DST)",
+    sportsFocus: "Brisbane Broncos & Maroons NRL, Brisbane Lions AFL, and Gabba cricket",
+  },
+  qld: {
+    regionCode: "qld",
+    marketLabel: "Brisbane & QLD",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Brisbane and Queensland statewide bulletins, regional weather tracking, and AEST prime-time",
+    sportsFocus: "Queensland Maroons State of Origin, NRL, and Queensland turf racing",
+  },
+  goldcoast: {
+    regionCode: "goldcoast",
+    marketLabel: "Gold Coast (QLD)",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Gold Coast & Tweed surf-coast news, tourism updates, and local Southeast Queensland lifestyle reporting",
+    sportsFocus: "Gold Coast Titans NRL, Suns AFL, and coastal surf events",
+  },
+  cns: {
+    regionCode: "cns",
+    marketLabel: "Cairns & Far North QLD",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Cairns, Tropical North Queensland, and Great Barrier Reef local news, cyclone watches, and regional bulletins",
+    sportsFocus: "Far North Queensland rugby league and Cairns Taipans NBL",
+  },
+  mky: {
+    regionCode: "mky",
+    marketLabel: "Mackay & Whitsundays (QLD)",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Mackay, Whitsunday Coast, and Central Queensland resource & regional community news",
+  },
+  ssc: {
+    regionCode: "ssc",
+    marketLabel: "Sunshine Coast (QLD)",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Maroochydore, Noosa, and Sunshine Coast local news, coastal weather, and regional lifestyle features",
+  },
+  rky: {
+    regionCode: "rky",
+    marketLabel: "Rockhampton & Central QLD",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Rockhampton, Capricorn Coast, and Central Queensland regional bulletins and agricultural updates",
+  },
+  twb: {
+    regionCode: "twb",
+    marketLabel: "Toowoomba & Darling Downs (QLD)",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Toowoomba and Darling Downs inland regional news, rural weather, and community reporting",
+  },
+  tsv: {
+    regionCode: "tsv",
+    marketLabel: "Townsville & North QLD",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Townsville and North Queensland regional news, coastal weather, and local current affairs",
+    sportsFocus: "North Queensland Cowboys NRL and Townsville regional sports",
+  },
+  wby: {
+    regionCode: "wby",
+    marketLabel: "Wide Bay & Bundaberg (QLD)",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Bundaberg, Hervey Bay, and Wide Bay-Burnett regional bulletins and local community coverage",
+  },
+  regionalqld: {
+    regionCode: "regionalqld",
+    marketLabel: "Regional Queensland",
+    country: "Australia",
+    timezone: "AEST",
+    localFlavor: "Regional Queensland multi-channel broadcast feed covering coastal and inland QLD communities",
+  },
+  per: {
+    regionCode: "per",
+    marketLabel: "Perth (WA)",
+    country: "Australia",
+    timezone: "AWST",
+    localFlavor: "Perth & Western Australia evening news, Indian Ocean weather, and west-coast time-shifted prime-time",
+    sportsFocus: "West Coast Eagles & Fremantle Dockers AFL, Perth Scorchers cricket, and WA racing",
+  },
+  wa: {
+    regionCode: "wa",
+    marketLabel: "Perth & WA",
+    country: "Australia",
+    timezone: "AWST",
+    localFlavor: "Perth and Western Australia statewide bulletins, resources & coast news, and AWST prime-time",
+    sportsFocus: "WAFL, AFL from Optus Stadium, and Western Australian racing",
+  },
+  ade: {
+    regionCode: "ade",
+    marketLabel: "Adelaide (SA)",
+    country: "Australia",
+    timezone: "ACST/ACDT",
+    localFlavor: "Adelaide & South Australia local bulletins, wine-region & festival coverage, and central-time prime-time",
+    sportsFocus: "Adelaide Crows & Port Adelaide AFL from Adelaide Oval and SA motorsport",
+  },
+  sa: {
+    regionCode: "sa",
+    marketLabel: "Adelaide & SA",
+    country: "Australia",
+    timezone: "ACST/ACDT",
+    localFlavor: "Adelaide and South Australia statewide news, local current affairs, and ACST/ACDT scheduling",
+    sportsFocus: "SANFL, AFL at Adelaide Oval, and South Australian cricket",
+  },
+  act: {
+    regionCode: "act",
+    marketLabel: "Canberra (ACT)",
+    country: "Australia",
+    timezone: "AEST/AEDT",
+    localFlavor: "Canberra, Australian Capital Territory news, federal politics from Parliament House, and ACT regional affairs",
+    sportsFocus: "Canberra Raiders NRL and Brumbies Super Rugby",
+  },
+  nt: {
+    regionCode: "nt",
+    marketLabel: "Darwin (NT)",
+    country: "Australia",
+    timezone: "ACST",
+    localFlavor: "Darwin & Northern Territory Top End news, tropical wet/dry season weather, and Indigenous community stories",
+  },
+  hob: {
+    regionCode: "hob",
+    marketLabel: "Hobart (TAS)",
+    country: "Australia",
+    timezone: "AEST/AEDT",
+    localFlavor: "Hobart, Launceston, and Tasmania island-wide news, maritime weather, and Tasmanian current affairs",
+  },
+  tas: {
+    regionCode: "tas",
+    marketLabel: "Hobart & TAS",
+    country: "Australia",
+    timezone: "AEST/AEDT",
+    localFlavor: "Tasmania statewide bulletins, southern ocean weather, and local cultural programming",
+  },
+  nz: {
+    regionCode: "nz",
+    marketLabel: "New Zealand",
+    country: "New Zealand",
+    timezone: "NZST/NZDT",
+    localFlavor: "Aotearoa New Zealand national broadcast programming, Kiwi newsrooms, and NZ prime-time",
+    sportsFocus: "All Blacks rugby, Super Rugby Pacific, Black Caps cricket, and NZ racing",
+  },
+  ca: {
+    regionCode: "ca",
+    marketLabel: "Canada",
+    country: "Canada",
+    timezone: "EST/PST",
+    localFlavor: "Canadian national & regional feed tailored for Canadian viewers with North American prime-time",
+    sportsFocus: "NHL hockey, CFL, NBA Raptors, and Canadian championship events",
+  },
+  us: {
+    regionCode: "us",
+    marketLabel: "United States",
+    country: "United States",
+    timezone: "ET/PT",
+    localFlavor: "United States national feed carrying US prime-time lineups, breaking US news, and American studio catalogs",
+    sportsFocus: "NFL, NBA, MLB, NHL, and US collegiate athletics",
+  },
+  uk: {
+    regionCode: "uk",
+    marketLabel: "United Kingdom",
+    country: "United Kingdom",
+    timezone: "GMT/BST",
+    localFlavor: "United Kingdom national broadcast programming, British drama, comedy, and London newsrooms",
+    sportsFocus: "Premier League football, Six Nations rugby, Wimbledon, and UK motorsport",
+  },
+  toronto: {
+    regionCode: "toronto",
+    marketLabel: "Toronto (ON)",
+    country: "Canada",
+    timezone: "EST/EDT",
+    localFlavor: "Greater Toronto Area & Ontario news, weather, commuter traffic, and Eastern Time broadcasts",
+    sportsFocus: "Toronto Maple Leafs, Raptors, Blue Jays, and Ontario sports",
+  },
+  vancouver: {
+    regionCode: "vancouver",
+    marketLabel: "Vancouver (BC)",
+    country: "Canada",
+    timezone: "PST/PDT",
+    localFlavor: "Vancouver & British Columbia Pacific Coast news, regional weather, and Pacific Time broadcasts",
+    sportsFocus: "Vancouver Canucks, Whitecaps FC, and West Coast sports",
+  },
+  montreal: {
+    regionCode: "montreal",
+    marketLabel: "Montreal (QC)",
+    country: "Canada",
+    timezone: "EST/EDT",
+    localFlavor: "Montreal & Quebec regional journalism, arts, culture, and Eastern Time broadcasts",
+    sportsFocus: "Montreal Canadiens and Quebec sports coverage",
+  },
+  calgary: {
+    regionCode: "calgary",
+    marketLabel: "Calgary (AB)",
+    country: "Canada",
+    timezone: "MST/MDT",
+    localFlavor: "Calgary & Alberta Mountain Time news, energy/regional affairs, and prairie weather",
+    sportsFocus: "Calgary Flames, Stampeders, and Western Canadian sports",
+  },
+};
+
+const PARENT_BRAND_PROFILES: Array<{
+  pattern: RegExp;
+  brand: string;
+  positioning: string;
+}> = [
+  {
+    pattern: /^seven(\s|$)/i,
+    brand: "Seven Network",
+    positioning: "Flagship Seven Network broadcast featuring 7NEWS, prime-time Australian drama, reality hits, and major live sport",
+  },
+  {
+    pattern: /^7two/i,
+    brand: "Seven Network — 7two",
+    positioning: "Seven's secondary channel dedicated to British mysteries, classic dramas, lifestyle favorites, and daytime cinema",
+  },
+  {
+    pattern: /^7mate/i,
+    brand: "Seven Network — 7mate",
+    positioning: "Seven's high-energy action, comedy, automotive, outdoor adventure, and live sport sub-channel",
+  },
+  {
+    pattern: /^7bravo/i,
+    brand: "Seven Network — 7Bravo",
+    positioning: "Seven's reality, pop-culture, true crime, and Bravo lifestyle entertainment network",
+  },
+  {
+    pattern: /^channel\s*9/i,
+    brand: "Nine Network",
+    positioning: "Flagship Nine Network broadcast delivering 9News, Today, prime-time reality formats, drama, and championship sport",
+  },
+  {
+    pattern: /^9gem/i,
+    brand: "Nine Network — 9Gem",
+    positioning: "Nine's classic cinema, acclaimed British drama, mystery series, and overflow major sporting events channel",
+  },
+  {
+    pattern: /^9go!/i,
+    brand: "Nine Network — 9Go!",
+    positioning: "Nine's younger-skewing comedy, animation, sci-fi adventure, and blockbuster movie sub-channel",
+  },
+  {
+    pattern: /^9life/i,
+    brand: "Nine Network — 9Life",
+    positioning: "Nine's 24/7 home renovation, architecture, real estate, food, and lifestyle entertainment channel",
+  },
+  {
+    pattern: /^9rush/i,
+    brand: "Nine Network — 9Rush",
+    positioning: "Nine's adrenaline-charged survival, engineering, motoring, and extreme factual adventure channel",
+  },
+  {
+    pattern: /^abc\s*tv$/i,
+    brand: "ABC Australia",
+    positioning: "Australia's public broadcaster delivering independent journalism, Australian drama, arts, and science programming",
+  },
+  {
+    pattern: /^sbs/i,
+    brand: "SBS Australia",
+    positioning: "Multicultural public broadcaster showcasing world cinema, international news, culinary travel, and documentary features",
+  },
+];
+
 function normalizeKey(name: string): string {
   return String(name || "")
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "");
 }
 
-// Pre-computed O(1) normalized description map
 const NORMALIZED_DESC_INDEX: Map<string, string> = (() => {
   const map = new Map<string, string>();
   for (const [k, v] of Object.entries(channelDescriptions)) {
@@ -254,6 +625,110 @@ const NORMALIZED_DESC_INDEX: Map<string, string> = (() => {
   }
   return map;
 })();
+
+/**
+ * Inspects channelId, stream URL slug, channel name, groupTitle, and sourceHub
+ * to accurately detect the real regional market of a feed.
+ */
+export function detectChannelRegion(
+  name: string,
+  ctx?: ChannelRegionalContext
+): RegionalIdentity | undefined {
+  const cid = String(ctx?.channelId || "").toLowerCase();
+  const url = String(ctx?.url || "").toLowerCase();
+  const grp = String(ctx?.groupTitle || "").toLowerCase();
+  const hub = String(ctx?.sourceHub || "").toLowerCase();
+  const nm = String(name || "").toLowerCase();
+  const combined = `${cid} ${url} ${nm} ${grp} ${hub}`;
+
+  // 1. Specific sub-regional identifiers first (order matters: specific before state!)
+  if (/(gold-coast|gold coast)/.test(combined)) return REGIONAL_MARKETS.goldcoast;
+  if (/(newcastle)/.test(combined)) return REGIONAL_MARKETS.newcastle;
+  if (/(lismore|northern rivers|norther rivers)/.test(combined)) return REGIONAL_MARKETS.lismore;
+  if (/(-cns\b|cairns)/.test(combined)) return REGIONAL_MARKETS.cns;
+  if (/(-mky\b|mackay)/.test(combined)) return REGIONAL_MARKETS.mky;
+  if (/(-ssc\b|sunshine coast)/.test(combined)) return REGIONAL_MARKETS.ssc;
+  if (/(-rky\b|rockhampton)/.test(combined)) return REGIONAL_MARKETS.rky;
+  if (/(-twb\b|toowoomba)/.test(combined)) return REGIONAL_MARKETS.twb;
+  if (/(-tsv\b|townsville)/.test(combined)) return REGIONAL_MARKETS.tsv;
+  if (/(-wby\b|wide bay)/.test(combined)) return REGIONAL_MARKETS.wby;
+  if (/(-regional\b|\bregional\b)/.test(combined) && /(brisbane|qld|7two|7mate|7flix)/.test(combined)) {
+    return REGIONAL_MARKETS.regionalqld;
+  }
+
+  // 2. Canadian / North American city markers (for CBC / CTV / Global / Citytv / US locals)
+  if (/\b(toronto|cblt|cfbt|citytv toronto)\b/.test(combined)) return REGIONAL_MARKETS.toronto;
+  if (/\b(vancouver|cbubt|bc\b|british columbia)\b/.test(combined)) return REGIONAL_MARKETS.vancouver;
+  if (/\b(montreal|cbmt|cbft|quebec)\b/.test(combined)) return REGIONAL_MARKETS.montreal;
+  if (/\b(calgary|cbrt|alberta|edmonton)\b/.test(combined)) return REGIONAL_MARKETS.calgary;
+
+  // 3. Australian capital / state feed codes from mjh / broadcast URLs
+  if (/(-syd\b|\bsydney\b)/.test(combined)) return REGIONAL_MARKETS.syd;
+  if (/(-nsw\b|\bnsw\b)/.test(combined)) return REGIONAL_MARKETS.nsw;
+  if (/(-mel\b|\bmelbourne\b)/.test(combined)) return REGIONAL_MARKETS.mel;
+  if (/(-vic\b|\bvictoria\b)/.test(combined)) return REGIONAL_MARKETS.vic;
+  if (/(-bri\b|\bbrisbane\b)/.test(combined)) return REGIONAL_MARKETS.bri;
+  if (/(-qld\b|\bqueensland\b)/.test(combined)) return REGIONAL_MARKETS.qld;
+  if (/(-per\b|\bperth\b)/.test(combined)) return REGIONAL_MARKETS.per;
+  if (/(-wa\b|\bwestern australia\b)/.test(combined)) return REGIONAL_MARKETS.wa;
+  if (/(-ade\b|\badelaide\b)/.test(combined)) return REGIONAL_MARKETS.ade;
+  if (/(-sa\b|\bsouth australia\b)/.test(combined)) return REGIONAL_MARKETS.sa;
+  if (/(-act\b|\bcanberra\b)/.test(combined)) return REGIONAL_MARKETS.act;
+  if (/(-nt\b|\bdarwin\b)/.test(combined)) return REGIONAL_MARKETS.nt;
+  if (/(-hob\b|\bhobart\b)/.test(combined)) return REGIONAL_MARKETS.hob;
+  if (/(-tas\b|\btasmania\b)/.test(combined)) return REGIONAL_MARKETS.tas;
+
+  // 4. Country-level regional editions (Pluto CA vs US, Plex CA vs US, NZ, UK)
+  if (/\b(nz|new zealand|tvnz|threenow|whakaata|wairarapa)\b/.test(combined)) {
+    return REGIONAL_MARKETS.nz;
+  }
+  if (/(-ca\b|canada|plutotv_ca|plex_ca|samsungtvplus_ca|iptv-ca)/.test(combined)) {
+    return REGIONAL_MARKETS.ca;
+  }
+  if (/(-us\b|\busa\b|united states|plutotv_us|plex_us|samsungtvplus_us|iptv-us)/.test(combined)) {
+    return REGIONAL_MARKETS.us;
+  }
+  if (/(-uk\b|\buk\b|united kingdom|iptv-uk|\bbbc\b)/.test(combined)) {
+    return REGIONAL_MARKETS.uk;
+  }
+
+  return undefined;
+}
+
+/**
+ * Fixes known upstream typos (e.g. "Norther Rivers" -> "Northern Rivers") and
+ * appends a crisp regional qualifier when a parent brand has multiple distinct
+ * regional feeds (e.g. "Channel 9 Sydney (NSW)" vs "Channel 9 Melbourne (VIC)").
+ */
+export function buildRegionalDisplayTitle(
+  rawName: string,
+  ctx?: ChannelRegionalContext
+): string {
+  const cleaned = String(rawName || "Live Channel")
+    .replace(/Norther Rivers/gi, "Northern Rivers")
+    .trim();
+
+  const region = detectChannelRegion(cleaned, ctx);
+  if (!region) return cleaned;
+
+  const isMultiRegionBrand =
+    /^(seven|7two|7mate|channel\s*9|9gem|9go!|9life|9rush|abc\s*tv)$/i.test(cleaned);
+  if (isMultiRegionBrand) {
+    return `${cleaned} — ${region.marketLabel}`;
+  }
+
+  // Distinguish CA vs US editions of identical FAST channels (Pluto/Plex/Samsung)
+  const src = `${ctx?.channelId || ""} ${ctx?.sourceHub || ""}`.toLowerCase();
+  if (
+    (region.regionCode === "ca" || region.regionCode === "us") &&
+    /(pluto|plex|samsung)/.test(src) &&
+    !new RegExp(`\\b(${region.regionCode}|canada|us|usa)\\b`, "i").test(cleaned)
+  ) {
+    return `${cleaned} (${region.regionCode.toUpperCase()})`;
+  }
+
+  return cleaned;
+}
 
 const MATURE_RATING_PATTERNS = [
   "adult",
@@ -296,10 +771,18 @@ function estimateBroadcastRating(name: string, category: string): BroadcastRatin
   return "TV-PG";
 }
 
-function buildVibeTags(name: string, category: string, isRadio: boolean): string[] {
+function buildVibeTags(
+  name: string,
+  category: string,
+  isRadio: boolean,
+  region?: RegionalIdentity
+): string[] {
   const lower = String(name || "").toLowerCase();
   const tags: string[] = [];
 
+  if (region?.marketLabel) {
+    tags.push(region.marketLabel);
+  }
   if (isRadio) tags.push("Audio Stream");
   else tags.push("Live HD");
 
@@ -320,41 +803,78 @@ function buildVibeTags(name: string, category: string, isRadio: boolean): string
     tags.push(getCategoryMeta(category).shortLabel);
   }
 
-  if (lower.includes("regional") || lower.includes("gold coast") || lower.includes("newcastle")) {
-    tags.push("Regional");
-  } else if (lower.includes("world") || lower.includes("international") || lower.includes("asia") || lower.includes("france")) {
-    tags.push("Global");
-  }
-
   return Array.from(new Set(tags)).slice(0, 3);
 }
 
 /**
- * Fast O(1) description lookup (case & punctuation insensitive, with smart category fallback).
+ * Location-aware channel description resolver:
+ * - Combines parent network positioning + exact regional market identity + local sports/newsroom focus
+ * - Ensures two regional feeds of the same brand (e.g. Seven Sydney vs Seven Perth,
+ *   Channel 9 Melbourne vs Channel 9 Gold Coast, ABC NSW vs ABC WA) ALWAYS produce
+ *   clearly distinct, informative descriptions!
  */
-export function getChannelDescription(name: string): string {
-  if (!name) {
-    return "Live broadcast feed, entertainment, and on-demand programming.";
+export function getChannelDescription(
+  name: string,
+  ctx?: ChannelRegionalContext
+): string {
+  const cleanName = String(name || "").replace(/Norther Rivers/gi, "Northern Rivers").trim();
+  if (!cleanName) {
+    return "Live broadcast television feed.";
   }
-  const exact = channelDescriptions[name];
-  if (exact) return exact;
 
-  const normalized = NORMALIZED_DESC_INDEX.get(normalizeKey(name));
-  if (normalized) return normalized;
+  const region = detectChannelRegion(cleanName, ctx);
+  const baseName = cleanName.split(" — ")[0].replace(/\s*\((CA|US|UK|AU|NZ)\)$/i, "").trim();
+  const brandProfile = PARENT_BRAND_PROFILES.find((bp) => bp.pattern.test(baseName));
 
-  const category = getChannelCategory(name);
-  return getCategoryMeta(category).description;
+  if (brandProfile && region) {
+    const sportsClause =
+      region.sportsFocus && /^(seven|7mate|channel\s*9|9gem)$/i.test(baseName)
+        ? ` Includes regional sports such as ${region.sportsFocus}.`
+        : "";
+    return `${brandProfile.positioning} — ${region.marketLabel} edition (${region.timezone}). Features ${region.localFlavor}.${sportsClause}`;
+  }
+
+  const exact =
+    channelDescriptions[cleanName] ||
+    channelDescriptions[baseName] ||
+    NORMALIZED_DESC_INDEX.get(normalizeKey(baseName));
+
+  if (exact) {
+    if (region && !exact.toLowerCase().includes(region.marketLabel.toLowerCase().split(" ")[0])) {
+      return `${region.marketLabel} (${region.timezone}) feed: ${exact}`;
+    }
+    return exact;
+  }
+
+  // Rich dynamic channel description using sourceHub + inferred genre + region
+  const category = getChannelCategory(baseName);
+  const catDesc = getCategoryMeta(category).description;
+  const hubLabel = ctx?.sourceHub ? ` via ${ctx.sourceHub}` : "";
+  if (region) {
+    return `${cleanName} (${region.marketLabel} • ${region.timezone}${hubLabel}): ${catDesc}`;
+  }
+  return hubLabel ? `${cleanName}${hubLabel}: ${catDesc}` : catDesc;
 }
 
 /**
- * Returns full enriched metadata for any channel (synopsis, tagline, rating, vibe tags, kids-safety).
+ * Full enriched metadata for any channel (displayTitle, regional identity,
+ * location-aware description, rating, vibe tags, kids-safety).
  */
-export function getChannelRichMeta(name: string): ChannelRichMeta {
+export function getChannelRichMeta(
+  name: string,
+  ctx?: ChannelRegionalContext
+): ChannelRichMeta {
   const cleanName = String(name || "Live Channel").trim();
+  const displayTitle = buildRegionalDisplayTitle(cleanName, ctx);
+  const region = detectChannelRegion(cleanName, ctx);
   const category = getChannelCategory(cleanName);
   const catMeta = getCategoryMeta(category);
-  const description = getChannelDescription(cleanName);
+  const description = getChannelDescription(cleanName, ctx);
   const lower = cleanName.toLowerCase();
+
+  const brandProfile = PARENT_BRAND_PROFILES.find((bp) =>
+    bp.pattern.test(cleanName.split(" — ")[0].trim())
+  );
 
   const isRadioFeed =
     lower.includes("radio") ||
@@ -363,36 +883,78 @@ export function getChannelRichMeta(name: string): ChannelRichMeta {
     lower.includes("sbs south asian");
 
   const contentRating = estimateBroadcastRating(cleanName, category);
-  const isKidsSafe = contentRating === "TV-Y" || contentRating === "TV-G" || contentRating === "TV-PG";
+  const isKidsSafe =
+    contentRating === "TV-Y" ||
+    contentRating === "TV-G" ||
+    contentRating === "TV-PG";
   const shortTagline =
-    description.length > 68
-      ? `${description.slice(0, 65).trim()}…`
+    description.length > 88
+      ? `${description.slice(0, 85).trim()}…`
       : description;
 
   return {
     name: cleanName,
+    displayTitle,
     category,
     categoryIcon: catMeta.icon,
     description,
     shortTagline,
     contentRating,
-    vibeTags: buildVibeTags(cleanName, category, isRadioFeed),
+    vibeTags: buildVibeTags(cleanName, category, isRadioFeed, region),
+    region,
+    networkBrand: brandProfile?.brand,
     isRadioFeed,
     isKidsSafe,
   };
 }
 
 /**
- * Matches a search query against both a channel's title AND its description/tags.
+ * Formats an optional EPG program slot's episode code cleanly (returns null if missing
+ * so callers omit the element instead of rendering empty placeholders).
  */
-export function matchesChannelSearch(channelName: string, query: string): boolean {
+export function formatEpisodeCode(slot?: ChannelProgramSlot | null): string | null {
+  if (!slot) return null;
+  const s = typeof slot.seasonNumber === "number" && slot.seasonNumber > 0 ? slot.seasonNumber : null;
+  const e = typeof slot.episodeNumber === "number" && slot.episodeNumber > 0 ? slot.episodeNumber : null;
+  if (s && e) return `S${s} • E${e}`;
+  if (e) return `Ep ${e}`;
+  return null;
+}
+
+/**
+ * Computes progress percentage (0–100) for a live program slot ONLY when both
+ * valid startTime and endTime are present. Returns null otherwise so UI omits the bar.
+ */
+export function computeProgramProgressPct(slot?: ChannelProgramSlot | null): number | null {
+  if (!slot?.startTime || !slot?.endTime) return null;
+  const start = Date.parse(slot.startTime);
+  const end = Date.parse(slot.endTime);
+  if (Number.isNaN(start) || Number.isNaN(end) || end <= start) return null;
+  const now = Date.now();
+  if (now < start) return 0;
+  if (now >= end) return 100;
+  return Math.round(((now - start) / (end - start)) * 100);
+}
+
+/**
+ * Matches a search query against channel title, regional market, brand, description & tags.
+ */
+export function matchesChannelSearch(
+  channelName: string,
+  query: string,
+  ctx?: ChannelRegionalContext
+): boolean {
   const q = String(query || "").trim().toLowerCase();
   if (!q) return true;
   if (channelName.toLowerCase().includes(q)) return true;
-  const meta = getChannelRichMeta(channelName);
+  const meta = getChannelRichMeta(channelName, ctx);
   return (
+    meta.displayTitle.toLowerCase().includes(q) ||
     meta.description.toLowerCase().includes(q) ||
     meta.category.toLowerCase().includes(q) ||
+    (meta.region?.marketLabel.toLowerCase().includes(q) ?? false) ||
+    (meta.region?.country.toLowerCase().includes(q) ?? false) ||
+    (meta.networkBrand?.toLowerCase().includes(q) ?? false) ||
     meta.vibeTags.some((t) => t.toLowerCase().includes(q))
   );
 }
