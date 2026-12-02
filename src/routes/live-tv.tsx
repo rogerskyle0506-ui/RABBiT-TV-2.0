@@ -24,6 +24,13 @@ import {
   getVerifiedCatalogMeta,
   getVerifiedPlayableChannels,
   purgeDeadStreamAtomically,
+  CLIENT_SCAN_COOLDOWN_MS,
+  formatExactScanTimestamp,
+  getChannelScanStamp,
+  isChannelDueForClientScan,
+  recordChannelScanResult,
+  flushHealthCacheToStorage,
+  getScanWindowSummary,
   syncDynamicLiveChannels,
   getDynamicScrapeStatus,
   inferDynamicChannelGenre,
@@ -456,13 +463,17 @@ function normalizeMatchText(text: string): string {
 async function probeSingleChannelStrict(
   url: string,
   parentSignal?: AbortSignal
-): Promise<'online' | 'slow' | 'offline' | 'checking'> {
-  if (!isSafeHttpUrl(url) || parentSignal?.aborted) return 'offline';
+): Promise<{ status: 'online' | 'slow' | 'offline' | 'checking'; latencyMs: number }> {
+  if (!isSafeHttpUrl(url) || parentSignal?.aborted) {
+    return { status: 'offline', latencyMs: 0 };
+  }
   const res = await probeStreamWithLatency(url, parentSignal);
-  if (parentSignal?.aborted || res.health === 'checking') return 'checking';
-  if (res.health === 'online') return 'online';
-  if (res.health === 'slow') return 'slow';
-  return 'offline';
+  if (parentSignal?.aborted || res.health === 'checking') {
+    return { status: 'checking', latencyMs: res.latencyMs };
+  }
+  if (res.health === 'online') return { status: 'online', latencyMs: res.latencyMs };
+  if (res.health === 'slow') return { status: 'slow', latencyMs: res.latencyMs };
+  return { status: 'offline', latencyMs: res.latencyMs };
 }
 
 interface LiveTvThemeTokens {
@@ -934,6 +945,8 @@ const ChannelCard = memo(function ChannelCard({
   status,
   communityStatus,
   isPinned,
+  lastScannedAt,
+  clockFormat = '12h',
   onTogglePin,
   onHideChannel,
   onInspectChannel,
@@ -948,6 +961,8 @@ const ChannelCard = memo(function ChannelCard({
   status: ExtendedHealthStatus;
   communityStatus?: StreamStatusRecord | null;
   isPinned: boolean;
+  lastScannedAt?: number;
+  clockFormat?: '12h' | '24h';
   onTogglePin: (channelId: string, channelTitle: string) => void;
   onHideChannel: (channelId: string, channelTitle: string) => void;
   onInspectChannel: (channel: LiveChannel) => void;
@@ -977,6 +992,10 @@ const ChannelCard = memo(function ChannelCard({
   const nowProg = channel.currentProgram;
   const nowProgressPct = computeProgramProgressPct(nowProg);
   const nowEpCode = formatEpisodeCode(nowProg);
+  const scannedLabel = formatExactScanTimestamp(
+    lastScannedAt ?? channel.lastScannedAt ?? channel.healthCheckedAt,
+    clockFormat
+  );
 
   return (
     <div
@@ -1175,6 +1194,14 @@ const ChannelCard = memo(function ChannelCard({
                 {description}
               </p>
             )}
+            {scannedLabel && (
+              <p
+                title={`Verified at ${scannedLabel} — locked for 4 hours`}
+                className="text-[9px] font-bold text-zinc-400 truncate"
+              >
+                🕒 {scannedLabel}
+              </p>
+            )}
           </div>
 
           <div
@@ -1221,6 +1248,7 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
   status,
   communityStatus,
   isPinned,
+  lastScannedAt,
   clockFormat,
   tokens,
   onTogglePin,
@@ -1231,6 +1259,7 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
   status: ExtendedHealthStatus;
   communityStatus?: StreamStatusRecord | null;
   isPinned: boolean;
+  lastScannedAt?: number;
   clockFormat: '12h' | '24h';
   tokens: LiveTvThemeTokens;
   onTogglePin: (channelId: string, channelTitle: string) => void;
@@ -1258,6 +1287,10 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
 
   const nowStartStr = fmtSlotTime(nowProg?.startTime);
   const nextStartStr = fmtSlotTime(nextProg?.startTime);
+  const scannedLabel = formatExactScanTimestamp(
+    lastScannedAt ?? channel.lastScannedAt ?? channel.healthCheckedAt,
+    clockFormat
+  );
 
   return (
     <div
@@ -1313,6 +1346,14 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
             )}
             <span className={tokens.subMutedText}>• {channel.category}</span>
           </div>
+          {scannedLabel && (
+            <p
+              title={`Last verified ${scannedLabel} (re-verifies exactly 4h later)`}
+              className="text-[9.5px] font-bold text-zinc-400 truncate"
+            >
+              🕒 Scanned {scannedLabel}
+            </p>
+          )}
         </div>
       </div>
 
@@ -1430,6 +1471,8 @@ const ChannelDetailModal = memo(function ChannelDetailModal({
   channel,
   status,
   isPinned,
+  lastScannedAt,
+  clockFormat,
   tokens,
   onClose,
   onTogglePin,
@@ -1437,6 +1480,8 @@ const ChannelDetailModal = memo(function ChannelDetailModal({
   channel: LiveChannel | null;
   status: ExtendedHealthStatus;
   isPinned: boolean;
+  lastScannedAt?: number;
+  clockFormat: '12h' | '24h';
   tokens: LiveTvThemeTokens;
   onClose: () => void;
   onTogglePin: (channelId: string, channelTitle: string) => void;
@@ -1510,6 +1555,25 @@ const ChannelDetailModal = memo(function ChannelDetailModal({
         <p className={`text-xs sm:text-sm leading-relaxed text-left ${tokens.mutedText}`}>
           {rich.description}
         </p>
+
+        {(() => {
+          const ts = lastScannedAt ?? channel.lastScannedAt ?? channel.healthCheckedAt;
+          const exactScanned = formatExactScanTimestamp(ts, clockFormat);
+          const nextDue = ts ? formatExactScanTimestamp(ts + CLIENT_SCAN_COOLDOWN_MS, clockFormat) : null;
+          if (!exactScanned) return null;
+          return (
+            <div className="rounded-2xl border border-cyan-500/30 bg-black/70 px-3 py-2 text-left text-[11px] space-y-0.5">
+              <p className="font-extrabold text-cyan-200">
+                🕒 Last Scanned: {exactScanned}
+              </p>
+              {nextDue && (
+                <p className="text-[10px] text-zinc-400">
+                  🔒 Locked for 4 hours • Next verification due: {nextDue}
+                </p>
+              )}
+            </div>
+          );
+        })()}
 
         {rich.region && (
           <div className="rounded-2xl border border-white/12 bg-black/65 p-3 space-y-1 text-left text-xs">
@@ -2218,6 +2282,8 @@ function LiveTvComponent() {
 
   const [rawChannels, setRawChannels] = useState<LiveChannel[]>([]);
   const [healthMap, setHealthMap] = useState<Record<string, ExtendedHealthStatus>>({});
+  const [scanTimeMap, setScanTimeMap] = useState<Record<string, number>>({});
+  const isProbingRef = useRef<boolean>(false);
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
     getFavoriteChannelIds()
   );
@@ -2305,37 +2371,51 @@ function LiveTvComponent() {
     return () => window.clearInterval(interval);
   }, []);
 
-  // Cleanup timers & active probes on unmount
+  // Persist buffered 4-hour scan timestamps cleanly on pagehide / unmount so zero progress is ever lost
   useEffect(() => {
+    const onPageHide = () => flushHealthCacheToStorage();
+    window.addEventListener('pagehide', onPageHide);
     return () => {
+      window.removeEventListener('pagehide', onPageHide);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       probeAbortRef.current?.abort();
+      isProbingRef.current = false;
+      flushHealthCacheToStorage();
     };
   }, []);
 
-  // Listen to catalog updates (custom channels, M3U imports, hide/unhide, OTA sync)
+  // Listen to structural catalog updates ONLY (never abort a running scan on health updates!)
   useEffect(() => {
     const onCatalogChange = () => {
       setHiddenCount(getHiddenLiveChannelIds().length);
       setDynamicStatus(getDynamicScrapeStatus());
-      setCatalogRevision((r) => r + 1);
+      setVerifiedMeta(getVerifiedCatalogMeta());
+      // Only trigger catalog reload when a scan is NOT actively running;
+      // channels already scanned within 4 hours are permanently skipped either way.
+      if (!isProbingRef.current) {
+        setCatalogRevision((r) => r + 1);
+      }
+    };
+    const onHealthChange = () => {
+      setVerifiedMeta(getVerifiedCatalogMeta());
     };
     const onStreamStatusChange = () => {
       void fetchStreamStatusMap(false).then((m) => setStreamStatusMap({ ...m }));
     };
-
     const onLanguagesChange = () => {
       setSelectedLanguages(getSelectedLiveLanguages());
     };
 
     window.addEventListener(LIVE_CATALOG_UPDATED_EVENT, onCatalogChange);
-    window.addEventListener(LIVE_HEALTH_UPDATED_EVENT, onCatalogChange);
+    window.addEventListener(LIVE_HEALTH_UPDATED_EVENT, onHealthChange);
     window.addEventListener(STREAM_STATUS_UPDATED_EVENT, onStreamStatusChange);
     window.addEventListener(LIVE_LANGUAGES_UPDATED_EVENT, onLanguagesChange);
 
-    void syncVerifiedCatalogSnapshot(false).then(() => {
+    void syncVerifiedCatalogSnapshot(false).then((manifest) => {
       setVerifiedMeta(getVerifiedCatalogMeta());
-      setCatalogRevision((r) => r + 1);
+      if (manifest && !isProbingRef.current) {
+        setCatalogRevision((r) => r + 1);
+      }
     });
     void syncDynamicLiveChannels(false).then(() => {
       setDynamicStatus(getDynamicScrapeStatus());
@@ -2344,7 +2424,7 @@ function LiveTvComponent() {
 
     return () => {
       window.removeEventListener(LIVE_CATALOG_UPDATED_EVENT, onCatalogChange);
-      window.removeEventListener(LIVE_HEALTH_UPDATED_EVENT, onCatalogChange);
+      window.removeEventListener(LIVE_HEALTH_UPDATED_EVENT, onHealthChange);
       window.removeEventListener(STREAM_STATUS_UPDATED_EVENT, onStreamStatusChange);
       window.removeEventListener(LIVE_LANGUAGES_UPDATED_EVENT, onLanguagesChange);
     };
@@ -2374,49 +2454,115 @@ function LiveTvComponent() {
    * High-speed concurrent background health prober with full AbortController teardown.
    * Adapts concurrency (5 on 1-2GB sticks, 10 on 4GB+ devices) so low-RAM TVs stay responsive.
    */
+  /**
+   * Non-Resetting 4-Hour Timestamped Background Scanner:
+   * - Checks `isChannelDueForClientScan(key)` for every channel.
+   * - Any channel scanned within the exact last 4 hours (14,400,000 ms, down to the
+   *   second) is NEVER rescanned—its saved status + exact timestamp are hydrated immediately.
+   * - When a dead stream is detected, it is tagged `offline` with its exact timestamp
+   *   and silently purged in-place WITHOUT resetting the scan counter or aborting the run!
+   * - Flushes timestamps to localStorage every 10 channels + on finish so leaving the page
+   *   and returning resumes cleanly from only unscanned / >4h-expired channels.
+   */
   const runFastBackgroundProbe = useCallback(
-    async (channelsToProbe: LiveChannel[], forceRefresh = false) => {
+    async (channelsToProbe: LiveChannel[]) => {
       probeAbortRef.current?.abort();
       const runController = new AbortController();
       probeAbortRef.current = runController;
 
       const runId = ++probeRunIdRef.current;
       const favSet = new Set(getFavoriteChannelIds());
+      const activeLangs = getSelectedLiveLanguages();
+      const now = Date.now();
+
       const workingMap: Record<string, ExtendedHealthStatus> = {};
+      const stampTimes: Record<string, number> = {};
       const pending: LiveChannel[] = [];
+      const alreadyPurgedOffline = new Set<string>();
 
       for (const ch of channelsToProbe) {
         const key = getChannelKey(ch);
-        if (!forceRefresh && (ch.health === 'online' || ch.health === 'slow')) {
-          workingMap[key] = ch.health;
+        const savedStamp = getChannelScanStamp(key);
+
+        if (savedStamp && !isChannelDueForClientScan(key, now)) {
+          // Already scanned within exact 4-hour lock!
+          if (savedStamp.health === 'offline') {
+            alreadyPurgedOffline.add(key);
+            continue;
+          }
+          workingMap[key] = savedStamp.health === 'slow' ? 'slow' : 'online';
+          stampTimes[key] = savedStamp.checkedAt;
           continue;
         }
+
+        // Also honor 12h server-verified timestamp if within the 4-hour window
+        if (
+          (ch.health === 'online' || ch.health === 'slow') &&
+          ch.lastScannedAt &&
+          now - ch.lastScannedAt < CLIENT_SCAN_COOLDOWN_MS
+        ) {
+          workingMap[key] = ch.health;
+          stampTimes[key] = ch.lastScannedAt;
+          continue;
+        }
+
         workingMap[key] = 'checking';
         pending.push(ch);
       }
 
+      if (alreadyPurgedOffline.size > 0) {
+        setRawChannels((prev) =>
+          prev.filter((c) => !alreadyPurgedOffline.has(getChannelKey(c)))
+        );
+      }
+
       setHealthMap({ ...workingMap });
+      setScanTimeMap({ ...stampTimes });
 
       if (pending.length === 0) {
+        isProbingRef.current = false;
         setProbing(false);
+        setProbeProgress({ done: 0, total: 0 });
         setVerifiedMeta(getVerifiedCatalogMeta());
         return;
       }
 
+      // Prioritize Pinned Favorites -> User's Selected Language(s) -> Built-in -> Dynamic
       pending.sort((a, b) => {
         const aFav = favSet.has(getChannelKey(a)) ? 0 : 1;
         const bFav = favSet.has(getChannelKey(b)) ? 0 : 1;
         if (aFav !== bFav) return aFav - bFav;
+        if (activeLangs.length > 0) {
+          const aLang = channelMatchesSelectedLanguages(a, activeLangs) ? 0 : 1;
+          const bLang = channelMatchesSelectedLanguages(b, activeLangs) ? 0 : 1;
+          if (aLang !== bLang) return aLang - bLang;
+        }
         return (a.isDynamic ? 1 : 0) - (b.isDynamic ? 1 : 0);
       });
 
+      isProbingRef.current = true;
       setProbing(true);
       setProbeProgress({ done: 0, total: pending.length });
 
       let completed = 0;
       let cursor = 0;
       let lastFlushTime = 0;
+      let lastStorageFlush = 0;
+      const newlyPurgedBatch = new Set<string>();
       const concurrency = getHardwareLimits().effectiveMode === 'low' ? 6 : 12;
+
+      const flushUiBatch = () => {
+        if (newlyPurgedBatch.size > 0) {
+          const toDrop = new Set(newlyPurgedBatch);
+          newlyPurgedBatch.clear();
+          setRawChannels((prev) =>
+            prev.filter((c) => !toDrop.has(getChannelKey(c)))
+          );
+        }
+        setHealthMap({ ...workingMap });
+        setScanTimeMap({ ...stampTimes });
+        setProbeProgress({ done: completed, total: pending.length });
+      };
 
       const worker = async () => {
         while (cursor < pending.length) {
@@ -2425,29 +2571,61 @@ function LiveTvComponent() {
           if (!channel) continue;
 
           const key = getChannelKey(channel);
+          // Re-verify 4h lock just before probing in case another tab/pass just scanned it
+          if (!isChannelDueForClientScan(key)) {
+            const stamp = getChannelScanStamp(key);
+            if (stamp) {
+              if (stamp.health === 'offline') {
+                delete workingMap[key];
+                newlyPurgedBatch.add(key);
+              } else {
+                workingMap[key] = stamp.health === 'slow' ? 'slow' : 'online';
+                stampTimes[key] = stamp.checkedAt;
+              }
+            }
+            completed++;
+            continue;
+          }
+
           const targetUrl = channel.streamUrl || channel.url;
-          let result: 'online' | 'slow' | 'offline' | 'checking' = 'offline';
+          let probeOutcome: { status: 'online' | 'slow' | 'offline' | 'checking'; latencyMs: number } = {
+            status: 'offline',
+            latencyMs: 0,
+          };
           try {
-            result = await probeSingleChannelStrict(targetUrl, runController.signal);
+            probeOutcome = await probeSingleChannelStrict(targetUrl, runController.signal);
           } catch {
-            result = 'offline';
+            probeOutcome = { status: 'offline', latencyMs: 0 };
           }
 
           if (probeRunIdRef.current !== runId || runController.signal.aborted) return;
 
-          if (result === 'offline') {
+          if (probeOutcome.status === 'offline') {
             delete workingMap[key];
-            purgeDeadStreamAtomically(key);
-          } else {
-            workingMap[key] = result;
+            newlyPurgedBatch.add(key);
+            // Silent atomic purge: saves exact 4-hour offline timestamp & removes from indexes
+            // WITHOUT emitting a reload event that resets the scan counter!
+            purgeDeadStreamAtomically(key, { silent: true, skipPersist: true });
+          } else if (probeOutcome.status === 'online' || probeOutcome.status === 'slow') {
+            const stamp = recordChannelScanResult(key, probeOutcome.status, probeOutcome.latencyMs, {
+              persistNow: false,
+              emitEvent: false,
+            });
+            workingMap[key] = probeOutcome.status;
+            stampTimes[key] = stamp.checkedAt;
           }
           completed++;
 
-          const now = Date.now();
-          if (completed === 1 || now - lastFlushTime >= 400 || completed === pending.length) {
-            lastFlushTime = now;
-            setHealthMap({ ...workingMap });
-            setProbeProgress({ done: completed, total: pending.length });
+          // Persist scan timestamps to localStorage every 10 channels so progress survives navigation
+          if (completed - lastStorageFlush >= 10) {
+            lastStorageFlush = completed;
+            flushHealthCacheToStorage();
+          }
+
+          const tickNow = Date.now();
+          if (completed === 1 || tickNow - lastFlushTime >= 400 || completed === pending.length) {
+            lastFlushTime = tickNow;
+            flushUiBatch();
           }
         }
       };
@@ -2456,8 +2634,12 @@ function LiveTvComponent() {
         Array.from({ length: Math.min(concurrency, pending.length) }, () => worker())
       );
 
+      // Final flush so every single scanned channel's exact timestamp is persisted
+      flushHealthCacheToStorage();
+
       if (probeRunIdRef.current === runId && !runController.signal.aborted) {
-        setHealthMap({ ...workingMap });
+        flushUiBatch();
+        isProbingRef.current = false;
         setProbing(false);
         setVerifiedMeta(getVerifiedCatalogMeta());
       }
@@ -2466,10 +2648,10 @@ function LiveTvComponent() {
   );
 
   const loadChannelsInstantly = useCallback(
-    async (opts?: { forceProbe?: boolean }) => {
+    async (opts?: { syncSnapshot?: boolean }) => {
       setLoading(true);
       try {
-        await syncVerifiedCatalogSnapshot(Boolean(opts?.forceProbe));
+        await syncVerifiedCatalogSnapshot(Boolean(opts?.syncSnapshot));
 
         const originalCategory =
           selectedCategory === 'All'
@@ -2486,7 +2668,7 @@ function LiveTvComponent() {
         setVerifiedMeta(getVerifiedCatalogMeta());
         setLoading(false);
 
-        void runFastBackgroundProbe(verifiedPool, opts?.forceProbe);
+        void runFastBackgroundProbe(verifiedPool);
       } catch (err) {
         console.error('Failed to load verified live channels:', err);
         setLoading(false);
@@ -2520,9 +2702,34 @@ function LiveTvComponent() {
   }, [selectedLanguages]);
 
   const handleRefreshHealth = async () => {
-    setHealthMap({});
-    await refreshLiveHealth();
-    await loadChannelsInstantly({ forceProbe: true });
+    await syncVerifiedCatalogSnapshot(true);
+    const originalCategory =
+      selectedCategory === 'All'
+        ? 'All'
+        : reverseCategoryMapping[selectedCategory] || selectedCategory;
+    const pool = getVerifiedPlayableChannels({
+      region: originalCategory,
+      respectKidsMode: true,
+      includeCheckingWhenUnverified: true,
+    });
+    const summary = getScanWindowSummary(pool.map((c) => getChannelKey(c)));
+    setRawChannels(pool);
+    setVerifiedMeta(getVerifiedCatalogMeta());
+
+    if (summary.dueForScanCount === 0) {
+      const nextLabel = formatExactScanTimestamp(summary.nextDueAt, clockFormat);
+      showLiveToast(
+        nextLabel
+          ? `✓ All ${summary.scannedWithin4hCount} channels verified within 4h • Next scan due ${nextLabel}`
+          : `✓ All ${summary.scannedWithin4hCount} channels already verified within the last 4 hours.`
+      );
+      return;
+    }
+
+    showLiveToast(
+      `📡 Verifying ${summary.dueForScanCount} due channel${summary.dueForScanCount === 1 ? '' : 's'} (skipping ${summary.scannedWithin4hCount} fresh <4h)...`
+    );
+    void runFastBackgroundProbe(pool);
   };
 
   const showLiveToast = useCallback((msg: string) => {
@@ -3193,24 +3400,27 @@ function LiveTvComponent() {
               </button>
             </div>
 
-            {/* 3 Armored Verified Stream Filter Pills (Dead/Offline Streams Completely Purged!) */}
-            <div className="grid grid-cols-3 gap-2 pt-0.5">
+            {/* 3 Armored Verified Stream Filter Pills (Zero Mobile Clipping!) */}
+            <div className="grid grid-cols-3 gap-1.5 sm:gap-2 pt-0.5">
               {(
                 [
                   {
                     id: 'all' as HealthFilterOption,
+                    shortLabel: 'All',
                     label: 'Working',
                     dot: 'bg-cyan-400',
                     count: statusCounts.all,
                   },
                   {
                     id: 'online' as HealthFilterOption,
+                    shortLabel: 'HD',
                     label: 'Fast HD',
                     dot: 'bg-emerald-400',
                     count: statusCounts.online,
                   },
                   {
                     id: 'slow' as HealthFilterOption,
+                    shortLabel: 'Slow',
                     label: 'Slow',
                     dot: 'bg-amber-400',
                     count: statusCounts.slow,
@@ -3223,7 +3433,7 @@ function LiveTvComponent() {
                     key={st.id}
                     type="button"
                     onClick={() => handleStatusSelect(st.id)}
-                    className="rabtv-ltv-btn flex items-center justify-between gap-2 px-4 sm:px-5 py-2.5 rounded-xl text-[11px] sm:text-xs font-extrabold text-white cursor-pointer min-w-0"
+                    className="rabtv-ltv-btn flex items-center justify-between gap-1 sm:gap-2 px-2 sm:px-4 py-2 sm:py-2.5 rounded-xl text-[10.5px] sm:text-xs font-extrabold text-white cursor-pointer min-w-0"
                   >
                     <span
                       className="rabtv-ltv-btn-bg"
@@ -3234,11 +3444,12 @@ function LiveTvComponent() {
                       }}
                     />
                     <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
-                    <span className="relative z-10 flex items-center gap-1.5 min-w-0 truncate">
-                      <span className={`h-2 w-2 rounded-full shrink-0 ${st.dot}`} />
-                      <span className="truncate">{st.label}</span>
+                    <span className="relative z-10 flex items-center gap-1 min-w-0">
+                      <span className={`h-1.5 w-1.5 sm:h-2 sm:w-2 rounded-full shrink-0 ${st.dot}`} />
+                      <span className="sm:hidden whitespace-nowrap">{st.shortLabel}</span>
+                      <span className="hidden sm:inline truncate">{st.label}</span>
                     </span>
-                    <span className="relative z-10 rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-black text-white shrink-0">
+                    <span className="relative z-10 rounded-full bg-black/75 px-1.5 sm:px-2 py-0.5 text-[9.5px] sm:text-[10px] font-black text-white shrink-0 tabular-nums">
                       {st.count}
                     </span>
                   </button>
@@ -3388,6 +3599,8 @@ function LiveTvComponent() {
                       getCachedStreamStatus(buildStreamStatusKey({ mediaKind: 'livetv', id: key }))
                     }
                     isPinned={true}
+                    lastScannedAt={scanTimeMap[key]}
+                    clockFormat={clockFormat}
                     onTogglePin={handleTogglePin}
                     onHideChannel={handleHideChannel}
                     onInspectChannel={setInspectedChannel}
@@ -3442,11 +3655,24 @@ function LiveTvComponent() {
                   <span>{statusCounts.slow} slow</span>
                 </span>
               )}
-              {verifiedMeta.generatedAt && (
-                <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] whitespace-nowrap ${tokens.subtleBadge}`}>
-                  🛡️ 12h Verified {formatAppTime(new Date(verifiedMeta.generatedAt), clockFormat)}
-                </span>
-              )}
+              {(() => {
+                const win = getScanWindowSummary(
+                  genreAndSearchFiltered.map((c) => getChannelKey(c))
+                );
+                const tsLabel = formatExactScanTimestamp(
+                  win.latestScannedAt || verifiedMeta.generatedAt,
+                  clockFormat
+                );
+                if (!tsLabel) return null;
+                return (
+                  <span
+                    title="Exact last scan timestamp — channels are locked for 4 hours before re-scanning"
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] whitespace-nowrap ${tokens.subtleBadge}`}
+                  >
+                    🕒 Scanned {tsLabel} (4h lock)
+                  </span>
+                );
+              })()}
             </div>
           </div>
 
@@ -3481,6 +3707,7 @@ function LiveTvComponent() {
                           getCachedStreamStatus(buildStreamStatusKey({ mediaKind: 'livetv', id: key }))
                         }
                         isPinned={favoriteIdSet.has(key)}
+                        lastScannedAt={scanTimeMap[key]}
                         clockFormat={clockFormat}
                         tokens={tokens}
                         onTogglePin={handleTogglePin}
@@ -3504,6 +3731,8 @@ function LiveTvComponent() {
                           getCachedStreamStatus(buildStreamStatusKey({ mediaKind: 'livetv', id: key }))
                         }
                         isPinned={favoriteIdSet.has(key)}
+                        lastScannedAt={scanTimeMap[key]}
+                        clockFormat={clockFormat}
                         onTogglePin={handleTogglePin}
                         onHideChannel={handleHideChannel}
                         onInspectChannel={setInspectedChannel}
@@ -3606,6 +3835,8 @@ function LiveTvComponent() {
         channel={inspectedChannel}
         status={inspectedChannel ? resolveChannelStatus(inspectedChannel) : 'online'}
         isPinned={Boolean(inspectedChannel && favoriteIdSet.has(getChannelKey(inspectedChannel)))}
+        lastScannedAt={inspectedChannel ? scanTimeMap[getChannelKey(inspectedChannel)] : undefined}
+        clockFormat={clockFormat}
         tokens={tokens}
         onClose={() => setInspectedChannel(null)}
         onTogglePin={handleTogglePin}
