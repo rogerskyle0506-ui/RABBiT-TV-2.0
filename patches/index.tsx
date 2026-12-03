@@ -26,7 +26,8 @@ import {
 } from "@/lib/settings";
 import { getRawWatchHistory, isTitleDisliked } from "@/lib/watch-history";
 import { isTitleBroken } from "@/lib/broken-links";
-import { ScrollPillBar } from "@/components/scroll-pill-bar";
+import { bgAudio } from "@/lib/background-audio";
+import { syncBackgroundRadioState } from "@/lib/background-keepalive";
 import { AppWallpaper } from "@/components/AppWallpaper";
 import { SportsOnDemandPanel } from "@/components/SportsOnDemandPanel";
 import {
@@ -64,10 +65,6 @@ import {
   getChannelNowNext,
   formatEndsAtLabel,
 } from "@/lib/live-epg-service";
-const BUTTON_WRAPPER_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/buttonwrapper.png";
-const REAL_SURPRISE_ME_BTN_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/real_surprisemmebutton.png";
 
 const navTabs = [
   "Home",
@@ -358,31 +355,97 @@ const INDEX_OVERHAUL_STYLES = `
     --idx-text-accent: rgb(103, 232, 249);
   }
 
-  .rabtv-idx-prov-track {
+  /* Custom Armored Pill Track (Used by Top Nav, Genres & Moods — Generous Metal End-Cap Clearance!) */
+  .rabtv-idx-pill-track {
     position: relative;
     overflow: hidden;
-    background-color: var(--idx-bg-recessed);
+    background-color: transparent;
+    border-radius: 20px;
+    padding: clamp(9px, 1.5vw, 15px) clamp(24px, 6.2%, 72px);
+    box-sizing: border-box;
     contain: layout paint;
   }
-  .rabtv-idx-prov-track-bg {
+  .rabtv-idx-pill-track-bg {
     position: absolute;
     inset: 0;
     background-size: 100% 100%;
-    opacity: 0.78;
+    background-position: center center;
+    background-repeat: no-repeat;
+    opacity: 0.94;
     filter: var(--rabtv-idx-plate-filter);
     pointer-events: none;
     z-index: 0;
   }
-  .rabtv-idx-prov-scroll {
-    -webkit-mask-image: linear-gradient(to right, transparent 0%, black 22px, black calc(100% - 22px), transparent 100%);
-    mask-image: linear-gradient(to right, transparent 0%, black 22px, black calc(100% - 22px), transparent 100%);
+  .rabtv-idx-pill-btn {
+    position: relative;
+    overflow: hidden;
+    background-color: transparent;
+    border: 0 !important;
+    contain: layout paint;
+    transition: transform 180ms ease, opacity 180ms ease, box-shadow 180ms ease;
+  }
+  .rabtv-idx-pill-btn:hover:not(:disabled) { transform: scale(1.03); }
+  .rabtv-idx-pill-btn:active:not(:disabled) { transform: scale(0.97); }
+  .rabtv-idx-pill-btn-bg {
+    position: absolute;
+    inset: 0;
+    background-size: 100% 100%;
+    filter: var(--rabtv-idx-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rabtv-idx-pill-btn-scrim {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse 80% 74% at 50% 50%, rgba(0, 0, 0, 0.30) 0%, transparent 100%);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  /* Static Centered Provider Logo Pills (ZERO Outer Track Bar, Never Moves Off-Screen, Smooth Size Zoom!) */
+  .rabtv-idx-prov-row {
+    width: 100%;
+    max-width: 860px;
+    margin-inline: auto;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-evenly;
+    gap: clamp(6px, 2.2vw, 28px);
+    padding: 10px clamp(4px, 2vw, 16px);
+    min-height: clamp(68px, 10vw, 88px);
+    box-sizing: border-box;
+    background: transparent;
   }
   .rabtv-idx-prov-wrap {
     position: relative;
     overflow: hidden;
-    background-color: var(--idx-bg-base);
+    flex: 0 1 auto;
+    background-color: transparent;
     contain: layout paint;
-    transition: transform 220ms ease, opacity 220ms ease, box-shadow 220ms ease;
+    transition:
+      width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+      height 300ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 260ms ease,
+      box-shadow 300ms ease;
+  }
+  .rabtv-idx-prov-wrap--idle {
+    width: clamp(64px, 18.5vw, 122px);
+    height: clamp(36px, 8.8vw, 48px);
+    opacity: 0.72;
+    transform: scale(0.94);
+  }
+  .rabtv-idx-prov-wrap--idle:hover {
+    opacity: 0.96;
+    transform: scale(1.0);
+  }
+  .rabtv-idx-prov-wrap--active {
+    width: clamp(94px, 27vw, 186px);
+    height: clamp(50px, 12.6vw, 72px);
+    opacity: 1;
+    transform: scale(1.06);
+    z-index: 10;
   }
   .rabtv-idx-prov-wrap-bg {
     position: absolute;
@@ -397,10 +460,10 @@ const INDEX_OVERHAUL_STYLES = `
      TWO COMPLETELY SEPARATE VIEWPORT-LOCKED WRAPPERS:
      1) .rabtv-idx-hero-banner-wrap — Standalone Full-Height Pristine Featured Banner
         - 100% Width & Full Viewport-Scaled Height (never shrunk by info below!)
-        - Image fills 100% width x 100% height (`object-fit: fill`) — ZERO cutoff!
+        - Image fills 100% width x 100% height (object-fit: fill) — ZERO cutoff!
         - ZERO text, ratings, gradients, icons, or buttons overlaid on top!
      2) .rabtv-idx-hero-info-wrap — Separate Custom-Armored Media Info Wrapper
-        - Backed by custom `rabbit-tv-details-panel-background.jpg` asset
+        - Backed by custom rabbit-tv-details-panel-background.jpg asset
         - Theme hue-shifted + generous safe-zone padding inside the armored frame
      ========================================================================== */
   .rabtv-idx-hero-stack {
@@ -459,7 +522,7 @@ const INDEX_OVERHAUL_STYLES = `
   }
   .rabtv-idx-hero-info-wrap--rich {
     border-color: transparent;
-    padding: clamp(24px, 4.4vw, 38px) clamp(24px, 6.2%, 56px);
+    padding: clamp(26px, 4.5vw, 46px) clamp(26px, 7.6%, 88px);
     box-shadow: 0 20px 56px rgba(0, 0, 0, 0.88), var(--idx-glow);
   }
   .rabtv-idx-hero-info-bg {
@@ -524,7 +587,7 @@ const INDEX_OVERHAUL_STYLES = `
   .rabtv-idx-tray--rich {
     border-color: transparent;
     box-shadow: var(--idx-glow);
-    padding: clamp(18px, 3.4vw, 24px) clamp(24px, 7.5%, 64px);
+    padding: clamp(20px, 3.2vw, 30px) clamp(32px, 8.8%, 106px);
   }
   .rabtv-idx-plate-art {
     position: absolute;
@@ -532,22 +595,22 @@ const INDEX_OVERHAUL_STYLES = `
     background-size: 100% 100%;
     background-position: center center;
     background-repeat: no-repeat;
-    opacity: 0.90;
+    opacity: 0.94;
     filter: var(--rabtv-idx-plate-filter);
     pointer-events: none;
     z-index: 0;
   }
   .rabtv-idx-plate-scrim {
     position: absolute;
-    inset: 10px 18px;
-    border-radius: 12px;
+    inset: 14px clamp(26px, 7.4%, 86px);
+    border-radius: 14px;
     background: var(--idx-bg-base);
-    opacity: 0.68;
+    opacity: 0.54;
     pointer-events: none;
     z-index: 1;
   }
 
-  /* Armored Catalog Vault (Proportional Safe-Zone Padding Past Steel Side Rails & Skull Corners!) */
+  /* Armored Catalog Vault (Generous Safe-Zone Padding Past Steel Side Rails & Top Skull Corner Brackets!) */
   .rabtv-idx-vault {
     position: relative;
     overflow: hidden;
@@ -559,7 +622,7 @@ const INDEX_OVERHAUL_STYLES = `
     contain: layout paint;
   }
   .rabtv-idx-vault--rich {
-    padding: clamp(30px, 6.2vw, 54px) clamp(24px, 7.2%, 68px) clamp(24px, 4.5vw, 40px);
+    padding: clamp(44px, 6.8vw, 86px) clamp(28px, 8.8%, 118px) clamp(28px, 4.5vw, 48px);
     box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85), var(--idx-glow);
   }
   .rabtv-idx-vault-art-top {
@@ -622,7 +685,7 @@ const INDEX_OVERHAUL_STYLES = `
     position: relative;
     width: 100%;
     min-height: clamp(50px, 11vw, 72px);
-    padding: 10px clamp(20px, 6%, 44px);
+    padding: 10px clamp(110px, 28%, 380px) 10px clamp(22px, 5.5%, 48px);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -739,7 +802,182 @@ function toggleItemInStorageList(
 }
 
 /**
- * Centered Provider Logo Switcher
+ * Custom Armored Pill Rail (Zero Left/Right Cut-Off!):
+ * - Uses `w-max min-w-full justify-center` inside `overflow-x-auto` so items
+ *   center cleanly when they fit AND scroll cleanly from exact `scrollLeft = 0`
+ *   (Home is NEVER cut off!) to the end (`My List` is NEVER cut off!).
+ * - Left/Right arrow buttons appear cleanly and smoothly scroll all the way to 0 / max.
+ */
+const ArmoredPillRail = memo(function ArmoredPillRail({
+  options,
+  activeId,
+  onSelect,
+  isLowRam = false,
+  maxWidthClass = "max-w-5xl",
+}: {
+  options: Array<{ id: string; label: string; icon?: string; title?: string }>;
+  activeId: string;
+  onSelect: (id: string) => void;
+  isLowRam?: boolean;
+  maxWidthClass?: string;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const updateScrollArrows = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateScrollArrows();
+    window.addEventListener("resize", updateScrollArrows);
+    return () => window.removeEventListener("resize", updateScrollArrows);
+  }, [options.length, updateScrollArrows]);
+
+  // Smoothly keep the selected pill 100% inside the visible scroll bay (Home ALWAYS snaps cleanly to 0!)
+  useEffect(() => {
+    const container = scrollRef.current;
+    const btn = btnRefs.current[activeId];
+    if (!container || !btn) return;
+    const activeIdx = options.findIndex((o) => o.id === activeId);
+    if (activeIdx <= 0) {
+      container.scrollTo({ left: 0, behavior: "smooth" });
+    } else if (activeIdx === options.length - 1) {
+      container.scrollTo({ left: container.scrollWidth, behavior: "smooth" });
+    } else {
+      const containerRect = container.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const pad = 20;
+      if (btnRect.left < containerRect.left + pad) {
+        const delta = btnRect.left - (containerRect.left + pad);
+        container.scrollTo({ left: Math.max(0, container.scrollLeft + delta), behavior: "smooth" });
+      } else if (btnRect.right > containerRect.right - pad) {
+        const delta = btnRect.right - (containerRect.right - pad);
+        container.scrollTo({ left: container.scrollLeft + delta, behavior: "smooth" });
+      }
+    }
+    const t = window.setTimeout(updateScrollArrows, 340);
+    return () => window.clearTimeout(t);
+  }, [activeId, options, updateScrollArrows]);
+
+  const scrollByStep = (direction: -1 | 1) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const step = Math.max(180, Math.round(el.clientWidth * 0.7));
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const target =
+      direction < 0
+        ? el.scrollLeft - step <= 80
+          ? 0
+          : el.scrollLeft - step
+        : el.scrollLeft + step >= maxScroll - 80
+          ? maxScroll
+          : el.scrollLeft + step;
+    el.scrollTo({ left: Math.max(0, target), behavior: "smooth" });
+    window.setTimeout(updateScrollArrows, 340);
+  };
+
+  const hasOverflow = canScrollLeft || canScrollRight;
+
+  return (
+    <div
+      className={`rabtv-idx-pill-track w-full ${maxWidthClass} flex items-center gap-1.5 ${
+        isLowRam ? "border border-white/15 bg-black/75" : ""
+      }`}
+    >
+      {!isLowRam && (
+        <div
+          className="rabtv-idx-pill-track-bg"
+          aria-hidden="true"
+          style={{ backgroundImage: `url(${IMG_IDX_PILL_TRACK})` }}
+        />
+      )}
+
+      {/* Left Scroll Arrow (Fixed Footprint When Overflowing — Zero Layout Shift, Always Reaches 0!) */}
+      {hasOverflow && (
+        <button
+          type="button"
+          onClick={() => scrollByStep(-1)}
+          disabled={!canScrollLeft}
+          aria-label="Scroll options left"
+          className="relative z-20 h-8 w-8 shrink-0 rounded-full bg-black/85 hover:bg-black border border-white/25 text-sm font-black text-white flex items-center justify-center cursor-pointer shadow-lg transition active:scale-95 disabled:opacity-25 disabled:cursor-default"
+        >
+          ‹
+        </button>
+      )}
+
+      {/* Relative Scrollable Viewport (Accurate Rect Math, Exact Left=0 Start for Home!) */}
+      <div
+        ref={scrollRef}
+        onScroll={updateScrollArrows}
+        className="relative z-10 flex-1 min-w-0 overflow-x-auto scrollbar-none py-1"
+      >
+        <div className="w-max min-w-full flex items-center justify-center gap-2 px-2">
+          {options.map((opt) => {
+            const isActive = opt.id === activeId;
+            return (
+              <button
+                key={opt.id}
+                ref={(el) => {
+                  btnRefs.current[opt.id] = el;
+                }}
+                type="button"
+                title={opt.title || opt.label}
+                aria-pressed={isActive}
+                onClick={() => onSelect(opt.id)}
+                className={`rabtv-idx-pill-btn shrink-0 rounded-xl px-3.5 sm:px-4 py-2 text-[11px] sm:text-xs font-black text-white whitespace-nowrap cursor-pointer ${
+                  isActive
+                    ? "scale-[1.04] ring-1 ring-white/55 shadow-lg opacity-100"
+                    : "opacity-85 hover:opacity-100"
+                }`}
+              >
+                <span
+                  className="rabtv-idx-pill-btn-bg"
+                  aria-hidden="true"
+                  style={{
+                    backgroundImage: `url(${
+                      isActive ? IMG_IDX_PILL_ACTIVE : IMG_IDX_PILL_INACTIVE
+                    })`,
+                    opacity: isActive ? 0.98 : 0.88,
+                  }}
+                />
+                <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                <span className="relative z-10 inline-flex items-center gap-1.5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                  {opt.icon && <span>{opt.icon}</span>}
+                  <span>{opt.label}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Right Scroll Arrow (Fixed Footprint When Overflowing) */}
+      {hasOverflow && (
+        <button
+          type="button"
+          onClick={() => scrollByStep(1)}
+          disabled={!canScrollRight}
+          aria-label="Scroll options right"
+          className="relative z-20 h-8 w-8 shrink-0 rounded-full bg-black/85 hover:bg-black border border-white/25 text-sm font-black text-white flex items-center justify-center cursor-pointer shadow-lg transition active:scale-95 disabled:opacity-25 disabled:cursor-default"
+        >
+          ›
+        </button>
+      )}
+    </div>
+  );
+});
+
+/**
+ * Static Centered Provider Logo Pill Switcher:
+ * - ZERO outer track bar & ZERO horizontal scrolling off-screen!
+ * - All 4 logos sit centered left-to-right in their own individual armored pill boxes.
+ * - Selected logo smoothly expands noticeably larger than unselected logos!
  */
 const ProviderLogoBar = memo(function ProviderLogoBar({
   activeProvider,
@@ -750,144 +988,72 @@ const ProviderLogoBar = memo(function ProviderLogoBar({
   onSelectProvider: (provider: string) => void;
   appTheme: AppTheme;
 }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-
   const activeIdx = Math.max(
     0,
     PROVIDER_LOGO_CONFIG.findIndex((p) => p.id === activeProvider)
   );
 
-  const centerSelected = (instant = false) => {
-    const container = scrollRef.current;
-    const activeBtn = btnRefs.current[PROVIDER_LOGO_CONFIG[activeIdx].id];
-    if (!container || !activeBtn) return;
-    const targetLeft =
-      activeBtn.offsetLeft + activeBtn.offsetWidth / 2 - container.clientWidth / 2;
-    container.scrollTo({
-      left: Math.max(0, targetLeft),
-      behavior: instant ? "auto" : "smooth",
-    });
-  };
-
-  useEffect(() => {
-    const raf = window.requestAnimationFrame(() => centerSelected(false));
-    const onResize = () => centerSelected(true);
-    window.addEventListener("resize", onResize);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.removeEventListener("resize", onResize);
-    };
-  }, [activeIdx]);
-
-  const stepProvider = (delta: number) => {
-    const nextIdx =
-      (activeIdx + delta + PROVIDER_LOGO_CONFIG.length) %
-      PROVIDER_LOGO_CONFIG.length;
-    onSelectProvider(PROVIDER_LOGO_CONFIG[nextIdx].id);
-  };
-
   const activeRingClass =
     appTheme === "red"
-      ? "ring-2 ring-red-400/90 shadow-[0_0_20px_rgba(239,68,68,0.5)]"
+      ? "ring-2 ring-red-400/95 shadow-[0_0_26px_rgba(239,68,68,0.60)]"
       : appTheme === "midnight"
-        ? "ring-2 ring-sky-400/90 shadow-[0_0_20px_rgba(56,189,248,0.5)]"
+        ? "ring-2 ring-sky-400/95 shadow-[0_0_26px_rgba(56,189,248,0.60)]"
         : appTheme === "emerald"
-          ? "ring-2 ring-emerald-400/90 shadow-[0_0_20px_rgba(52,211,153,0.5)]"
+          ? "ring-2 ring-emerald-400/95 shadow-[0_0_26px_rgba(52,211,153,0.60)]"
           : appTheme === "amber"
-            ? "ring-2 ring-amber-400/90 shadow-[0_0_20px_rgba(251,191,36,0.5)]"
+            ? "ring-2 ring-amber-400/95 shadow-[0_0_26px_rgba(251,191,36,0.60)]"
             : appTheme === "cyan"
-              ? "ring-2 ring-cyan-400/90 shadow-[0_0_20px_rgba(34,211,238,0.5)]"
-              : "ring-2 ring-violet-400/90 shadow-[0_0_20px_rgba(139,92,246,0.5)]";
+              ? "ring-2 ring-cyan-400/95 shadow-[0_0_26px_rgba(34,211,238,0.60)]"
+              : "ring-2 ring-violet-400/95 shadow-[0_0_26px_rgba(139,92,246,0.60)]";
 
   return (
-    <div className="rabtv-idx-prov-track w-full max-w-4xl rounded-2xl border border-white/12 px-2 py-2 flex items-center gap-1.5 shadow-xl">
-      <div
-        className="rabtv-idx-prov-track-bg"
-        aria-hidden="true"
-        style={{ backgroundImage: `url(${IMG_IDX_PILL_TRACK})` }}
-      />
-
-      <button
-        type="button"
-        onClick={() => stepProvider(-1)}
-        aria-label="Previous streaming source"
-        className="relative z-10 h-9 w-8 shrink-0 rounded-xl bg-black/80 hover:bg-black border border-white/15 text-xs font-black text-white flex items-center justify-center cursor-pointer transition active:scale-95"
-      >
-        ‹
-      </button>
-
-      <div
-        ref={scrollRef}
-        className="rabtv-idx-prov-scroll relative z-10 flex-1 min-w-0 flex items-center gap-2.5 sm:gap-3 overflow-x-auto scrollbar-none py-1 px-1"
-      >
-        <div className="shrink-0 w-[34%] sm:w-[38%]" aria-hidden="true" />
-
-        {PROVIDER_LOGO_CONFIG.map((prov) => {
-          const isActive = prov.id === PROVIDER_LOGO_CONFIG[activeIdx].id;
-          return (
-            <button
-              key={prov.id}
-              ref={(el) => {
-                btnRefs.current[prov.id] = el;
+    <div className="rabtv-idx-prov-row" role="group" aria-label="Streaming Source Filter">
+      {PROVIDER_LOGO_CONFIG.map((prov, idx) => {
+        const isActive = idx === activeIdx;
+        return (
+          <button
+            key={prov.id}
+            type="button"
+            onClick={() => onSelectProvider(prov.id)}
+            title={prov.title}
+            aria-label={prov.label}
+            aria-pressed={isActive}
+            className={`rabtv-idx-prov-wrap flex items-center justify-center rounded-2xl p-1.5 sm:p-2 cursor-pointer focus:outline-none ${
+              isActive
+                ? `rabtv-idx-prov-wrap--active ${activeRingClass}`
+                : "rabtv-idx-prov-wrap--idle border border-white/15"
+            }`}
+          >
+            <span
+              className="rabtv-idx-prov-wrap-bg"
+              aria-hidden="true"
+              style={{
+                backgroundImage: `url(${
+                  isActive ? IMG_IDX_PILL_ACTIVE : IMG_IDX_PILL_INACTIVE
+                })`,
+                opacity: isActive ? 0.98 : 0.85,
               }}
-              type="button"
-              onClick={() => onSelectProvider(prov.id)}
-              title={prov.title}
-              aria-label={prov.label}
-              aria-pressed={isActive}
-              className={`rabtv-idx-prov-wrap shrink-0 flex items-center justify-center rounded-xl p-1.5 sm:p-2 cursor-pointer focus:outline-none ${
-                prov.isTriple
-                  ? "w-32 sm:w-40 h-12 sm:h-14"
-                  : "w-24 sm:w-32 h-12 sm:h-14"
-              } ${
-                isActive
-                  ? `scale-105 opacity-100 ${activeRingClass}`
-                  : "scale-95 opacity-75 hover:opacity-100 border border-white/15"
+            />
+            <span
+              className={`relative z-10 w-full h-full rounded-xl overflow-hidden flex items-center justify-center ${
+                prov.isTriple ? "bg-black/80" : "bg-black/65 px-2 py-1"
               }`}
             >
-              <span
-                className="rabtv-idx-prov-wrap-bg"
-                aria-hidden="true"
-                style={{
-                  backgroundImage: `url(${
-                    isActive ? IMG_IDX_PILL_ACTIVE : IMG_IDX_PILL_INACTIVE
-                  })`,
-                  opacity: isActive ? 0.98 : 0.85,
-                }}
+              <img
+                src={prov.logoUrl}
+                alt={prov.label}
+                loading="eager"
+                decoding="async"
+                className={
+                  prov.isTriple
+                    ? "w-full h-full object-cover object-center"
+                    : "max-h-full max-w-full w-auto h-auto object-contain drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
+                }
               />
-              <span
-                className={`relative z-10 w-full h-full rounded-lg overflow-hidden flex items-center justify-center ${
-                  prov.isTriple ? "bg-black/80" : "bg-black/65 px-2.5 py-1"
-                }`}
-              >
-                <img
-                  src={prov.logoUrl}
-                  alt={prov.label}
-                  loading="eager"
-                  decoding="async"
-                  className={
-                    prov.isTriple
-                      ? "w-full h-full object-cover object-center"
-                      : "max-h-full max-w-full w-auto h-auto object-contain drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
-                  }
-                />
-              </span>
-            </button>
-          );
-        })}
-
-        <div className="shrink-0 w-[34%] sm:w-[38%]" aria-hidden="true" />
-      </div>
-
-      <button
-        type="button"
-        onClick={() => stepProvider(1)}
-        aria-label="Next streaming source"
-        className="relative z-10 h-9 w-8 shrink-0 rounded-xl bg-black/80 hover:bg-black border border-white/15 text-xs font-black text-white flex items-center justify-center cursor-pointer transition active:scale-95"
-      >
-        ›
-      </button>
+            </span>
+          </button>
+        );
+      })}
     </div>
   );
 });
@@ -1368,9 +1534,9 @@ function Home() {
 
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const [jumpPageInput, setJumpPageInput] = useState<string>("");
   const [cardSize, setCardSize] = useState<CardSize>(() => getSavedCardSize());
-  const [canScrollDown, setCanScrollDown] = useState(false);
-  const [showScrollReminder, setShowScrollReminder] = useState(false);
+  const radioWasPlayingBeforePreviewRef = useRef<boolean>(false);
 
   const flashToast = useCallback((msg: string) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -1381,55 +1547,13 @@ function Home() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (radioWasPlayingBeforePreviewRef.current) {
+        radioWasPlayingBeforePreviewRef.current = false;
+      }
     };
   }, []);
 
-  useEffect(() => {
-    const checkVerticalScroll = () => {
-      const scrollTop = window.scrollY || document.documentElement.scrollTop;
-      const scrollHeight = document.documentElement.scrollHeight;
-      const clientHeight = window.innerHeight;
-      setCanScrollDown(scrollTop + clientHeight < scrollHeight - 100);
-    };
 
-    checkVerticalScroll();
-    window.addEventListener("scroll", checkVerticalScroll, { passive: true });
-    window.addEventListener("resize", checkVerticalScroll);
-
-    return () => {
-      window.removeEventListener("scroll", checkVerticalScroll);
-      window.removeEventListener("resize", checkVerticalScroll);
-    };
-  }, [items, loading]);
-
-  useEffect(() => {
-    let inactivityTimer: ReturnType<typeof setTimeout>;
-
-    const resetInactivityTimer = () => {
-      clearTimeout(inactivityTimer);
-      setShowScrollReminder(false);
-      if (canScrollDown) {
-        inactivityTimer = setTimeout(() => {
-          setShowScrollReminder(true);
-        }, 30000);
-      }
-    };
-
-    resetInactivityTimer();
-
-    window.addEventListener("scroll", resetInactivityTimer, { passive: true });
-    window.addEventListener("click", resetInactivityTimer);
-    window.addEventListener("keydown", resetInactivityTimer);
-    window.addEventListener("touchstart", resetInactivityTimer, { passive: true });
-
-    return () => {
-      clearTimeout(inactivityTimer);
-      window.removeEventListener("scroll", resetInactivityTimer);
-      window.removeEventListener("click", resetInactivityTimer);
-      window.removeEventListener("keydown", resetInactivityTimer);
-      window.removeEventListener("touchstart", resetInactivityTimer);
-    };
-  }, [canScrollDown]);
 
   const loadSavedListsAndTheme = useCallback(() => {
     try {
@@ -1539,19 +1663,19 @@ function Home() {
     };
   }, []);
 
-  // Escape closes any open interactive modal cleanly
+  // Escape closes any open interactive modal cleanly (resumes radio when dismissing Trailer & Info!)
   useEffect(() => {
     if (!movieNightOpen && !surpriseOpen && !previewItem) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (previewItem) setPreviewItem(null);
+        if (previewItem) handleCloseQuickPreview(true);
         else if (surpriseOpen) setSurpriseOpen(false);
         else if (movieNightOpen) setMovieNightOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [movieNightOpen, surpriseOpen, previewItem]);
+  }, [movieNightOpen, surpriseOpen, previewItem, handleCloseQuickPreview]);
 
   // Personalized Sports Carousel & Alerts
   useEffect(() => {
@@ -1850,9 +1974,36 @@ function Home() {
     [flashToast]
   );
 
-  // Quick-Peek & Official Trailer Modal Loader
+  const handleCloseQuickPreview = useCallback((resumeRadio = true) => {
+    setPreviewItem(null);
+    setShowTrailerFrame(false);
+    if (resumeRadio && radioWasPlayingBeforePreviewRef.current) {
+      radioWasPlayingBeforePreviewRef.current = false;
+      const userStillWantsRadio =
+        typeof window === "undefined" ||
+        localStorage.getItem("rabtv_bg_music_state") !== "paused";
+      if (userStillWantsRadio) {
+        bgAudio.play();
+        syncBackgroundRadioState(true);
+      }
+    } else if (!resumeRadio) {
+      radioWasPlayingBeforePreviewRef.current = false;
+    }
+  }, []);
+
+  // Quick-Peek & Official Trailer Modal Loader (Auto-pauses radio on open, auto-resumes on close!)
   const handleOpenQuickPreview = useCallback((item: MediaItem) => {
     tapClick();
+    if (typeof window !== "undefined") {
+      const musicPref = localStorage.getItem("rabtv_bg_music_state") || "playing";
+      if (musicPref === "playing") {
+        radioWasPlayingBeforePreviewRef.current = true;
+        bgAudio.pause();
+        syncBackgroundRadioState(false);
+      } else {
+        radioWasPlayingBeforePreviewRef.current = false;
+      }
+    }
     setPreviewItem(item);
     setPreviewMeta(null);
     setShowTrailerFrame(false);
@@ -2438,18 +2589,16 @@ function Home() {
       <style>{INDEX_OVERHAUL_STYLES}</style>
       <AppWallpaper />
       <div className="relative z-10 w-full box-border">
-        {/* Top Navigation Pill Bar (Non-colliding with __root.tsx sticky header across Portrait & Landscape!) */}
-        <div className="mb-3 sm:mb-4 mt-1 px-2.5 sm:px-5 py-2 bg-black/70 border-b border-white/10 shadow-lg">
+        {/* Top Navigation Bar (Clean Transparent Container — Zero Ugly Black Box, Zero Home Cut-Off!) */}
+        <div className="mb-3 sm:mb-4 mt-1 px-3 sm:px-6">
           <div className="mx-auto flex max-w-7xl items-center justify-center text-center">
-            <div className="w-full flex justify-center">
-              <ScrollPillBar
-                options={visibleNavTabs.map((tab) => ({ id: tab, label: tab }))}
-                activeId={activeTab}
-                onSelect={(id) => handleTabSelect(id as NavTab)}
-                appTheme={appTheme}
-                getPrimaryBgColor={getPrimaryBgColor}
-              />
-            </div>
+            <ArmoredPillRail
+              options={visibleNavTabs.map((tab) => ({ id: tab, label: tab }))}
+              activeId={activeTab}
+              onSelect={(id) => handleTabSelect(id as NavTab)}
+              isLowRam={isLowRam}
+              maxWidthClass="max-w-7xl"
+            />
           </div>
         </div>
 
@@ -3084,7 +3233,9 @@ function Home() {
           )}
 
           {/* ====================================================================
-              INTERACTIVE ACTION DECK (Zero Duplicates, Safe Inset Inside Metal End-Caps!)
+              UNIFIED INTERACTIVE ACTION DECK
+              All buttons share ONE consistent armored pill-button style, properly
+              sized and strictly centered inside the metal tray bay!
               ==================================================================== */}
           {activeTab !== "Sports On Demand" && (
             <section
@@ -3103,59 +3254,89 @@ function Home() {
                 </>
               )}
 
-              <div className="relative z-10 flex flex-col md:flex-row items-center justify-between gap-3">
-                {/* Studded Dual-Wrapper: Movie Night + Real Surprise Me Artwork */}
-                <div className="rabtv-dual-wrapper shrink-0">
-                  <div
-                    className="rabtv-wrap-bg"
-                    style={{ backgroundImage: `url(${BUTTON_WRAPPER_URL})` }}
+              <div
+                className={`relative z-10 w-full grid gap-2.5 sm:gap-4 ${
+                  remoteBranding.movieClubEnabled !== false && chatVisible
+                    ? "grid-cols-2 md:grid-cols-4"
+                    : remoteBranding.movieClubEnabled !== false || chatVisible
+                      ? "grid-cols-1 sm:grid-cols-3"
+                      : "grid-cols-2"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={openMovieNightModal}
+                  title="Build a curated 3-movie lineup by mood, era & runtime"
+                  className="rabtv-idx-pill-btn w-full h-12 sm:h-14 rounded-2xl px-4 text-xs sm:text-sm font-black text-white cursor-pointer flex items-center justify-center"
+                >
+                  <span
+                    className="rabtv-idx-pill-btn-bg"
                     aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_IDX_PILL_ACTIVE})` }}
                   />
-                  <button
-                    type="button"
-                    onClick={openMovieNightModal}
-                    className="rabtv-wrap-pill-btn font-black text-white bg-black/80 hover:bg-white/15 border border-white/25 cursor-pointer"
-                    title="Build a curated 3-movie lineup by mood, era & runtime"
-                  >
-                    <span>🍿 Movie Night</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void spinSurpriseMe("any")}
-                    aria-label="Surprise Me Roulette"
-                    title="Spin the Surprise Me Roulette for a random unwatched pick"
-                    className="rabtv-wrap-art-btn rabtv-wrap-art-btn--surprise"
-                  >
-                    <img
-                      src={REAL_SURPRISE_ME_BTN_URL}
-                      alt="Surprise Me"
-                      decoding="async"
-                    />
-                  </button>
-                </div>
+                  <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                  <span className="relative z-10 inline-flex items-center gap-2 whitespace-nowrap drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                    <span>🍿</span>
+                    <span>Movie Night</span>
+                  </span>
+                </button>
 
-                {/* Community & Messenger Quick Buttons (Zero Redundancy) */}
-                {(remoteBranding.movieClubEnabled !== false || chatVisible) && (
-                  <div className="flex flex-wrap items-center justify-center md:justify-end gap-2">
-                    {remoteBranding.movieClubEnabled !== false && (
-                      <button
-                        type="button"
-                        onClick={() => navigate({ to: "/community" as any })}
-                        className={`rounded-xl px-4 py-2 text-xs font-black text-white cursor-pointer transition hover:scale-105 ${themeStyles.btnActive}`}
-                      >
-                        🎬 Movie Club
-                      </button>
-                    )}
-                    {chatVisible && (
-                      <button
-                        type="button"
-                        onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
-                        className="rounded-xl border border-cyan-400/45 bg-black/80 hover:bg-cyan-950/75 px-4 py-2 text-xs font-black text-cyan-200 cursor-pointer transition hover:scale-105"
-                      >
-                        💬 Messenger
-                      </button>
-                    )}
-                  </div>
+                <button
+                  type="button"
+                  onClick={() => void spinSurpriseMe("any")}
+                  title="Spin the Surprise Me Roulette for a random unwatched pick"
+                  className="rabtv-idx-pill-btn w-full h-12 sm:h-14 rounded-2xl px-4 text-xs sm:text-sm font-black text-white cursor-pointer flex items-center justify-center"
+                >
+                  <span
+                    className="rabtv-idx-pill-btn-bg"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_IDX_PILL_INACTIVE})` }}
+                  />
+                  <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                  <span className="relative z-10 inline-flex items-center gap-2 whitespace-nowrap drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                    <span>🎲</span>
+                    <span>Surprise Me</span>
+                  </span>
+                </button>
+
+                {remoteBranding.movieClubEnabled !== false && (
+                  <button
+                    type="button"
+                    onClick={() => navigate({ to: "/community" as any })}
+                    title="Open RABBiT TV Movie Club community"
+                    className="rabtv-idx-pill-btn w-full h-12 sm:h-14 rounded-2xl px-4 text-xs sm:text-sm font-black text-white cursor-pointer flex items-center justify-center"
+                  >
+                    <span
+                      className="rabtv-idx-pill-btn-bg"
+                      aria-hidden="true"
+                      style={{ backgroundImage: `url(${IMG_IDX_PILL_INACTIVE})` }}
+                    />
+                    <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                    <span className="relative z-10 inline-flex items-center gap-2 whitespace-nowrap drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                      <span>🎬</span>
+                      <span>Movie Club</span>
+                    </span>
+                  </button>
+                )}
+
+                {chatVisible && (
+                  <button
+                    type="button"
+                    onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
+                    title="Open Watch Buddy Messenger"
+                    className="rabtv-idx-pill-btn w-full h-12 sm:h-14 rounded-2xl px-4 text-xs sm:text-sm font-black text-white cursor-pointer flex items-center justify-center"
+                  >
+                    <span
+                      className="rabtv-idx-pill-btn-bg"
+                      aria-hidden="true"
+                      style={{ backgroundImage: `url(${IMG_IDX_PILL_INACTIVE})` }}
+                    />
+                    <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                    <span className="relative z-10 inline-flex items-center gap-2 whitespace-nowrap drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                      <span>💬</span>
+                      <span>Messenger</span>
+                    </span>
+                  </button>
                 )}
               </div>
             </section>
@@ -3188,7 +3369,8 @@ function Home() {
                 </button>
               </div>
 
-              <div className="flex items-stretch gap-3 overflow-x-auto scrollbar-none pb-1.5">
+              <div className="w-full overflow-x-auto scrollbar-none pb-1.5">
+                <div className="w-max min-w-full flex items-stretch justify-center gap-3 px-1">
                 {inProgressHistory.slice(0, 12).map((h: any) => {
                   const pct = Math.max(4, Math.min(99, Number(h.progressPercent) || 12));
                   return (
@@ -3203,7 +3385,7 @@ function Home() {
                           src={h.image}
                           alt={h.title}
                           loading="lazy"
-                          className="h-full w-full object-cover object-center group-hover:scale-105 transition duration-300"
+                          className="h-full w-full object-fill object-center group-hover:scale-[1.03] transition duration-300"
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-transparent" />
                         <span className="absolute top-2 right-2 rounded-full bg-black/80 border border-white/20 px-2 py-0.5 text-[9.5px] font-black text-white tabular-nums">
@@ -3228,6 +3410,7 @@ function Home() {
                     </Link>
                   );
                 })}
+                </div>
               </div>
             </section>
           )}
@@ -3321,52 +3504,45 @@ function Home() {
               </section>
             )}
 
-          {/* GENRES, INTERACTIVE MOOD PRESETS & CENTERED PROVIDER LOGO BAR */}
+          {/* GENRES, ARMORED MOOD PRESETS TRACK & STATIC CENTERED SCALING PROVIDERS */}
           {activeTab !== "My List" && activeTab !== "Sports On Demand" && (
             <section className="space-y-3 flex flex-col items-center justify-center text-center w-full">
-              {/* Genre Scroll Bar */}
+              {/* Genre Armored Pill Rail (Zero Cut-Off!) */}
               <div className="flex justify-center w-full">
-                <div className="w-full max-w-4xl flex justify-center">
-                  <ScrollPillBar
-                    options={genreCategories.map((genre) => ({ id: genre, label: genre }))}
-                    activeId={selectedGenre}
-                    onSelect={(id) => {
-                      setMoodPreset("none");
-                      setSelectedGenre(id);
-                    }}
-                    appTheme={appTheme}
-                    getPrimaryBgColor={getPrimaryBgColor}
-                  />
-                </div>
+                <ArmoredPillRail
+                  options={genreCategories.map((genre) => ({ id: genre, label: genre }))}
+                  activeId={selectedGenre}
+                  onSelect={(id) => {
+                    tapClick();
+                    setMoodPreset("none");
+                    setSelectedGenre(id);
+                  }}
+                  isLowRam={isLowRam}
+                  maxWidthClass="max-w-5xl"
+                />
               </div>
 
-              {/* New Interactive Mood & Era Quick-Vibe Chips */}
-              <div className="flex flex-wrap items-center justify-center gap-1.5 w-full max-w-4xl">
-                {MOOD_PRESETS.map((m) => {
-                  const active = moodPreset === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        tapClick();
-                        setMoodPreset(active && m.id !== "none" ? "none" : m.id);
-                      }}
-                      title={m.description}
-                      className={`rounded-full border px-3 py-1.5 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition ${
-                        active
-                          ? `${themeStyles.btnActive} border-transparent`
-                          : "bg-black/70 border-white/15 text-zinc-200 hover:border-white/40 hover:text-white"
-                      }`}
-                    >
-                      <span>{m.icon}</span>
-                      <span>{m.label}</span>
-                    </button>
-                  );
-                })}
+              {/* Mood & Era Quick-Vibe Bar Inside Custom Armored Pill Track Wrapper + Pill Button Wrappers */}
+              <div className="flex justify-center w-full">
+                <ArmoredPillRail
+                  options={MOOD_PRESETS.map((m) => ({
+                    id: m.id,
+                    label: m.label,
+                    icon: m.icon,
+                    title: m.description,
+                  }))}
+                  activeId={moodPreset}
+                  onSelect={(id) => {
+                    tapClick();
+                    const picked = id as MoodPresetId;
+                    setMoodPreset(moodPreset === picked && picked !== "none" ? "none" : picked);
+                  }}
+                  isLowRam={isLowRam}
+                  maxWidthClass="max-w-5xl"
+                />
               </div>
 
-              {/* Centered Provider Logo Switcher */}
+              {/* Static Centered Provider Logo Pills (No Track Bar, Smooth Zoom on Selected!) */}
               <div className="flex justify-center w-full">
                 <ProviderLogoBar
                   activeProvider={providerFilter}
@@ -3459,9 +3635,9 @@ function Home() {
                 />
               )}
 
-              {/* Catalog Header + Unclipped Filter / Sort / S-M-L Toolbar Safely Inside Vault Bay */}
+              {/* Catalog Header + Unclipped Filter / Sort / S-M-L Toolbar Safely Cleared of Vault Corner Art */}
               <div className="relative z-10 flex flex-col gap-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-10">
                   <div className="flex items-baseline gap-2 flex-wrap text-left min-w-0">
                     <h3 className="text-base sm:text-xl font-black text-white truncate">
                       {activeTab === "My List"
@@ -3597,34 +3773,7 @@ function Home() {
             </section>
           )}
 
-          {/* Scroll Reminder */}
-          {canScrollDown && showScrollReminder && (
-            <div
-              className="fixed bottom-4 left-0 right-0 z-50 flex items-center justify-center pointer-events-none animate-flash-twice"
-              onAnimationEnd={() => setShowScrollReminder(false)}
-            >
-              <style>{`
-                @keyframes flashTwice {
-                  0% { opacity: 0; }
-                  25% { opacity: 1; }
-                  50% { opacity: 0; }
-                  75% { opacity: 1; }
-                  100% { opacity: 0; }
-                }
-                .animate-flash-twice {
-                  animation: flashTwice 8s ease-in-out forwards;
-                }
-              `}</style>
-              <div className="flex flex-col items-center gap-0.5 bg-black/40 backdrop-blur-md px-4 py-2 rounded-xl border border-white/10 shadow-2xl">
-                <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-white">
-                  More Content Below
-                </span>
-                <span className={`text-xl font-black ${getThemeArrowColor(appTheme)}`}>
-                  ⌄
-                </span>
-              </div>
-            </div>
-          )}
+
 
           {/* Suggested For You Shelf on My List */}
           {activeTab === "My List" && suggestedItems.length > 0 && (
@@ -3658,39 +3807,153 @@ function Home() {
             </section>
           )}
 
-          {/* Pagination Deck */}
+          {/* Custom Armored Pagination Deck with Custom Button Wrappers & Jump to Page */}
           {activeTab !== "My List" && activeTab !== "Sports On Demand" && totalPages > 1 && (
-            <div
-              className={`flex flex-wrap items-center justify-center gap-3 rounded-2xl bg-gradient-to-r ${themeStyles.cardGradient} border ${themeStyles.borderGlow} p-3 w-full max-w-md shadow-xl`}
+            <section
+              aria-label="Catalog Pagination"
+              className={`rabtv-idx-tray ${
+                isLowRam ? "" : "rabtv-idx-tray--rich"
+              } w-full max-w-3xl`}
             >
-              <button
-                type="button"
-                onClick={() => {
-                  setPage((prev) => Math.max(1, prev - 1));
-                  window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
-                }}
-                disabled={page <= 1 || loading || loadingMood}
-                className="rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
-              >
-                ◀ Previous
-              </button>
+              {!isLowRam && (
+                <>
+                  <div
+                    className="rabtv-idx-plate-art"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_IDX_TOP_TRAY})` }}
+                  />
+                  <div className="rabtv-idx-plate-scrim" aria-hidden="true" />
+                </>
+              )}
 
-              <span className={`text-xs font-black tabular-nums ${themeStyles.accentText}`}>
-                Page {page} of {totalPages}
-              </span>
+              <div className="relative z-10 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+                {/* Custom Armored Previous Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    tapClick();
+                    setPage((prev) => Math.max(1, prev - 1));
+                    window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+                  }}
+                  disabled={page <= 1 || loading || loadingMood}
+                  className="rabtv-idx-pill-btn rounded-xl px-4 py-2 text-xs font-black text-white disabled:opacity-40 cursor-pointer"
+                >
+                  <span
+                    className="rabtv-idx-pill-btn-bg"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_IDX_PILL_INACTIVE})` }}
+                  />
+                  <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                  <span className="relative z-10 whitespace-nowrap drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                    ◀ Previous
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setPage((prev) => Math.min(totalPages, prev + 1));
-                  window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
-                }}
-                disabled={page >= totalPages || loading || loadingMood}
-                className={`rounded-xl ${themeStyles.btnActive} px-3.5 py-2 text-xs font-bold shadow transition disabled:opacity-40 cursor-pointer`}
-              >
-                Next ▶
-              </button>
-            </div>
+                {/* Page Indicator */}
+                <span className={`rounded-xl bg-black/75 border border-white/15 px-3 py-1.5 text-xs font-black tabular-nums ${themeStyles.accentText}`}>
+                  Page {page} of {totalPages}
+                </span>
+
+                {/* Custom Armored Next Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    tapClick();
+                    setPage((prev) => Math.min(totalPages, prev + 1));
+                    window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+                  }}
+                  disabled={page >= totalPages || loading || loadingMood}
+                  className="rabtv-idx-pill-btn rounded-xl px-4 py-2 text-xs font-black text-white disabled:opacity-40 cursor-pointer"
+                >
+                  <span
+                    className="rabtv-idx-pill-btn-bg"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_IDX_PILL_ACTIVE})` }}
+                  />
+                  <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                  <span className="relative z-10 whitespace-nowrap drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                    Next ▶
+                  </span>
+                </button>
+
+                {/* Jump to Page (1-Tap Dropdown + Quick Number Input for Any Page!) */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const parsed = parseInt(jumpPageInput, 10);
+                    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= totalPages) {
+                      tapClick();
+                      setPage(parsed);
+                      setJumpPageInput("");
+                      window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+                    }
+                  }}
+                  className="flex items-center gap-1.5 pl-1 sm:pl-2 sm:border-l border-white/15"
+                >
+                  <label htmlFor="rabtv-jump-page" className="text-[10.5px] font-extrabold text-zinc-300 whitespace-nowrap">
+                    Jump:
+                  </label>
+                  {totalPages <= 30 ? (
+                    <div className="rabtv-idx-pill-btn rounded-xl inline-flex items-center">
+                      <span
+                        className="rabtv-idx-pill-btn-bg"
+                        aria-hidden="true"
+                        style={{ backgroundImage: `url(${IMG_IDX_PILL_INACTIVE})` }}
+                      />
+                      <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                      <select
+                        id="rabtv-jump-page"
+                        value={page}
+                        disabled={loading || loadingMood}
+                        onChange={(e) => {
+                          const target = parseInt(e.target.value, 10);
+                          if (Number.isFinite(target) && target >= 1 && target <= totalPages) {
+                            tapClick();
+                            setPage(target);
+                            window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+                          }
+                        }}
+                        className="relative z-10 h-9 bg-transparent px-3 text-xs font-black text-white focus:outline-none cursor-pointer"
+                      >
+                        {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pNum) => (
+                          <option key={pNum} value={pNum} className="bg-zinc-950 text-white">
+                            Page {pNum}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <>
+                      <input
+                        id="rabtv-jump-page"
+                        type="number"
+                        min={1}
+                        max={totalPages}
+                        value={jumpPageInput}
+                        onChange={(e) => setJumpPageInput(e.target.value)}
+                        placeholder={`1–${totalPages}`}
+                        className="w-16 h-9 rounded-xl border border-white/20 bg-black/85 px-2 text-center text-xs font-black text-white placeholder-zinc-400 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={loading || loadingMood}
+                        className="rabtv-idx-pill-btn rounded-xl px-3 py-2 text-xs font-black text-white disabled:opacity-40 cursor-pointer"
+                      >
+                        <span
+                          className="rabtv-idx-pill-btn-bg"
+                          aria-hidden="true"
+                          style={{ backgroundImage: `url(${IMG_IDX_PILL_ACTIVE})` }}
+                        />
+                        <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                        <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                          Go
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </form>
+              </div>
+            </section>
           )}
 
           <div className="pt-4 pb-4 text-center">
@@ -4172,7 +4435,7 @@ function Home() {
             role="dialog"
             aria-modal="true"
             aria-label={previewItem.title}
-            onClick={() => setPreviewItem(null)}
+            onClick={() => handleCloseQuickPreview(true)}
           >
             <style>{INDEX_OVERHAUL_STYLES}</style>
             <div
@@ -4228,7 +4491,7 @@ function Home() {
 
                 <button
                   type="button"
-                  onClick={() => setPreviewItem(null)}
+                  onClick={() => handleCloseQuickPreview(true)}
                   aria-label="Close Preview"
                   className="absolute top-3 right-3 h-8 w-8 rounded-full bg-black/80 hover:bg-black border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
                 >
@@ -4294,7 +4557,7 @@ function Home() {
                   <Link
                     to="/details"
                     search={getDetailsSearch(previewItem)}
-                    onClick={() => setPreviewItem(null)}
+                    onClick={() => handleCloseQuickPreview(false)}
                     className={`flex-1 rounded-xl py-2.5 px-4 text-center text-xs font-black uppercase text-white ${themeStyles.btnActive}`}
                   >
                     ▶ Watch Full Title
