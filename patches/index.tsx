@@ -227,6 +227,12 @@ const IMG_IDX_SECTION_BANNER =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-section-banner.jpg";
 const IMG_IDX_PLAY_BTN =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg";
+const IMG_IDX_DETAILS_PANEL_BG =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-details-panel-background.jpg";
+const IMG_IDX_BTN_IDLE =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-idle.jpg";
+const IMG_IDX_BTN_ACTIVE =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-active.jpg";
 
 const PROVIDER_LOGO_CONFIG: {
   id: (typeof providerCategories)[number];
@@ -388,56 +394,120 @@ const INDEX_OVERHAUL_STYLES = `
   }
 
   /* ==========================================================================
-     VIEWPORT-LOCKED PRISTINE HERO STAGE + ATTACHED BOTTOM INFO WRAPPER
-     Strict Rule: ZERO overlays, ratings, text, badges, or controls on banner art!
+     TWO COMPLETELY SEPARATE VIEWPORT-LOCKED WRAPPERS:
+     1) .rabtv-idx-hero-banner-wrap — Standalone Full-Height Pristine Featured Banner
+        - 100% Width & Full Viewport-Scaled Height (never shrunk by info below!)
+        - Image fills 100% width x 100% height (`object-fit: fill`) — ZERO cutoff!
+        - ZERO text, ratings, gradients, icons, or buttons overlaid on top!
+     2) .rabtv-idx-hero-info-wrap — Separate Custom-Armored Media Info Wrapper
+        - Backed by custom `rabbit-tv-details-panel-background.jpg` asset
+        - Theme hue-shifted + generous safe-zone padding inside the armored frame
      ========================================================================== */
-  .rabtv-idx-hero-shell {
-    position: relative;
+  .rabtv-idx-hero-stack {
     width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: clamp(10px, 1.8vw, 16px);
     box-sizing: border-box;
-    border-radius: clamp(20px, 3vw, 28px);
-    overflow: hidden;
-    background: var(--idx-bg-base);
-    border: 1.5px solid var(--idx-border-accent);
-    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.88), var(--idx-glow);
-    contain: layout paint;
   }
-  .rabtv-idx-hero-media {
+
+  /* WRAPPER 1: Standalone Full-Height Pristine Featured Cover Art Banner */
+  .rabtv-idx-hero-banner-wrap {
     position: relative;
     display: block;
     width: 100%;
-    aspect-ratio: 16 / 9;
-    min-height: clamp(200px, 48vw, 340px);
-    max-height: min(56dvh, 520px);
-    background: #000;
+    height: clamp(460px, 72dvh, 760px);
+    box-sizing: border-box;
+    border-radius: clamp(20px, 2.8vw, 28px);
     overflow: hidden;
+    background: #000;
+    border: 2px solid var(--idx-border-accent);
+    box-shadow: 0 24px 68px rgba(0, 0, 0, 0.92), var(--idx-glow);
+    contain: layout paint;
   }
-  .rabtv-idx-hero-media img {
+  .rabtv-idx-hero-banner-wrap > img,
+  .rabtv-idx-hero-banner-img {
     display: block;
     width: 100%;
     height: 100%;
-    object-fit: cover;
-    object-position: center 22%;
+    object-fit: fill;
+    object-position: center center;
   }
-  /* Dedicated Attached Bottom Wrapper — Holds ALL Info, Rating, Controls & Buttons */
-  .rabtv-idx-hero-footer {
+  /* Landscape Phones, Tablets, PC, Xbox, PS5 & TVs — consistent full viewport height below header */
+  @media (min-width: 640px) and (max-height: 540px) {
+    .rabtv-idx-hero-banner-wrap {
+      height: clamp(270px, 78dvh, 480px);
+    }
+  }
+  @media (min-width: 1024px) {
+    .rabtv-idx-hero-banner-wrap {
+      height: clamp(500px, 72dvh, 780px);
+    }
+  }
+
+  /* WRAPPER 2: Separate Custom-Armored Details & Controls Wrapper (Attached Below Banner) */
+  .rabtv-idx-hero-info-wrap {
     position: relative;
     width: 100%;
     box-sizing: border-box;
-    padding: clamp(14px, 2.6vw, 24px) clamp(16px, 3.2vw, 28px);
-    background: linear-gradient(180deg, var(--idx-bg-elevated) 0%, var(--idx-bg-base) 100%);
-    border-top: 1.5px solid var(--idx-border-subtle);
+    border-radius: clamp(20px, 2.8vw, 26px);
+    overflow: hidden;
+    background: var(--idx-bg-base);
+    border: 1.5px solid var(--idx-border-subtle);
+    padding: clamp(18px, 3vw, 26px) clamp(18px, 3.6vw, 32px);
+    contain: layout paint;
   }
-  /* Short Phone Landscape Guard (max-height <= 500px): keep banner + wrapper proportional */
-  @media (min-width: 640px) and (max-height: 500px) {
-    .rabtv-idx-hero-media {
-      aspect-ratio: auto;
-      min-height: 165px;
-      height: clamp(175px, 48dvh, 235px);
-    }
-    .rabtv-idx-hero-footer {
-      padding: 12px 18px;
-    }
+  .rabtv-idx-hero-info-wrap--rich {
+    border-color: transparent;
+    padding: clamp(24px, 4.4vw, 38px) clamp(24px, 6.2%, 56px);
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.88), var(--idx-glow);
+  }
+  .rabtv-idx-hero-info-bg {
+    position: absolute;
+    inset: 0;
+    background-size: 100% 100%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    opacity: 0.92;
+    filter: var(--rabtv-idx-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rabtv-idx-hero-info-scrim {
+    position: absolute;
+    inset: 12px 16px;
+    border-radius: 16px;
+    background: var(--idx-bg-base);
+    opacity: 0.68;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  /* Custom Armored Action Buttons Inside Info Wrapper */
+  .rabtv-idx-art-btn {
+    position: relative;
+    overflow: hidden;
+    background: var(--idx-bg-base);
+    border: 0 !important;
+    contain: layout paint;
+    transition: transform 140ms ease;
+  }
+  .rabtv-idx-art-btn:hover:not(:disabled) { transform: scale(1.03); }
+  .rabtv-idx-art-btn:active:not(:disabled) { transform: scale(0.97); }
+  .rabtv-idx-art-btn-bg {
+    position: absolute;
+    inset: 0;
+    background-size: 100% 100%;
+    filter: var(--rabtv-idx-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rabtv-idx-art-btn-scrim {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse 78% 72% at 50% 50%, rgba(0, 0, 0, 0.34) 0%, transparent 100%);
+    pointer-events: none;
+    z-index: 1;
   }
 
   /* Armored Theme-Synced Action Tray (Generous Inset Padding Past Bolted End-Caps!) */
@@ -934,7 +1004,7 @@ export function MediaCard({
           <img
             src={item.image}
             alt={item.title}
-            className="w-full h-full object-cover object-center transition group-hover:scale-105"
+            className="w-full h-full object-fill object-center transition group-hover:scale-[1.03]"
             loading="lazy"
           />
           <CoverArtStatusTint
@@ -984,7 +1054,7 @@ export function MediaCard({
         <img
           src={item.image}
           alt={item.title}
-          className="w-full h-full object-cover object-center transition group-hover:scale-105"
+          className="w-full h-full object-fill object-center transition group-hover:scale-[1.03]"
           loading="lazy"
         />
         <CoverArtStatusTint
@@ -2469,445 +2539,546 @@ function Home() {
           )}
 
           {/* ====================================================================
-              PRISTINE UNOBSTRUCTED HERO BANNER + ATTACHED BOTTOM INFO WRAPPER
-              Strict Rule: NOTHING is placed on top of the featured banner image!
-              All metadata, ratings, descriptions, controls & buttons sit cleanly
-              inside the attached bottom wrapper below the banner.
+              WRAPPER 1 (FULL-SIZE PRISTINE HERO BANNER) +
+              WRAPPER 2 (SEPARATE CUSTOM-ARMORED INFO & CONTROLS WRAPPER)
+              - Banner wrapper has ZERO overlays, ZERO height shrinkage, and
+                100% width x 100% height image fill (`object-fill`) on every device!
+              - Details wrapper sits completely separate below with custom
+                `rabbit-tv-details-panel-background.jpg` artwork & armored buttons!
               ==================================================================== */}
           {activeSlide ? (
-            <section className="rabtv-idx-hero-shell w-full">
+            <div className="rabtv-idx-hero-stack">
               {activeSlide.kind === "media" ? (
                 <>
-                  {/* 100% CLEAN, PRISTINE BANNER IMAGE (Zero Overlays, Zero Text, Zero Buttons!) */}
-                  <Link
-                    to="/details"
-                    search={getDetailsSearch(activeSlide.item)}
-                    onClick={() =>
-                      recordSportsFromTitle(
-                        `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
-                        1.5
-                      )
-                    }
-                    className="rabtv-idx-hero-media group focus:outline-none"
-                    aria-label={`Watch ${activeSlide.item.title}`}
-                  >
-                    <img
-                      src={getHeroBackdropUrl(activeSlide.item)}
-                      alt={activeSlide.item.title}
-                      className="transition duration-500 group-hover:scale-[1.02]"
-                    />
-                  </Link>
+                  {/* WRAPPER 1: STANDALONE FULL-SIZE PRISTINE HERO BANNER (ZERO OVERLAYS!) */}
+                  <section className="w-full" aria-label="Featured Cover Art">
+                    <Link
+                      to="/details"
+                      search={getDetailsSearch(activeSlide.item)}
+                      onClick={() =>
+                        recordSportsFromTitle(
+                          `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
+                          1.5
+                        )
+                      }
+                      className="rabtv-idx-hero-banner-wrap group focus:outline-none"
+                      aria-label={`Watch ${activeSlide.item.title}`}
+                    >
+                      <img
+                        src={getHeroBackdropUrl(activeSlide.item)}
+                        alt={activeSlide.item.title}
+                        className="rabtv-idx-hero-banner-img"
+                      />
+                    </Link>
+                  </section>
 
-                  {/* ATTACHED BOTTOM INFO & CONTROLS WRAPPER */}
-                  <div className="rabtv-idx-hero-footer space-y-3 text-left">
-                    {/* Row 1: Metadata Badges Left + Carousel Controls Right */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                        <span
-                          className={`rounded-full border border-white/20 bg-black/75 px-3 py-1 text-[10px] font-black uppercase tracking-[0.18em] ${themeStyles.accentText}`}
-                        >
-                          ★ Featured • {activeSlide.item.genre ?? "Entertainment"}
-                        </span>
-                        {activeSlide.item.rating && (
-                          <span className="rounded-full border border-yellow-400/45 bg-black/75 px-2.5 py-1 text-[10.5px] font-black text-yellow-300">
-                            ⭐ {activeSlide.item.rating}
+                  {/* WRAPPER 2: SEPARATE CUSTOM-ARMORED INFO & CONTROLS WRAPPER */}
+                  <section
+                    aria-label="Featured Title Details"
+                    className={`rabtv-idx-hero-info-wrap ${
+                      isLowRam ? "" : "rabtv-idx-hero-info-wrap--rich"
+                    }`}
+                  >
+                    {!isLowRam && (
+                      <>
+                        <div
+                          className="rabtv-idx-hero-info-bg"
+                          aria-hidden="true"
+                          style={{ backgroundImage: `url(${IMG_IDX_DETAILS_PANEL_BG})` }}
+                        />
+                        <div className="rabtv-idx-hero-info-scrim" aria-hidden="true" />
+                      </>
+                    )}
+
+                    <div className="relative z-10 space-y-3 text-left">
+                      {/* Row 1: Metadata Badges Left + Carousel Controls Right */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span
+                            className={`rounded-full border border-white/20 bg-black/80 px-3 py-1 text-[10px] font-black uppercase tracking-[0.18em] ${themeStyles.accentText}`}
+                          >
+                            ★ Featured • {activeSlide.item.genre ?? "Entertainment"}
                           </span>
-                        )}
-                        {activeSlide.item.year && (
-                          <span className="rounded-full border border-white/15 bg-black/70 px-2.5 py-1 text-[10.5px] font-bold text-slate-200 tabular-nums">
-                            {activeSlide.item.year}
-                          </span>
+                          {activeSlide.item.rating && (
+                            <span className="rounded-full border border-yellow-400/45 bg-black/80 px-2.5 py-1 text-[10.5px] font-black text-yellow-300">
+                              ⭐ {activeSlide.item.rating}
+                            </span>
+                          )}
+                          {activeSlide.item.year && (
+                            <span className="rounded-full border border-white/15 bg-black/75 px-2.5 py-1 text-[10.5px] font-bold text-slate-200 tabular-nums">
+                              {activeSlide.item.year}
+                            </span>
+                          )}
+                        </div>
+
+                        {carouselSlides.length > 1 && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={heroPaused ? "Resume hero slideshow" : "Pause hero slideshow"}
+                              onClick={() => setHeroPaused((p) => !p)}
+                              className="h-8 w-8 rounded-full bg-black/80 hover:bg-white/15 border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                              title={heroPaused ? "Resume auto-cycle" : "Pause auto-cycle"}
+                            >
+                              {heroPaused ? "▶" : "❚❚"}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Previous featured slide"
+                              onClick={() =>
+                                setCurrentHeroIndex(
+                                  (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
+                                )
+                              }
+                              className="h-8 w-8 rounded-full bg-black/80 hover:bg-white/15 border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            >
+                              ◀
+                            </button>
+                            <span className="rounded-full bg-black/80 border border-white/20 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
+                              {safeHeroIndex + 1} / {carouselSlides.length}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Next featured slide"
+                              onClick={() =>
+                                setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
+                              }
+                              className="h-8 w-8 rounded-full bg-black/80 hover:bg-white/15 border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            >
+                              ▶
+                            </button>
+                          </div>
                         )}
                       </div>
 
-                      {carouselSlides.length > 1 && (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            aria-label={heroPaused ? "Resume hero slideshow" : "Pause hero slideshow"}
-                            onClick={() => setHeroPaused((p) => !p)}
-                            className="h-8 w-8 rounded-full bg-black/75 hover:bg-white/15 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                            title={heroPaused ? "Resume auto-cycle" : "Pause auto-cycle"}
-                          >
-                            {heroPaused ? "▶" : "❚❚"}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="Previous featured slide"
+                      {/* Row 2: Title & Description */}
+                      <div className="space-y-1">
+                        <h2 className="text-xl sm:text-3xl lg:text-4xl font-black text-white leading-tight line-clamp-2 drop-shadow">
+                          {activeSlide.item.title}
+                        </h2>
+                        {activeSlide.item.description && (
+                          <p className="text-xs sm:text-sm leading-relaxed text-slate-200 line-clamp-3 max-w-4xl">
+                            {activeSlide.item.description}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Row 3: Custom Armored Action Buttons + Slide Jump Dots */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            to="/details"
+                            search={getDetailsSearch(activeSlide.item)}
                             onClick={() =>
-                              setCurrentHeroIndex(
-                                (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
+                              recordSportsFromTitle(
+                                `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
+                                1.5
                               )
                             }
-                            className="h-8 w-8 rounded-full bg-black/75 hover:bg-white/15 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            className={`rabtv-idx-art-btn inline-flex items-center justify-center gap-2 rounded-2xl px-6 sm:px-7 ${
+                              largeButtons ? "py-3 text-sm" : "py-2.5 text-xs sm:text-sm"
+                            } font-black uppercase tracking-wider text-white`}
                           >
-                            ◀
-                          </button>
-                          <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
-                            {safeHeroIndex + 1} / {carouselSlides.length}
-                          </span>
+                            <span
+                              className="rabtv-idx-art-btn-bg"
+                              aria-hidden="true"
+                              style={{ backgroundImage: `url(${IMG_IDX_PLAY_BTN})` }}
+                            />
+                            <span className="rabtv-idx-art-btn-scrim" aria-hidden="true" />
+                            <span className="relative z-10 inline-flex items-center gap-1.5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                              <span>▶</span>
+                              <span>Watch Now</span>
+                            </span>
+                          </Link>
+
                           <button
                             type="button"
-                            aria-label="Next featured slide"
-                            onClick={() =>
-                              setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
-                            }
-                            className="h-8 w-8 rounded-full bg-black/75 hover:bg-white/15 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            onClick={() => handleOpenQuickPreview(activeSlide.item)}
+                            className={`rabtv-idx-art-btn inline-flex items-center justify-center gap-1.5 rounded-2xl px-5 ${
+                              largeButtons ? "py-3 text-sm" : "py-2.5 text-xs sm:text-sm"
+                            } font-extrabold text-white cursor-pointer`}
                           >
-                            ▶
+                            <span
+                              className="rabtv-idx-art-btn-bg"
+                              aria-hidden="true"
+                              style={{ backgroundImage: `url(${IMG_IDX_BTN_IDLE})` }}
+                            />
+                            <span className="rabtv-idx-art-btn-scrim" aria-hidden="true" />
+                            <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                              🎬 Trailer &amp; Info
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleQuickToggleList(activeSlide.item)}
+                            className={`rabtv-idx-art-btn inline-flex items-center justify-center gap-1.5 rounded-2xl px-5 ${
+                              largeButtons ? "py-3 text-sm" : "py-2.5 text-xs sm:text-sm"
+                            } font-extrabold text-white cursor-pointer`}
+                          >
+                            <span
+                              className="rabtv-idx-art-btn-bg"
+                              aria-hidden="true"
+                              style={{
+                                backgroundImage: `url(${
+                                  myListIdSet.has(String(activeSlide.item.id).replace(/^(movie|tv)-/i, ""))
+                                    ? IMG_IDX_BTN_ACTIVE
+                                    : IMG_IDX_BTN_IDLE
+                                })`,
+                              }}
+                            />
+                            <span className="rabtv-idx-art-btn-scrim" aria-hidden="true" />
+                            <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                              {myListIdSet.has(String(activeSlide.item.id).replace(/^(movie|tv)-/i, ""))
+                                ? "✓ In My List"
+                                : "+ My List"}
+                            </span>
                           </button>
                         </div>
-                      )}
-                    </div>
 
-                    {/* Row 2: Title & Description */}
-                    <div className="space-y-1">
-                      <h2 className="text-xl sm:text-3xl lg:text-4xl font-black text-white leading-tight line-clamp-2">
-                        {activeSlide.item.title}
-                      </h2>
-                      {activeSlide.item.description && (
-                        <p className="text-xs sm:text-sm leading-relaxed text-slate-300 line-clamp-2 sm:line-clamp-3 max-w-4xl">
-                          {activeSlide.item.description}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Row 3: Action Buttons + Slide Dots */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Link
-                          to="/details"
-                          search={getDetailsSearch(activeSlide.item)}
-                          onClick={() =>
-                            recordSportsFromTitle(
-                              `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
-                              1.5
-                            )
-                          }
-                          className={`inline-flex items-center gap-2 rounded-2xl px-5 sm:px-6 ${
-                            largeButtons ? "py-3 text-sm" : "py-2.5 text-xs sm:text-sm"
-                          } font-black uppercase tracking-wider text-white transition hover:scale-[1.03] ${themeStyles.btnActive}`}
-                        >
-                          <span>▶</span>
-                          <span>Watch Now</span>
-                        </Link>
-
-                        <button
-                          type="button"
-                          onClick={() => handleOpenQuickPreview(activeSlide.item)}
-                          className={`inline-flex items-center gap-1.5 rounded-2xl border border-white/25 bg-black/75 hover:bg-white/15 px-4 ${
-                            largeButtons ? "py-3 text-sm" : "py-2.5 text-xs sm:text-sm"
-                          } font-extrabold text-white cursor-pointer transition`}
-                        >
-                          <span>🎬 Trailer &amp; Info</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleQuickToggleList(activeSlide.item)}
-                          className={`inline-flex items-center gap-1.5 rounded-2xl border px-4 ${
-                            largeButtons ? "py-3 text-sm" : "py-2.5 text-xs sm:text-sm"
-                          } font-extrabold cursor-pointer transition ${
-                            myListIdSet.has(String(activeSlide.item.id).replace(/^(movie|tv)-/i, ""))
-                              ? "bg-emerald-600/85 border-emerald-300 text-white"
-                              : "border-white/25 bg-black/75 hover:bg-white/15 text-zinc-100"
-                          }`}
-                        >
-                          <span>
-                            {myListIdSet.has(String(activeSlide.item.id).replace(/^(movie|tv)-/i, ""))
-                              ? "✓ In My List"
-                              : "+ My List"}
-                          </span>
-                        </button>
+                        {carouselSlides.length > 1 && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {carouselSlides.slice(0, 12).map((sl, idx) => (
+                              <button
+                                key={sl.key}
+                                type="button"
+                                onClick={() => setCurrentHeroIndex(idx)}
+                                aria-label={`Jump to featured slide ${idx + 1}`}
+                                className={`h-2 rounded-full transition-all cursor-pointer ${
+                                  idx === safeHeroIndex
+                                    ? "w-6 bg-white shadow"
+                                    : "w-2 bg-white/30 hover:bg-white/60"
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        )}
                       </div>
-
-                      {carouselSlides.length > 1 && (
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {carouselSlides.slice(0, 12).map((sl, idx) => (
-                            <button
-                              key={sl.key}
-                              type="button"
-                              onClick={() => setCurrentHeroIndex(idx)}
-                              aria-label={`Jump to featured slide ${idx + 1}`}
-                              className={`h-2 rounded-full transition-all cursor-pointer ${
-                                idx === safeHeroIndex
-                                  ? "w-6 bg-white shadow"
-                                  : "w-2 bg-white/30 hover:bg-white/60"
-                              }`}
-                            />
-                          ))}
-                        </div>
-                      )}
                     </div>
-                  </div>
+                  </section>
                 </>
               ) : activeSlide.kind === "live_sport" ? (
                 <>
-                  {/* Clean Visual Matchup Stage (Zero Overlaid Text/Controls on Poster!) */}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      navigate({
-                        to: "/live-tv" as any,
-                        search: {
-                          view: "sports",
-                          sport: normalizeSportCategoryId(activeSlide.match.category),
-                          matchId: activeSlide.match.id,
-                        } as any,
-                      })
-                    }
-                    className="rabtv-idx-hero-media w-full cursor-pointer focus:outline-none flex items-center justify-center bg-gradient-to-br from-zinc-950 via-slate-950 to-black"
+                  {/* WRAPPER 1: STANDALONE FULL-SIZE LIVE SPORT VISUAL STAGE */}
+                  <section className="w-full" aria-label="Featured Live Game">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate({
+                          to: "/live-tv" as any,
+                          search: {
+                            view: "sports",
+                            sport: normalizeSportCategoryId(activeSlide.match.category),
+                            matchId: activeSlide.match.id,
+                          } as any,
+                        })
+                      }
+                      className="rabtv-idx-hero-banner-wrap w-full cursor-pointer focus:outline-none flex items-center justify-center bg-gradient-to-br from-zinc-950 via-slate-950 to-black"
+                    >
+                      {activeSlide.match.posterUrl ? (
+                        <img
+                          src={activeSlide.match.posterUrl}
+                          alt={activeSlide.match.title}
+                          className="rabtv-idx-hero-banner-img"
+                        />
+                      ) : activeSlide.match.homeTeam && activeSlide.match.awayTeam ? (
+                        <div className="flex items-center justify-center gap-8 sm:gap-14 px-6">
+                          <div className="flex flex-col items-center gap-2 max-w-[38%]">
+                            {activeSlide.match.awayTeam.badgeUrl && (
+                              <img
+                                src={activeSlide.match.awayTeam.badgeUrl}
+                                alt={activeSlide.match.awayTeam.name}
+                                style={{ width: "88px", height: "88px", objectFit: "contain" }}
+                              />
+                            )}
+                            <span className="text-base sm:text-xl font-black text-white text-center line-clamp-1">
+                              {activeSlide.match.awayTeam.name}
+                            </span>
+                          </div>
+                          <span className="text-2xl sm:text-4xl font-black text-amber-300">VS</span>
+                          <div className="flex flex-col items-center gap-2 max-w-[38%]">
+                            {activeSlide.match.homeTeam.badgeUrl && (
+                              <img
+                                src={activeSlide.match.homeTeam.badgeUrl}
+                                alt={activeSlide.match.homeTeam.name}
+                                style={{ width: "88px", height: "88px", objectFit: "contain" }}
+                              />
+                            )}
+                            <span className="text-base sm:text-xl font-black text-white text-center line-clamp-1">
+                              {activeSlide.match.homeTeam.name}
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-6xl">{activeSlide.match.sportIcon}</span>
+                      )}
+                    </button>
+                  </section>
+
+                  {/* WRAPPER 2: SEPARATE CUSTOM-ARMORED LIVE SPORT DETAILS WRAPPER */}
+                  <section
+                    aria-label="Featured Live Game Details"
+                    className={`rabtv-idx-hero-info-wrap ${
+                      isLowRam ? "" : "rabtv-idx-hero-info-wrap--rich"
+                    }`}
                   >
-                    {activeSlide.match.posterUrl ? (
-                      <img
-                        src={activeSlide.match.posterUrl}
-                        alt={activeSlide.match.title}
-                      />
-                    ) : activeSlide.match.homeTeam && activeSlide.match.awayTeam ? (
-                      <div className="flex items-center justify-center gap-6 sm:gap-12 px-6">
-                        <div className="flex flex-col items-center gap-2 max-w-[38%]">
-                          {activeSlide.match.awayTeam.badgeUrl && (
-                            <img
-                              src={activeSlide.match.awayTeam.badgeUrl}
-                              alt={activeSlide.match.awayTeam.name}
-                              style={{ width: "72px", height: "72px", objectFit: "contain" }}
-                            />
-                          )}
-                          <span className="text-sm sm:text-lg font-black text-white text-center line-clamp-1">
-                            {activeSlide.match.awayTeam.name}
-                          </span>
-                        </div>
-                        <span className="text-xl sm:text-3xl font-black text-amber-300">VS</span>
-                        <div className="flex flex-col items-center gap-2 max-w-[38%]">
-                          {activeSlide.match.homeTeam.badgeUrl && (
-                            <img
-                              src={activeSlide.match.homeTeam.badgeUrl}
-                              alt={activeSlide.match.homeTeam.name}
-                              style={{ width: "72px", height: "72px", objectFit: "contain" }}
-                            />
-                          )}
-                          <span className="text-sm sm:text-lg font-black text-white text-center line-clamp-1">
-                            {activeSlide.match.homeTeam.name}
-                          </span>
-                        </div>
-                      </div>
-                    ) : (
-                      <span className="text-6xl">{activeSlide.match.sportIcon}</span>
+                    {!isLowRam && (
+                      <>
+                        <div
+                          className="rabtv-idx-hero-info-bg"
+                          aria-hidden="true"
+                          style={{ backgroundImage: `url(${IMG_IDX_DETAILS_PANEL_BG})` }}
+                        />
+                        <div className="rabtv-idx-hero-info-scrim" aria-hidden="true" />
+                      </>
                     )}
-                  </button>
 
-                  {/* Attached Bottom Info Wrapper for Live Sport Slide */}
-                  <div className="rabtv-idx-hero-footer space-y-2.5 text-left">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`rounded-full px-3 py-1 text-[10px] font-black uppercase tracking-widest ${
-                            activeSlide.match.isLive
-                              ? "bg-red-600 text-white animate-pulse"
-                              : "bg-amber-500/25 border border-amber-400/60 text-amber-200"
-                          }`}
-                        >
-                          {activeSlide.match.isLive ? "● LIVE GAME & STATS" : "⏰ TODAY'S GAME"}
-                        </span>
-                        <span className="rounded-full bg-black/80 border border-cyan-400/45 px-2.5 py-1 text-[10.5px] font-extrabold text-cyan-200">
-                          {activeSlide.match.sportIcon} {activeSlide.match.sportLabel}
-                        </span>
+                    <div className="relative z-10 space-y-3 text-left">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded-full px-3 py-1 text-[10px] font-black uppercase tracking-widest ${
+                              activeSlide.match.isLive
+                                ? "bg-red-600 text-white animate-pulse"
+                                : "bg-amber-500/25 border border-amber-400/60 text-amber-200"
+                            }`}
+                          >
+                            {activeSlide.match.isLive ? "● LIVE GAME & STATS" : "⏰ TODAY'S GAME"}
+                          </span>
+                          <span className="rounded-full bg-black/80 border border-cyan-400/45 px-2.5 py-1 text-[10.5px] font-extrabold text-cyan-200">
+                            {activeSlide.match.sportIcon} {activeSlide.match.sportLabel}
+                          </span>
+                        </div>
+
+                        {carouselSlides.length > 1 && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setHeroPaused((p) => !p)}
+                              className="h-8 w-8 rounded-full bg-black/80 border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            >
+                              {heroPaused ? "▶" : "❚❚"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCurrentHeroIndex(
+                                  (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
+                                )
+                              }
+                              className="h-8 w-8 rounded-full bg-black/80 border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            >
+                              ◀
+                            </button>
+                            <span className="rounded-full bg-black/80 border border-white/20 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
+                              {safeHeroIndex + 1} / {carouselSlides.length}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
+                              }
+                              className="h-8 w-8 rounded-full bg-black/80 border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            >
+                              ▶
+                            </button>
+                          </div>
+                        )}
                       </div>
 
-                      {carouselSlides.length > 1 && (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setHeroPaused((p) => !p)}
-                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                          >
-                            {heroPaused ? "▶" : "❚❚"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCurrentHeroIndex(
-                                (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
-                              )
-                            }
-                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                          >
-                            ◀
-                          </button>
-                          <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
-                            {safeHeroIndex + 1} / {carouselSlides.length}
+                      <h2 className="text-xl sm:text-3xl font-black text-white leading-tight">
+                        {activeSlide.match.title}
+                      </h2>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigate({
+                              to: "/live-tv" as any,
+                              search: {
+                                view: "sports",
+                                sport: normalizeSportCategoryId(activeSlide.match.category),
+                                matchId: activeSlide.match.id,
+                              } as any,
+                            })
+                          }
+                          className="rabtv-idx-art-btn rounded-2xl px-6 py-2.5 text-xs sm:text-sm font-black uppercase text-white cursor-pointer"
+                        >
+                          <span
+                            className="rabtv-idx-art-btn-bg"
+                            aria-hidden="true"
+                            style={{ backgroundImage: `url(${IMG_IDX_PLAY_BTN})` }}
+                          />
+                          <span className="rabtv-idx-art-btn-scrim" aria-hidden="true" />
+                          <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                            ▶ Open Game Center &amp; Live Stats
                           </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
-                            }
-                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                          >
-                            ▶
-                          </button>
-                        </div>
-                      )}
+                        </button>
+
+                        {carouselSlides.length > 1 && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {carouselSlides.slice(0, 12).map((sl, idx) => (
+                              <button
+                                key={sl.key}
+                                type="button"
+                                onClick={() => setCurrentHeroIndex(idx)}
+                                aria-label={`Jump to featured slide ${idx + 1}`}
+                                className={`h-2 rounded-full transition-all cursor-pointer ${
+                                  idx === safeHeroIndex ? "w-6 bg-white shadow" : "w-2 bg-white/30"
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
-
-                    <h2 className="text-xl sm:text-3xl font-black text-white leading-tight">
-                      {activeSlide.match.title}
-                    </h2>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          navigate({
-                            to: "/live-tv" as any,
-                            search: {
-                              view: "sports",
-                              sport: normalizeSportCategoryId(activeSlide.match.category),
-                              matchId: activeSlide.match.id,
-                            } as any,
-                          })
-                        }
-                        className="rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 px-5 py-2.5 text-xs sm:text-sm font-black uppercase text-white cursor-pointer transition hover:scale-[1.03]"
-                      >
-                        ▶ Open Game Center &amp; Live Stats
-                      </button>
-
-                      {carouselSlides.length > 1 && (
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {carouselSlides.slice(0, 12).map((sl, idx) => (
-                            <button
-                              key={sl.key}
-                              type="button"
-                              onClick={() => setCurrentHeroIndex(idx)}
-                              aria-label={`Jump to featured slide ${idx + 1}`}
-                              className={`h-2 rounded-full transition-all cursor-pointer ${
-                                idx === safeHeroIndex ? "w-6 bg-white shadow" : "w-2 bg-white/30"
-                              }`}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                  </section>
                 </>
               ) : (
                 <>
-                  {/* 100% CLEAN, PRISTINE SPORTS ON DEMAND BANNER IMAGE */}
-                  <Link
-                    to="/details"
-                    search={{
-                      id: String(activeSlide.item.id),
-                      type: activeSlide.item.media_type,
-                    }}
-                    onClick={() =>
-                      recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title)
-                    }
-                    className="rabtv-idx-hero-media group focus:outline-none"
+                  {/* WRAPPER 1: STANDALONE FULL-SIZE SPORTS ON DEMAND BANNER (ZERO OVERLAYS!) */}
+                  <section className="w-full" aria-label="Featured Sports On Demand">
+                    <Link
+                      to="/details"
+                      search={{
+                        id: String(activeSlide.item.id),
+                        type: activeSlide.item.media_type,
+                      }}
+                      onClick={() =>
+                        recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title)
+                      }
+                      className="rabtv-idx-hero-banner-wrap group focus:outline-none"
+                    >
+                      {activeSlide.item.posterUrl && (
+                        <img
+                          src={
+                            activeSlide.item.backdrop_path
+                              ? `https://image.tmdb.org/t/p/w1280${activeSlide.item.backdrop_path}`
+                              : activeSlide.item.posterUrl
+                          }
+                          alt={activeSlide.item.title}
+                          className="rabtv-idx-hero-banner-img"
+                        />
+                      )}
+                    </Link>
+                  </section>
+
+                  {/* WRAPPER 2: SEPARATE CUSTOM-ARMORED SPORTS ON DEMAND INFO WRAPPER */}
+                  <section
+                    aria-label="Featured Sports On Demand Details"
+                    className={`rabtv-idx-hero-info-wrap ${
+                      isLowRam ? "" : "rabtv-idx-hero-info-wrap--rich"
+                    }`}
                   >
-                    {activeSlide.item.posterUrl && (
-                      <img
-                        src={
-                          activeSlide.item.backdrop_path
-                            ? `https://image.tmdb.org/t/p/w1280${activeSlide.item.backdrop_path}`
-                            : activeSlide.item.posterUrl
-                        }
-                        alt={activeSlide.item.title}
-                        className="transition duration-500 group-hover:scale-[1.02]"
-                      />
+                    {!isLowRam && (
+                      <>
+                        <div
+                          className="rabtv-idx-hero-info-bg"
+                          aria-hidden="true"
+                          style={{ backgroundImage: `url(${IMG_IDX_DETAILS_PANEL_BG})` }}
+                        />
+                        <div className="rabtv-idx-hero-info-scrim" aria-hidden="true" />
+                      </>
                     )}
-                  </Link>
 
-                  {/* Attached Bottom Info Wrapper for Sports On Demand Slide */}
-                  <div className="rabtv-idx-hero-footer space-y-2.5 text-left">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="rounded-full bg-black/80 border border-amber-400/60 px-3 py-1 text-[10px] font-black uppercase tracking-wider text-amber-200">
-                        {activeSlide.item.sportIcon} {activeSlide.item.sportLabel} On Demand • For You
-                      </span>
+                    <div className="relative z-10 space-y-3 text-left">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="rounded-full bg-black/80 border border-amber-400/60 px-3 py-1 text-[10px] font-black uppercase tracking-wider text-amber-200">
+                          {activeSlide.item.sportIcon} {activeSlide.item.sportLabel} On Demand • For You
+                        </span>
 
-                      {carouselSlides.length > 1 && (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setHeroPaused((p) => !p)}
-                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                          >
-                            {heroPaused ? "▶" : "❚❚"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCurrentHeroIndex(
-                                (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
-                              )
-                            }
-                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                          >
-                            ◀
-                          </button>
-                          <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
-                            {safeHeroIndex + 1} / {carouselSlides.length}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
-                            }
-                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                          >
-                            ▶
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    <h2 className="text-xl sm:text-3xl font-black text-white leading-tight">
-                      {activeSlide.item.title}
-                    </h2>
-                    <p className="text-xs sm:text-sm text-slate-300 line-clamp-2">
-                      {activeSlide.item.overview || `Watch ${activeSlide.item.sportLabel} on demand`}
-                    </p>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <Link
-                        to="/details"
-                        search={{
-                          id: String(activeSlide.item.id),
-                          type: activeSlide.item.media_type,
-                        }}
-                        onClick={() =>
-                          recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title)
-                        }
-                        className={`inline-flex items-center gap-2 rounded-2xl px-6 py-2.5 text-xs sm:text-sm font-black uppercase text-white transition hover:scale-[1.03] ${themeStyles.btnActive}`}
-                      >
-                        ▶ Watch Now
-                      </Link>
-
-                      {carouselSlides.length > 1 && (
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {carouselSlides.slice(0, 12).map((sl, idx) => (
+                        {carouselSlides.length > 1 && (
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <button
-                              key={sl.key}
                               type="button"
-                              onClick={() => setCurrentHeroIndex(idx)}
-                              aria-label={`Jump to featured slide ${idx + 1}`}
-                              className={`h-2 rounded-full transition-all cursor-pointer ${
-                                idx === safeHeroIndex ? "w-6 bg-white shadow" : "w-2 bg-white/30"
-                              }`}
-                            />
-                          ))}
-                        </div>
-                      )}
+                              onClick={() => setHeroPaused((p) => !p)}
+                              className="h-8 w-8 rounded-full bg-black/80 border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            >
+                              {heroPaused ? "▶" : "❚❚"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCurrentHeroIndex(
+                                  (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
+                                )
+                              }
+                              className="h-8 w-8 rounded-full bg-black/80 border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            >
+                              ◀
+                            </button>
+                            <span className="rounded-full bg-black/80 border border-white/20 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
+                              {safeHeroIndex + 1} / {carouselSlides.length}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
+                              }
+                              className="h-8 w-8 rounded-full bg-black/80 border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            >
+                              ▶
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <h2 className="text-xl sm:text-3xl font-black text-white leading-tight">
+                        {activeSlide.item.title}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-200 line-clamp-2">
+                        {activeSlide.item.overview || `Watch ${activeSlide.item.sportLabel} on demand`}
+                      </p>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <Link
+                          to="/details"
+                          search={{
+                            id: String(activeSlide.item.id),
+                            type: activeSlide.item.media_type,
+                          }}
+                          onClick={() =>
+                            recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title)
+                          }
+                          className="rabtv-idx-art-btn inline-flex items-center gap-2 rounded-2xl px-6 py-2.5 text-xs sm:text-sm font-black uppercase text-white"
+                        >
+                          <span
+                            className="rabtv-idx-art-btn-bg"
+                            aria-hidden="true"
+                            style={{ backgroundImage: `url(${IMG_IDX_PLAY_BTN})` }}
+                          />
+                          <span className="rabtv-idx-art-btn-scrim" aria-hidden="true" />
+                          <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                            ▶ Watch Now
+                          </span>
+                        </Link>
+
+                        {carouselSlides.length > 1 && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {carouselSlides.slice(0, 12).map((sl, idx) => (
+                              <button
+                                key={sl.key}
+                                type="button"
+                                onClick={() => setCurrentHeroIndex(idx)}
+                                aria-label={`Jump to featured slide ${idx + 1}`}
+                                className={`h-2 rounded-full transition-all cursor-pointer ${
+                                  idx === safeHeroIndex ? "w-6 bg-white shadow" : "w-2 bg-white/30"
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  </section>
                 </>
               )}
-            </section>
+            </div>
           ) : (
-            <section className="rabtv-idx-hero-shell w-full">
-              <div className="rabtv-idx-hero-media flex items-center justify-center">
-                <div className="text-slate-300 text-center px-4 text-sm font-bold">
-                  {loading ? `Loading ${activeTab}...` : error ?? "No media found in this section."}
-                </div>
+            <section className="rabtv-idx-hero-banner-wrap flex items-center justify-center">
+              <div className="text-slate-300 text-center px-4 text-sm font-bold">
+                {loading ? `Loading ${activeTab}...` : error ?? "No media found in this section."}
               </div>
             </section>
           )}
