@@ -4,6 +4,7 @@ import { BugReportModal } from "@/components/BugReportModal";
 import { PublicBugFeedModal } from "@/components/PublicBugFeedModal";
 import { UserNotifier } from "@/components/UserNotifier";
 import { GlobalSportsTrackerOverlay } from "@/components/GlobalSportsTrackerOverlay";
+import { EndlessMovieOverlay } from "@/components/EndlessMovieOverlay";
 import { Screensaver } from "@/components/Screensaver";
 import { SplashIntro } from "@/components/SplashIntro";
 import { ProfileSwitcherModal } from "@/components/ProfileSwitcherModal";
@@ -2755,6 +2756,12 @@ function RootComponent() {
             appTheme={appTheme}
             isPlayerRoute={isPlayerRoute}
             hideLauncher={!webAuthenticated || showFirstStartModal || showSplashIntro}
+          />
+
+          {/* GLOBAL ENDLESS MOVIE PLAYBACK, SIMILARITY MATCHER & STRICT UNMUTED AUTOPLAY */}
+          <EndlessMovieOverlay
+            appTheme={appTheme}
+            disabled={!webAuthenticated || showFirstStartModal || showSplashIntro}
           />
 
           {/* BUG REPORT MODAL */}
