@@ -1,39 +1,51 @@
 // src/lib/remote-media-controller.ts
 /**
  * ============================================================================
- * RABBiT TV — UNIVERSAL REMOTE, GAMEPAD, iOS MEDIA SESSION & SMART BACK ENGINE
+ * RABBiT TV — HEADLESS UNIVERSAL REMOTE, GAMEPAD & SMART BACK ENGINE (v3)
  * ============================================================================
- * Unifies hardware & software controls across EVERY device:
- *  - Android TV / Google TV / Fire TV / Samsung Tizen / LG webOS / CEC Remotes
+ * Zero permanent on-screen UI — wires physical remotes & controllers directly:
+ *  - Projector / Android TV / Google TV / Fire TV / Samsung Tizen / LG webOS / CEC
  *  - PlayStation (DualSense / DualShock) & Xbox (One / Series X|S) Controllers
- *  - iPhone / iPad / Apple TV (Media Session API + on-screen Back & Media Bar)
- *  - PC / Mac Keyboards & Bluetooth Media Remotes
+ *  - iPhone / iPad / Apple TV / Bluetooth Media Session API
+ *  - PC / Mac Keyboards & Media Keys
  *
- * Features:
- *  1. Referring-Page History Stack & State Preservation:
- *       - Records every visited route + scroll position in sessionStorage
- *       - Pressing Back/Return closes top modal -> exits fullscreen -> returns
- *         to the EXACT referring page with all previous selections intact
- *         (e.g., Home + Disney+ + Action + Page 2 + exact scroll position!)
- *  2. Full Remote Media Action Dispatch (No More Trapped Playback Loops!):
+ * Key Fixes in v3:
+ *  1. Single Authoritative Back Handler (Overrides Legacy 1-Press Exit Warning):
+ *       - Wraps Capacitor `App.addListener("backButton")` BEFORE legacy scripts
+ *         so pressing Back ONCE navigates to your exact previous page instead of
+ *         getting stuck on "Press back again to leave".
+ *       - Pressing Back 3 times (either 3x on Home, or 3x rapidly within 1.8s)
+ *         cleanly exits the app (`App.exitApp()` -> `minimizeApp()` fallback).
+ *  2. Exact Referring-Page Handoff (Zero "Sample Content" Bugs on /details!):
+ *       - Saves full `pathname`, `searchStr`, AND typed `searchObj` from BOTH
+ *         TanStack Router and `window.location`.
+ *       - Uses native `router.history.back()` first so every query parameter
+ *         (`id`, `type`, `season`, `episode`, `url`, etc.) and router state
+ *         restores identically, with a verified fallback that preserves `id`/`type`
+ *         even if history cannot pop.
+ *  3. Complete Hardware Media Key Wiring:
  *       - Play, Pause, Play/Pause, Stop, Fast-Forward (+15s), Rewind (-15s),
- *         Next/Prev Channel or Track, Mute, Volume Up/Down, Fullscreen
- *       - Controls BOTH native HTML5 <video> elements AND cross-origin movie
- *         <iframe> players (VidSrc, VidLink, SuperEmbed, Embed.su, JWPlayer,
- *         Plyr, Player.js, etc.), plus auto-launches Watch/Play on /details
- *       - Pressing Stop cleanly stops playback, exits fullscreen, breaks any
- *         iframe focus trap, and returns to the referring page.
+ *         Channel/Track Next & Prev, Mute, Volume Up/Down, Fullscreen.
+ *       - Strictly ignores hidden/looping/loading `<video>` tags via
+ *         `isActualFeatureVideo()` so background loading audio never plays.
  */
 
-import { isLikelyMoviePlayerIframe } from "@/lib/endless-movie-engine";
+import {
+  isLikelyMoviePlayerIframe,
+  isActualFeatureVideo,
+} from "@/lib/endless-movie-engine";
 
 export const REMOTE_MEDIA_ACTION_EVENT = "rabtv_remote_media_action";
 export const REMOTE_HUD_FEEDBACK_EVENT = "rabtv_remote_hud_feedback";
 export const REMOTE_NAV_STACK_UPDATED_EVENT = "rabtv_remote_nav_stack_updated";
 
-const NAV_STACK_KEY = "rabtv_nav_referrer_stack_v1";
+const NAV_STACK_KEY = "rabtv_nav_referrer_stack_v2";
 const ROUTE_SCROLL_KEY = "rabtv_route_scroll_map_v1";
 const BACK_RESTORE_FLAG_KEY = "rabtv_back_restore_flag_v1";
+
+const EXIT_PRESSES_REQUIRED = 3;
+const HOME_EXIT_WINDOW_MS = 3200;
+const RAPID_EXIT_WINDOW_MS = 1600;
 
 export type RemoteMediaActionType =
   | "play"
@@ -67,12 +79,19 @@ export interface RemoteHudFeedback {
 export interface NavStackEntry {
   url: string;
   pathname: string;
+  searchStr: string;
+  searchObj: Record<string, string>;
   label: string;
   ts: number;
 }
 
+export interface RouterNavigationAdapter {
+  goHistoryBack: () => boolean;
+  navigateToEntry: (entry: NavStackEntry) => void;
+}
+
 // ----------------------------------------------------------------------------
-// 1. REFERRING-PAGE NAVIGATION STACK & SCROLL RESTORATION
+// 1. REFERRING-PAGE NAVIGATION STACK & EXACT SEARCH PARAM PRESERVATION
 // ----------------------------------------------------------------------------
 
 function deriveRouteLabel(pathname: string, searchStr = ""): string {
@@ -91,6 +110,42 @@ function deriveRouteLabel(pathname: string, searchStr = ""): string {
   if (pathname.startsWith("/community")) return "Movie Club";
   if (pathname.startsWith("/player") || pathname.startsWith("/watch")) return "Player";
   return "Previous Page";
+}
+
+function buildSafeSearchRecord(
+  searchStr?: string,
+  parsedSearch?: Record<string, unknown>
+): { normalizedSearchStr: string; searchObj: Record<string, string> } {
+  const merged: Record<string, string> = {};
+
+  const rawStr = (searchStr || "").trim();
+  if (rawStr) {
+    const sp = new URLSearchParams(rawStr.startsWith("?") ? rawStr.slice(1) : rawStr);
+    sp.forEach((v, k) => {
+      if (v !== "" && v !== "undefined" && v !== "null") {
+        merged[k] = v;
+      }
+    });
+  }
+
+  if (parsedSearch && typeof parsedSearch === "object") {
+    for (const [k, v] of Object.entries(parsedSearch)) {
+      if (v === undefined || v === null || v === "") continue;
+      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+        merged[k] = String(v);
+      }
+    }
+  }
+
+  const outParams = new URLSearchParams();
+  for (const [k, v] of Object.entries(merged)) {
+    outParams.set(k, v);
+  }
+  const qs = outParams.toString();
+  return {
+    normalizedSearchStr: qs ? `?${qs}` : "",
+    searchObj: merged,
+  };
 }
 
 export function getNavReferrerStack(): NavStackEntry[] {
@@ -114,20 +169,31 @@ function saveNavReferrerStack(stack: NavStackEntry[]): void {
   }
 }
 
-export function recordRouteVisit(pathname: string, searchStr = ""): void {
+export function recordRouteVisit(
+  pathname: string,
+  searchStr = "",
+  parsedSearch?: Record<string, unknown>
+): void {
   if (typeof window === "undefined") return;
-  const normalizedSearch = searchStr
-    ? searchStr.startsWith("?")
-      ? searchStr
-      : `?${searchStr}`
-    : "";
-  const fullUrl = `${pathname}${normalizedSearch}`;
+  const fallbackWindowSearch =
+    window.location.pathname === pathname ? window.location.search : "";
+  const { normalizedSearchStr, searchObj } = buildSafeSearchRecord(
+    searchStr || fallbackWindowSearch,
+    parsedSearch
+  );
+
+  // Never overwrite a valid /details?id=... entry with a parameterless /details
+  if (pathname.startsWith("/details") && !searchObj.id && !searchObj.tmdbId && !searchObj.movieId) {
+    return;
+  }
+
+  const fullUrl = `${pathname}${normalizedSearchStr}`;
   const stack = getNavReferrerStack();
   const top = stack[stack.length - 1];
 
   if (top && top.url === fullUrl) return;
 
-  // If user just went back to the previous entry in our stack, pop rather than duplicate
+  // If user navigated back to the previous stack entry, pop cleanly rather than duplicating
   if (stack.length >= 2 && stack[stack.length - 2].url === fullUrl) {
     stack.pop();
     saveNavReferrerStack(stack);
@@ -137,7 +203,9 @@ export function recordRouteVisit(pathname: string, searchStr = ""): void {
   stack.push({
     url: fullUrl,
     pathname,
-    label: deriveRouteLabel(pathname, normalizedSearch),
+    searchStr: normalizedSearchStr,
+    searchObj,
+    label: deriveRouteLabel(pathname, normalizedSearchStr),
     ts: Date.now(),
   });
   saveNavReferrerStack(stack);
@@ -152,6 +220,8 @@ export function getReferrerEntry(currentPathname?: string): NavStackEntry | null
     return {
       url: "/",
       pathname: "/",
+      searchStr: "",
+      searchObj: {},
       label: "Home",
       ts: Date.now(),
     };
@@ -231,8 +301,60 @@ export function emitRemoteHudFeedback(
 }
 
 // ----------------------------------------------------------------------------
-// 3. MODAL / FULLSCREEN / BACK BUTTON RESOLUTION
+// 3. SINGLE AUTHORITATIVE CAPACITOR BACK BUTTON GUARD + 3-PRESS EXIT ENGINE
 // ----------------------------------------------------------------------------
+
+let registeredAdapter: RouterNavigationAdapter | null = null;
+let rapidBackPressTimes: number[] = [];
+let homeBackPressTimes: number[] = [];
+let lastBackEventAt = 0;
+
+export function registerRemoteRouterAdapter(
+  adapter: RouterNavigationAdapter | null
+): void {
+  registeredAdapter = adapter;
+}
+
+function exitApplicationCleanly(): void {
+  if (typeof window === "undefined") return;
+  emitRemoteHudFeedback("👋", "Exiting RABBiT TV...");
+
+  // Pause all media cleanly before closing
+  try {
+    document.querySelectorAll<HTMLMediaElement>("video, audio").forEach((m) => {
+      try {
+        m.pause();
+      } catch {
+        // ignore
+      }
+    });
+  } catch {
+    // ignore
+  }
+
+  const capApp = (window as any).Capacitor?.Plugins?.App;
+  if (capApp?.exitApp) {
+    try {
+      void capApp.exitApp();
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  if (capApp?.minimizeApp) {
+    try {
+      void capApp.minimizeApp();
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  try {
+    window.close();
+  } catch {
+    // ignore browser restriction
+  }
+}
 
 function tryCloseTopmostModal(): boolean {
   if (typeof document === "undefined") return false;
@@ -246,7 +368,6 @@ function tryCloseTopmostModal(): boolean {
   if (dialogs.length === 0) return false;
   const topDialog = dialogs[dialogs.length - 1];
 
-  // Try explicit close button inside the topmost modal first
   const closeBtn = topDialog.querySelector<HTMLElement>(
     'button[aria-label*="Close" i], button[aria-label*="Dismiss" i], button[title*="Close" i]'
   );
@@ -255,7 +376,6 @@ function tryCloseTopmostModal(): boolean {
     return true;
   }
 
-  // Fallback: look for a visible "✕" button inside the modal
   const xBtn = Array.from(topDialog.querySelectorAll<HTMLElement>("button")).find(
     (b) => (b.textContent || "").trim() === "✕"
   );
@@ -267,20 +387,88 @@ function tryCloseTopmostModal(): boolean {
   return false;
 }
 
-export type AppNavigateHrefFn = (href: string) => void;
+/**
+ * Prevents legacy modules (e.g., background-keepalive.ts) from registering a
+ * conflicting Capacitor `backButton` listener that traps users on "Press back
+ * again to leave" instead of navigating back!
+ * Must be called BEFORE `initBackgroundKeepAlive()` in `__root.tsx`.
+ */
+let origCapAddListener: ((eventName: string, cb: (...args: any[]) => any) => any) | null = null;
+let backButtonOwnerBound = false;
 
-let registeredNavigateHref: AppNavigateHrefFn | null = null;
+export function installSingleBackButtonAuthority(): void {
+  if (typeof window === "undefined") return;
+  const capApp = (window as any).Capacitor?.Plugins?.App;
+  if (!capApp || typeof capApp.addListener !== "function") return;
 
-export function registerRemoteNavigateHandler(fn: AppNavigateHrefFn | null): void {
-  registeredNavigateHref = fn;
+  if (!capApp.__rabtvBackAuthorityWrapped) {
+    origCapAddListener = capApp.addListener.bind(capApp);
+    capApp.__rabtvBackAuthorityWrapped = true;
+
+    capApp.addListener = (eventName: string, listenerFunc: (...args: any[]) => any) => {
+      // Block any competing legacy backButton listener — keep appStateChange/pause/resume untouched!
+      if (eventName === "backButton") {
+        return Promise.resolve({ remove: async () => {} });
+      }
+      return origCapAddListener!(eventName, listenerFunc);
+    };
+  }
+
+  if (!backButtonOwnerBound && origCapAddListener) {
+    backButtonOwnerBound = true;
+    try {
+      void origCapAddListener("backButton", () => {
+        performSmartBackNavigation();
+      });
+    } catch {
+      backButtonOwnerBound = false;
+    }
+  }
+}
+
+/**
+ * Enriches a `/details` target entry if needed so Back from a player page can
+ * NEVER land on `/details` without its `id` & `type` (eliminates sample content!).
+ */
+function ensureValidTargetEntry(entry: NavStackEntry): NavStackEntry {
+  if (!entry.pathname.startsWith("/details")) return entry;
+  if (entry.searchObj?.id) return entry;
+
+  // Recover `id` & `type` from current player URL if the stack entry lacked it
+  if (typeof window !== "undefined") {
+    const curSp = new URLSearchParams(window.location.search || "");
+    const recoveredId = (
+      curSp.get("id") ||
+      curSp.get("tmdbId") ||
+      curSp.get("movieId") ||
+      ""
+    ).replace(/^(movie|tv)-/i, "");
+    const recoveredType = (curSp.get("type") || curSp.get("mediaType") || "movie").toLowerCase();
+    if (recoveredId) {
+      const nextObj: Record<string, string> = {
+        ...entry.searchObj,
+        id: recoveredId,
+        type: recoveredType === "tv" ? "tv" : "movie",
+      };
+      const qs = new URLSearchParams(nextObj).toString();
+      return {
+        ...entry,
+        searchObj: nextObj,
+        searchStr: `?${qs}`,
+        url: `${entry.pathname}?${qs}`,
+      };
+    }
+  }
+  return entry;
 }
 
 /**
  * Smart Universal Back / Return Action:
- *  1. Closes topmost open modal/overlay if present
- *  2. Exits fullscreen if active
- *  3. Returns to the exact referring page (preserving all prior selections & scroll)
- *  4. Only minimizes Android app if already at root `/` with nothing to pop
+ *  - Rapid 3x Back press (within 1.6s) -> Exits the app immediately from anywhere
+ *  - On sub-pages / modals / fullscreen -> Closes modal -> Exits fullscreen ->
+ *    Returns cleanly to the exact previous page with ALL selections & params intact!
+ *  - On Home (`/`) with no modals -> 3 Back presses exits the app cleanly
+ *    (Press 1: "2 more times", Press 2: "1 more time", Press 3: Exit App!)
  */
 export function performSmartBackNavigation(options?: {
   skipModalCheck?: boolean;
@@ -289,8 +477,24 @@ export function performSmartBackNavigation(options?: {
 }): boolean {
   if (typeof window === "undefined") return false;
 
+  const now = Date.now();
+  // Debounce duplicate Android keydown + Capacitor backButton firing on the same physical tap
+  if (now - lastBackEventAt < 180) return true;
+  lastBackEventAt = now;
+
+  // Track rapid triple-press from anywhere in the app (3 quick taps -> exit app!)
+  rapidBackPressTimes = rapidBackPressTimes.filter((t) => now - t < RAPID_EXIT_WINDOW_MS);
+  rapidBackPressTimes.push(now);
+  if (rapidBackPressTimes.length >= EXIT_PRESSES_REQUIRED) {
+    rapidBackPressTimes = [];
+    homeBackPressTimes = [];
+    exitApplicationCleanly();
+    return true;
+  }
+
   // Step 1: Close topmost modal/overlay cleanly
   if (!options?.skipModalCheck && tryCloseTopmostModal()) {
+    homeBackPressTimes = [];
     if (!options?.silentHud) emitRemoteHudFeedback("✕", "Closed");
     return true;
   }
@@ -299,6 +503,7 @@ export function performSmartBackNavigation(options?: {
   const fsEl =
     document.fullscreenElement || (document as any).webkitFullscreenElement;
   if (!options?.skipFullscreenExit && fsEl) {
+    homeBackPressTimes = [];
     try {
       if (document.exitFullscreen) void document.exitFullscreen();
       else if ((document as any).webkitExitFullscreen) {
@@ -321,21 +526,53 @@ export function performSmartBackNavigation(options?: {
   }
 
   const currentPath = window.location.pathname || "/";
+  const beforeHref = window.location.href;
   const stack = getNavReferrerStack();
 
-  // Step 4: Navigate cleanly to exact referring page
-  if (stack.length >= 2) {
-    const prevEntry = stack[stack.length - 2];
-    const nextStack = stack.slice(0, -1);
-    saveNavReferrerStack(nextStack);
+  // Step 4: On a sub-page OR have a previous referring page -> Navigate back!
+  if (stack.length >= 2 || currentPath !== "/") {
+    homeBackPressTimes = [];
+    const rawPrev: NavStackEntry =
+      stack.length >= 2
+        ? stack[stack.length - 2]
+        : {
+            url: "/",
+            pathname: "/",
+            searchStr: "",
+            searchObj: {},
+            label: "Home",
+            ts: now,
+          };
+
+    const prevEntry = ensureValidTargetEntry(rawPrev);
+    if (stack.length >= 2) {
+      saveNavReferrerStack(stack.slice(0, -1));
+    }
     markBackRestorePending();
 
     if (!options?.silentHud) {
       emitRemoteHudFeedback("←", `Back to ${prevEntry.label}`);
     }
 
-    if (registeredNavigateHref) {
-      registeredNavigateHref(prevEntry.url);
+    // Prefer native router history.back() so exact query params (id, type, season, episode)
+    // and TanStack Router state are handed off 100% faithfully — ZERO sample content!
+    const usedNativeBack = registeredAdapter?.goHistoryBack?.() ?? false;
+    if (usedNativeBack) {
+      // Safety net: if native history.back() did not change URL within 180ms, navigate explicitly
+      window.setTimeout(() => {
+        if (window.location.href === beforeHref) {
+          if (registeredAdapter) {
+            registeredAdapter.navigateToEntry(prevEntry);
+          } else {
+            window.location.assign(prevEntry.url);
+          }
+        }
+      }, 180);
+      return true;
+    }
+
+    if (registeredAdapter) {
+      registeredAdapter.navigateToEntry(prevEntry);
     } else if (window.history.length > 1) {
       window.history.back();
     } else {
@@ -344,30 +581,23 @@ export function performSmartBackNavigation(options?: {
     return true;
   }
 
-  // Fallback if user landed directly on a sub-page (e.g., deep link to /details)
-  if (currentPath !== "/") {
-    markBackRestorePending();
-    if (!options?.silentHud) emitRemoteHudFeedback("←", "Back to Home");
-    if (registeredNavigateHref) {
-      registeredNavigateHref("/");
-    } else {
-      window.location.assign("/");
-    }
+  // Step 5: Already on Home (`/`) with no open modals -> Require 3 Back presses to exit!
+  homeBackPressTimes = homeBackPressTimes.filter((t) => now - t < HOME_EXIT_WINDOW_MS);
+  homeBackPressTimes.push(now);
+
+  const remaining = EXIT_PRESSES_REQUIRED - homeBackPressTimes.length;
+  if (remaining <= 0) {
+    homeBackPressTimes = [];
+    rapidBackPressTimes = [];
+    exitApplicationCleanly();
     return true;
   }
 
-  // Already on Home with no open modals — minimize on Capacitor Android if available
-  const capApp = (window as any).Capacitor?.Plugins?.App;
-  if (capApp?.minimizeApp) {
-    try {
-      void capApp.minimizeApp();
-      return true;
-    } catch {
-      // ignore
-    }
-  }
-
-  return false;
+  emitRemoteHudFeedback(
+    "🚪",
+    `Press Back ${remaining} more ${remaining === 1 ? "time" : "times"} to exit`
+  );
+  return true;
 }
 
 // ----------------------------------------------------------------------------
@@ -378,14 +608,17 @@ let lastIframePlayState: "playing" | "paused" = "playing";
 
 function findActiveVideoElement(): HTMLVideoElement | null {
   if (typeof document === "undefined") return null;
-  const videos = Array.from(document.querySelectorAll<HTMLVideoElement>("video"));
+  const allowLive = window.location.pathname.startsWith("/live-player");
+  const videos = Array.from(document.querySelectorAll<HTMLVideoElement>("video")).filter(
+    (v) => isActualFeatureVideo(v, allowLive)
+  );
   if (videos.length === 0) return null;
-  // Prefer visible, largest video element
-  const visible = videos
-    .map((v) => ({ v, rect: v.getBoundingClientRect() }))
-    .filter(({ rect }) => rect.width > 80 && rect.height > 60)
-    .sort((a, b) => b.rect.width * b.rect.height - a.rect.width * a.rect.height);
-  return visible[0]?.v || videos[0] || null;
+  videos.sort((a, b) => {
+    const ra = a.getBoundingClientRect();
+    const rb = b.getBoundingClientRect();
+    return rb.width * rb.height - ra.width * ra.height;
+  });
+  return videos[0] || null;
 }
 
 function findActiveMovieIframe(): HTMLIFrameElement | null {
@@ -517,7 +750,6 @@ export function dispatchRemoteMediaAction(
     return performSmartBackNavigation();
   }
 
-  // 1. Broadcast to any route-specific handler (live-player.tsx, EndlessMovieOverlay.tsx)
   const detail: RemoteMediaActionDetail = {
     action,
     seekSeconds,
@@ -534,7 +766,7 @@ export function dispatchRemoteMediaAction(
   const video = findActiveVideoElement();
   const iframe = findActiveMovieIframe();
 
-  // 2. STOP — Always guarantees user escapes playback & returns cleanly (NO LOOPS!)
+  // STOP — Stops playback cleanly, exits fullscreen, and returns to previous page!
   if (action === "stop") {
     if (video) {
       try {
@@ -550,13 +782,11 @@ export function dispatchRemoteMediaAction(
       sendCrossOriginIframeMediaCommands(iframe, "stop");
       lastIframePlayState = "paused";
       try {
-        // Detach audio/video immediately so stopped movie never keeps playing in background
         iframe.setAttribute("src", "about:blank");
       } catch {
         // ignore
       }
     }
-    // Exit fullscreen if active
     const fsEl =
       document.fullscreenElement || (document as any).webkitFullscreenElement;
     if (fsEl) {
@@ -580,7 +810,7 @@ export function dispatchRemoteMediaAction(
     return true;
   }
 
-  // 3. PLAY / PAUSE / TOGGLE
+  // PLAY / PAUSE / TOGGLE
   if (action === "play" || action === "pause" || action === "toggle") {
     if (video) {
       const shouldPlay =
@@ -615,19 +845,17 @@ export function dispatchRemoteMediaAction(
         iframe,
         nextState === "playing" ? "play" : "pause"
       );
-      // Also notify EndlessMovieOverlay so buffered runtime counter stays synced!
       window.postMessage(
         { type: "PLAYER_EVENT", data: { event: nextState === "playing" ? "play" : "pause" } },
         "*"
       );
       emitRemoteHudFeedback(
         nextState === "playing" ? "▶" : "⏸",
-        nextState === "playing" ? "Play Signal Sent" : "Pause Signal Sent"
+        nextState === "playing" ? "Playing" : "Paused"
       );
       return true;
     }
 
-    // No video/iframe yet (e.g., on /details before Watch Now is clicked) -> auto-click Play!
     if ((action === "play" || action === "toggle") && tryClickOnPageWatchPlayButton()) {
       emitRemoteHudFeedback("▶", "Starting Playback");
       return true;
@@ -636,7 +864,7 @@ export function dispatchRemoteMediaAction(
     return false;
   }
 
-  // 4. FAST-FORWARD / REWIND (±15s)
+  // FAST-FORWARD / REWIND (±15s)
   if (action === "ff" || action === "rw") {
     const delta = action === "ff" ? seekSeconds : -seekSeconds;
     if (video) {
@@ -663,7 +891,7 @@ export function dispatchRemoteMediaAction(
     return false;
   }
 
-  // 5. MUTE / VOLUME
+  // MUTE / VOLUME
   if (action === "mute") {
     if (video) {
       video.muted = !video.muted;
@@ -672,7 +900,7 @@ export function dispatchRemoteMediaAction(
     }
     if (iframe) {
       sendCrossOriginIframeMediaCommands(iframe, "mute");
-      emitRemoteHudFeedback("🔇", "Mute Toggle Sent");
+      emitRemoteHudFeedback("🔇", "Mute Toggled");
       return true;
     }
     return false;
@@ -693,7 +921,7 @@ export function dispatchRemoteMediaAction(
     return false;
   }
 
-  // 6. FULLSCREEN TOGGLE
+  // FULLSCREEN TOGGLE
   if (action === "fullscreen") {
     const fsEl =
       document.fullscreenElement || (document as any).webkitFullscreenElement;
@@ -720,7 +948,6 @@ export function dispatchRemoteMediaAction(
         else if ((target as any).webkitRequestFullscreen) {
           (target as any).webkitRequestFullscreen();
         } else if (video && (video as any).webkitEnterFullscreen) {
-          // iPhone Safari native fullscreen video
           (video as any).webkitEnterFullscreen();
         }
         emitRemoteHudFeedback("⛶", "Fullscreen");
@@ -752,14 +979,14 @@ function isTypingElement(target: EventTarget | null): boolean {
 }
 
 /**
- * Installs global listeners for:
- *  - TV Remotes (Android TV, Google TV, Fire TV, Samsung Tizen, LG webOS, IR/CEC)
- *  - Native Capacitor Android Hardware Back Button (works even inside iframes!)
- *  - PlayStation (DualShock/DualSense) & Xbox (One/Series) Gamepads
- *  - iPhone / iPad / Apple TV / Bluetooth Media Session API
+ * Installs global headless listeners for TV remotes, projector remotes,
+ * Fire TV / Google TV / Android TV, PlayStation & Xbox controllers, and iOS MediaSession.
  */
 export function initGlobalRemoteMediaController(): () => void {
   if (typeof window === "undefined") return () => {};
+
+  // Take authoritative control of Capacitor Android hardware Back button
+  installSingleBackButtonAuthority();
 
   const onKeyDown = (e: KeyboardEvent) => {
     const key = e.key || "";
@@ -767,7 +994,7 @@ export function initGlobalRemoteMediaController(): () => void {
     const kc = e.keyCode || e.which || 0;
     const typing = isTypingElement(e.target);
 
-    // 1. Hardware Back / Return Keys (Samsung 10009, LG webOS 461, Android 4, BrowserBack, Escape, Backspace)
+    // 1. Hardware Back / Return Keys (Projector, Google TV, Firestick, Samsung, LG, Keyboard)
     const isBackKey =
       key === "BrowserBack" ||
       key === "GoBack" ||
@@ -782,24 +1009,8 @@ export function initGlobalRemoteMediaController(): () => void {
       (!typing && key === "Escape");
 
     if (isBackKey) {
-      // Allow Escape inside custom inputs to blur them first
       if (typing && key === "Escape") {
         (e.target as HTMLElement)?.blur();
-        return;
-      }
-      // On Home with no modals and no fullscreen, don't hijack Escape
-      const hasDialog = Boolean(
-        document.querySelector('[role="dialog"][aria-modal="true"]')
-      );
-      const hasFs = Boolean(
-        document.fullscreenElement || (document as any).webkitFullscreenElement
-      );
-      if (
-        !hasDialog &&
-        !hasFs &&
-        window.location.pathname === "/" &&
-        key === "Escape"
-      ) {
         return;
       }
       e.preventDefault();
@@ -810,7 +1021,7 @@ export function initGlobalRemoteMediaController(): () => void {
 
     if (typing) return;
 
-    // 2. Dedicated Remote Media Buttons (Work on EVERY page!)
+    // 2. Physical Remote Media Buttons (Play, Pause, Play/Pause, Stop, FF, RW, CH+/CH-)
     if (key === "MediaPlay" || key === "Play" || kc === 415 || kc === 126 || kc === 250) {
       e.preventDefault();
       e.stopPropagation();
@@ -840,20 +1051,35 @@ export function initGlobalRemoteMediaController(): () => void {
       key === "FastFwd" ||
       kc === 417 ||
       kc === 228 ||
-      kc === 90
+      kc === 90 ||
+      kc === 273
     ) {
       e.preventDefault();
       e.stopPropagation();
       dispatchRemoteMediaAction("ff", { seekSeconds: 15, source: "remote" });
       return;
     }
-    if (key === "MediaRewind" || key === "Rewind" || kc === 412 || kc === 227 || kc === 89) {
+    if (
+      key === "MediaRewind" ||
+      key === "Rewind" ||
+      kc === 412 ||
+      kc === 227 ||
+      kc === 89 ||
+      kc === 272
+    ) {
       e.preventDefault();
       e.stopPropagation();
       dispatchRemoteMediaAction("rw", { seekSeconds: 15, source: "remote" });
       return;
     }
-    if (key === "MediaTrackNext" || key === "ChannelUp" || kc === 176 || kc === 87 || kc === 427) {
+    if (
+      key === "MediaTrackNext" ||
+      key === "ChannelUp" ||
+      kc === 176 ||
+      kc === 87 ||
+      kc === 427 ||
+      kc === 166
+    ) {
       e.preventDefault();
       dispatchRemoteMediaAction("next", { source: "remote" });
       return;
@@ -863,20 +1089,27 @@ export function initGlobalRemoteMediaController(): () => void {
       key === "ChannelDown" ||
       kc === 177 ||
       kc === 88 ||
-      kc === 428
+      kc === 428 ||
+      kc === 167
     ) {
       e.preventDefault();
       dispatchRemoteMediaAction("prev", { source: "remote" });
       return;
     }
-    if (key === "AudioVolumeMute" || kc === 173) {
+    if (key === "AudioVolumeMute" || kc === 173 || kc === 164) {
       dispatchRemoteMediaAction("mute", { source: "remote" });
       return;
     }
 
-    // 3. Standard Media Keyboard Shortcuts when on a Movie/Player Route
+    // 3. Keyboard Media Shortcuts on Movie / Player Routes
     if (isOnMediaPlaybackRoute()) {
-      if (key === "k" || key === "K" || (code === "Space" && document.activeElement?.tagName !== "BUTTON" && document.activeElement?.tagName !== "A")) {
+      if (
+        key === "k" ||
+        key === "K" ||
+        (code === "Space" &&
+          document.activeElement?.tagName !== "BUTTON" &&
+          document.activeElement?.tagName !== "A")
+      ) {
         e.preventDefault();
         dispatchRemoteMediaAction("toggle", { source: "remote" });
         return;
@@ -904,26 +1137,17 @@ export function initGlobalRemoteMediaController(): () => void {
     }
   };
 
+  // Also capture legacy Cordova/Android DOM `backbutton` event if fired
+  const onDomBackButton = (e: Event) => {
+    e.preventDefault();
+    e.stopPropagation();
+    performSmartBackNavigation();
+  };
+
   window.addEventListener("keydown", onKeyDown, true);
+  document.addEventListener("backbutton", onDomBackButton, true);
 
-  // 4. Native Capacitor Hardware Back Button (Fires even when cross-origin iframe has focus!)
-  let capBackHandle: { remove?: () => void } | null = null;
-  const capApp = (window as any).Capacitor?.Plugins?.App;
-  if (capApp?.addListener) {
-    try {
-      Promise.resolve(
-        capApp.addListener("backButton", () => {
-          performSmartBackNavigation();
-        })
-      ).then((handle) => {
-        capBackHandle = handle;
-      }).catch(() => {});
-    } catch {
-      // ignore outside Capacitor
-    }
-  }
-
-  // 5. iPhone / iPad / Apple TV / Bluetooth Media Session API Handlers
+  // 4. iPhone / iPad / Apple TV / Bluetooth Media Session API Handlers
   const bindMediaSessionHandlers = () => {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
     const ms = navigator.mediaSession;
@@ -962,8 +1186,7 @@ export function initGlobalRemoteMediaController(): () => void {
   bindMediaSessionHandlers();
   const msSyncInterval = window.setInterval(bindMediaSessionHandlers, 4000);
 
-  // 6. PlayStation (DualShock / DualSense) & Xbox (One / Series X|S) Gamepad Media & Back Loop
-  //    Zero CPU when no controller is connected; activates automatically on gamepadconnected!
+  // 5. PlayStation (DualShock / DualSense) & Xbox (One / Series X|S) Gamepad Media & Back Loop
   let rafId: number | null = null;
   const prevButtons = new Map<number, boolean[]>();
   let lastStickScrollAt = 0;
@@ -991,7 +1214,7 @@ export function initGlobalRemoteMediaController(): () => void {
       const cur = gp.buttons.map((b) => Boolean(b?.pressed));
       const justPressed = (idx: number) => Boolean(cur[idx] && !prev[idx]);
 
-      // Button 1: Xbox B / PlayStation Circle -> Smart Back to Referring Page!
+      // Button 1: Xbox B / PlayStation Circle -> Smart Back (3x exits app!)
       if (justPressed(1)) {
         performSmartBackNavigation();
       }
@@ -1001,17 +1224,12 @@ export function initGlobalRemoteMediaController(): () => void {
         dispatchRemoteMediaAction("stop", { source: "gamepad" });
       }
 
-      // Button 2: Xbox X / PlayStation Square -> Play / Pause Toggle on media routes
-      if (justPressed(2) && isOnMediaPlaybackRoute()) {
+      // Button 2 (Xbox X / PS Square) or Button 9 (Xbox Menu / PS Options) -> Play/Pause
+      if ((justPressed(2) || justPressed(9)) && isOnMediaPlaybackRoute()) {
         dispatchRemoteMediaAction("toggle", { source: "gamepad" });
       }
 
-      // Button 9: Xbox Menu/Start / PlayStation Options -> Play/Pause on player
-      if (justPressed(9) && isOnMediaPlaybackRoute()) {
-        dispatchRemoteMediaAction("toggle", { source: "gamepad" });
-      }
-
-      // Button 3: Xbox Y / PlayStation Triangle -> Toggle Fullscreen on media routes
+      // Button 3: Xbox Y / PlayStation Triangle -> Toggle Fullscreen
       if (justPressed(3) && isOnMediaPlaybackRoute()) {
         dispatchRemoteMediaAction("fullscreen", { source: "gamepad" });
       }
@@ -1034,7 +1252,7 @@ export function initGlobalRemoteMediaController(): () => void {
         });
       }
 
-      // Right Analog Stick Vertical (axes[3]) -> Smooth Page Scroll OR Volume on player
+      // Right Stick Up/Down -> Scroll or Volume
       const ry = gp.axes?.[3] ?? 0;
       if (Math.abs(ry) > 0.45 && now - lastStickScrollAt > 90) {
         lastStickScrollAt = now;
@@ -1064,13 +1282,9 @@ export function initGlobalRemoteMediaController(): () => void {
 
   return () => {
     window.removeEventListener("keydown", onKeyDown, true);
+    document.removeEventListener("backbutton", onDomBackButton, true);
     window.removeEventListener("gamepadconnected", startGamepadLoopIfPresent);
     window.clearInterval(msSyncInterval);
     if (rafId !== null) window.cancelAnimationFrame(rafId);
-    try {
-      capBackHandle?.remove?.();
-    } catch {
-      // ignore
-    }
   };
 }
