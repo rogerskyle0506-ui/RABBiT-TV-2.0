@@ -387,18 +387,74 @@ const INDEX_OVERHAUL_STYLES = `
     z-index: 0;
   }
 
-  /* Armored Theme-Synced Containers for Index Features */
+  /* ==========================================================================
+     VIEWPORT-LOCKED PRISTINE HERO STAGE + ATTACHED BOTTOM INFO WRAPPER
+     Strict Rule: ZERO overlays, ratings, text, badges, or controls on banner art!
+     ========================================================================== */
+  .rabtv-idx-hero-shell {
+    position: relative;
+    width: 100%;
+    box-sizing: border-box;
+    border-radius: clamp(20px, 3vw, 28px);
+    overflow: hidden;
+    background: var(--idx-bg-base);
+    border: 1.5px solid var(--idx-border-accent);
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.88), var(--idx-glow);
+    contain: layout paint;
+  }
+  .rabtv-idx-hero-media {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    min-height: clamp(200px, 48vw, 340px);
+    max-height: min(56dvh, 520px);
+    background: #000;
+    overflow: hidden;
+  }
+  .rabtv-idx-hero-media img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 22%;
+  }
+  /* Dedicated Attached Bottom Wrapper — Holds ALL Info, Rating, Controls & Buttons */
+  .rabtv-idx-hero-footer {
+    position: relative;
+    width: 100%;
+    box-sizing: border-box;
+    padding: clamp(14px, 2.6vw, 24px) clamp(16px, 3.2vw, 28px);
+    background: linear-gradient(180deg, var(--idx-bg-elevated) 0%, var(--idx-bg-base) 100%);
+    border-top: 1.5px solid var(--idx-border-subtle);
+  }
+  /* Short Phone Landscape Guard (max-height <= 500px): keep banner + wrapper proportional */
+  @media (min-width: 640px) and (max-height: 500px) {
+    .rabtv-idx-hero-media {
+      aspect-ratio: auto;
+      min-height: 165px;
+      height: clamp(175px, 48dvh, 235px);
+    }
+    .rabtv-idx-hero-footer {
+      padding: 12px 18px;
+    }
+  }
+
+  /* Armored Theme-Synced Action Tray (Generous Inset Padding Past Bolted End-Caps!) */
   .rabtv-idx-tray {
     position: relative;
     overflow: hidden;
+    box-sizing: border-box;
     border-radius: 20px;
     border: 1px solid var(--idx-border-subtle);
     background: var(--idx-bg-recessed);
+    padding: 14px 16px;
     contain: layout paint;
   }
   .rabtv-idx-tray--rich {
     border-color: transparent;
     box-shadow: var(--idx-glow);
+    padding: clamp(18px, 3.4vw, 24px) clamp(24px, 7.5%, 64px);
   }
   .rabtv-idx-plate-art {
     position: absolute;
@@ -413,35 +469,84 @@ const INDEX_OVERHAUL_STYLES = `
   }
   .rabtv-idx-plate-scrim {
     position: absolute;
-    inset: 6px 12px;
+    inset: 10px 18px;
     border-radius: 12px;
     background: var(--idx-bg-base);
-    opacity: 0.62;
+    opacity: 0.68;
     pointer-events: none;
     z-index: 1;
   }
+
+  /* Armored Catalog Vault (Proportional Safe-Zone Padding Past Steel Side Rails & Skull Corners!) */
   .rabtv-idx-vault {
     position: relative;
     overflow: hidden;
+    box-sizing: border-box;
     border-radius: 26px;
     border: 1.5px solid var(--idx-border-subtle);
     background: var(--idx-bg-base);
+    padding: 16px;
     contain: layout paint;
+  }
+  .rabtv-idx-vault--rich {
+    padding: clamp(30px, 6.2vw, 54px) clamp(24px, 7.2%, 68px) clamp(24px, 4.5vw, 40px);
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85), var(--idx-glow);
   }
   .rabtv-idx-vault-art-top {
     position: absolute;
     inset-inline: 0;
     top: 0;
-    height: min(560px, 100%);
+    height: min(620px, 100%);
     background-size: 100% auto;
     background-position: top center;
     background-repeat: no-repeat;
-    opacity: 0.65;
+    opacity: 0.70;
     filter: var(--rabtv-idx-plate-filter);
-    -webkit-mask-image: linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.75) 55%, transparent 100%);
-    mask-image: linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.75) 55%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.78) 58%, transparent 100%);
+    mask-image: linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.78) 58%, transparent 100%);
     pointer-events: none;
     z-index: 0;
+  }
+
+  /* Viewport-Consistent Poster Grid (Never Overflows Portrait OR Short Landscape!) */
+  .rabtv-idx-grid {
+    display: grid;
+    width: 100%;
+    box-sizing: border-box;
+    align-items: stretch;
+  }
+  .rabtv-idx-grid--small {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: clamp(8px, 2vw, 14px);
+  }
+  .rabtv-idx-grid--medium {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: clamp(10px, 2.4vw, 16px);
+  }
+  .rabtv-idx-grid--large {
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+    gap: clamp(14px, 2.6vw, 20px);
+  }
+  @media (min-width: 640px) {
+    .rabtv-idx-grid--small { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .rabtv-idx-grid--medium { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .rabtv-idx-grid--large { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (min-width: 640px) and (max-height: 500px) {
+    /* Short Phone Landscape: fit balanced rows so cards never clip vertically */
+    .rabtv-idx-grid--small { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .rabtv-idx-grid--medium { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .rabtv-idx-grid--large { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @media (min-width: 900px) {
+    .rabtv-idx-grid--small { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .rabtv-idx-grid--medium { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .rabtv-idx-grid--large { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @media (min-width: 1200px) {
+    .rabtv-idx-grid--small { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .rabtv-idx-grid--medium { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .rabtv-idx-grid--large { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
   .rabtv-idx-section-hdr {
     position: relative;
@@ -818,18 +923,18 @@ export function MediaCard({
   if (effectiveSize === "small") {
     return (
       <div
-        className={`group flex ${dimensions.card} ${cardThemeStyles.bg} border ${cardThemeStyles.border} focus-within:ring-4 ${cardThemeStyles.ring} hover:scale-105 overflow-hidden relative ${radiusClass} transition w-full shadow-lg bg-black`}
+        className={`group flex flex-col w-full min-w-0 overflow-hidden ${radiusClass} ${cardThemeStyles.bg} border ${cardThemeStyles.border} focus-within:ring-4 ${cardThemeStyles.ring} hover:-translate-y-0.5 transition shadow-lg bg-black`}
       >
         <Link
           to="/details"
           search={detailsSearch}
           onClick={() => recordSportsFromTitle(`${item.title} ${item.genre || ""}`, 1.5)}
-          className="absolute inset-0 z-10 focus:outline-none"
+          className="relative block w-full aspect-[2/3] overflow-hidden bg-black focus:outline-none"
         >
           <img
             src={item.image}
             alt={item.title}
-            className="absolute inset-0 h-full w-full object-cover object-center"
+            className="w-full h-full object-cover object-center transition group-hover:scale-105"
             loading="lazy"
           />
           <CoverArtStatusTint
@@ -837,37 +942,93 @@ export function MediaCard({
             isBrokenFallback={cardBrokenFlag}
             compact={true}
           />
-          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent p-1.5 text-center z-10">
-            <p className="text-[10px] font-bold text-white truncate px-1 rounded bg-black/60 border border-white/10">
-              {item.title}
-            </p>
-          </div>
         </Link>
-        {onQuickPreview && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onQuickPreview(item);
-            }}
-            title="Quick Preview & Trailer"
-            aria-label={`Preview ${item.title}`}
-            className="absolute top-1.5 right-1.5 z-20 h-6 w-6 rounded-full bg-black/80 hover:bg-black border border-white/25 text-[10px] text-white flex items-center justify-center cursor-pointer"
+        <div className="px-1.5 py-1.5 bg-black/92 border-t border-white/10 flex items-center justify-between gap-1 min-w-0">
+          <Link
+            to="/details"
+            search={detailsSearch}
+            className="text-[10px] font-bold text-white truncate flex-1 min-w-0 text-left"
           >
-            👁
-          </button>
-        )}
+            {item.title}
+          </Link>
+          {onQuickPreview && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuickPreview(item);
+              }}
+              title="Quick Preview & Trailer"
+              aria-label={`Preview ${item.title}`}
+              className="h-5 w-5 shrink-0 rounded-full bg-white/10 hover:bg-white/25 border border-white/20 text-[9px] text-white flex items-center justify-center cursor-pointer"
+            >
+              👁
+            </button>
+          )}
+        </div>
       </div>
     );
   }
 
   return (
     <div
-      className={`group relative flex w-full flex-col overflow-hidden ${radiusClass} ${cardThemeStyles.bg} border ${cardThemeStyles.border} shadow-xl transition hover:-translate-y-1 ${cardThemeStyles.ring} ${dimensions.card}`}
+      className={`group relative flex w-full min-w-0 flex-col overflow-hidden ${radiusClass} ${cardThemeStyles.bg} border ${cardThemeStyles.border} shadow-xl transition hover:-translate-y-1 ${cardThemeStyles.ring}`}
     >
-      {/* Interactive Top-Right Quick Actions (+ My List, ★ Fav, 👁 Preview) */}
-      {(onQuickPreview || onQuickToggleList || onQuickToggleFav) && (
-        <div className="absolute top-2 right-2 z-20 flex items-center gap-1">
+      {/* Clean Poster Art — ZERO floating buttons blocking poster titles or faces! */}
+      <Link
+        to="/details"
+        search={detailsSearch}
+        onClick={() => recordSportsFromTitle(`${item.title} ${item.genre || ""}`, 1.5)}
+        className="block relative overflow-hidden w-full aspect-[2/3] bg-black focus:outline-none"
+      >
+        <img
+          src={item.image}
+          alt={item.title}
+          className="w-full h-full object-cover object-center transition group-hover:scale-105"
+          loading="lazy"
+        />
+        <CoverArtStatusTint
+          mediaKey={cardStatusKey}
+          isBrokenFallback={cardBrokenFlag}
+          compact={false}
+        />
+      </Link>
+
+      {/* Dedicated Attached Info & Action Footer Wrapper Below Poster */}
+      <div className="p-2.5 bg-black/92 border-t border-white/10 flex flex-col justify-between gap-2 flex-1 min-w-0 text-left">
+        <div className="space-y-1 min-w-0">
+          {showBadges && (
+            <div className="flex items-center justify-between gap-1.5 min-w-0">
+              <span className="rounded-full bg-white/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-200 truncate max-w-[68%] border border-white/10">
+                {item.genre ?? "TV"}
+              </span>
+              {item.year ? (
+                <span className="text-[10px] text-slate-300 font-semibold shrink-0 tabular-nums">
+                  {item.year}
+                </span>
+              ) : null}
+            </div>
+          )}
+          <Link
+            to="/details"
+            search={detailsSearch}
+            className={`block font-black text-white truncate hover:underline ${dimensions.text}`}
+          >
+            {item.title}
+          </Link>
+          {showBadges && item.rating && (
+            <p className="text-[11px] text-yellow-300 font-bold">⭐ {item.rating}</p>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1 pt-1 border-t border-white/10">
+          <Link
+            to="/details"
+            search={detailsSearch}
+            className={`flex-1 text-center rounded-full bg-white/10 hover:bg-white/20 border border-white/15 py-1.5 text-[10px] font-black text-white transition focus:outline-none focus:ring-2 ${cardThemeStyles.ring}`}
+          >
+            WATCH →
+          </Link>
           {onQuickToggleList && (
             <button
               type="button"
@@ -877,10 +1038,10 @@ export function MediaCard({
               }}
               title={inMyList ? "Remove from Watch Later" : "Save to Watch Later"}
               aria-label={inMyList ? `Remove ${item.title} from Watch Later` : `Add ${item.title} to Watch Later`}
-              className={`h-7 w-7 rounded-full border text-xs font-black flex items-center justify-center cursor-pointer transition ${
+              className={`h-7 w-7 shrink-0 rounded-full border text-xs font-black flex items-center justify-center cursor-pointer transition ${
                 inMyList
                   ? "bg-emerald-600/90 border-emerald-300 text-white"
-                  : "bg-black/75 hover:bg-black border-white/20 text-zinc-200 hover:text-white"
+                  : "bg-black/80 hover:bg-white/15 border-white/20 text-zinc-200 hover:text-white"
               }`}
             >
               {inMyList ? "✓" : "+"}
@@ -895,10 +1056,10 @@ export function MediaCard({
               }}
               title={inFavorites ? "Remove from Favorites" : "Add to Favorites"}
               aria-label={inFavorites ? `Unfavorite ${item.title}` : `Favorite ${item.title}`}
-              className={`h-7 w-7 rounded-full border text-xs font-black flex items-center justify-center cursor-pointer transition ${
+              className={`h-7 w-7 shrink-0 rounded-full border text-xs font-black flex items-center justify-center cursor-pointer transition ${
                 inFavorites
                   ? "bg-amber-500/90 border-amber-200 text-black"
-                  : "bg-black/75 hover:bg-black border-white/20 text-zinc-200 hover:text-amber-300"
+                  : "bg-black/80 hover:bg-white/15 border-white/20 text-zinc-200 hover:text-amber-300"
               }`}
             >
               {inFavorites ? "★" : "☆"}
@@ -913,59 +1074,12 @@ export function MediaCard({
               }}
               title="Quick Preview & Trailer"
               aria-label={`Quick preview ${item.title}`}
-              className="h-7 w-7 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs text-white flex items-center justify-center cursor-pointer transition"
+              className="h-7 w-7 shrink-0 rounded-full bg-black/80 hover:bg-white/15 border border-white/20 text-xs text-white flex items-center justify-center cursor-pointer transition"
             >
               👁
             </button>
           )}
         </div>
-      )}
-
-      <Link
-        to="/details"
-        search={detailsSearch}
-        onClick={() => recordSportsFromTitle(`${item.title} ${item.genre || ""}`, 1.5)}
-        className="block relative overflow-hidden flex-1 focus:outline-none w-full h-full bg-black flex items-center justify-center"
-      >
-        <img
-          src={item.image}
-          alt={item.title}
-          className="absolute inset-0 h-full w-full object-cover object-center transition group-hover:scale-105"
-          loading="lazy"
-        />
-        <CoverArtStatusTint
-          mediaKey={cardStatusKey}
-          isBrokenFallback={cardBrokenFlag}
-          compact={false}
-        />
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent p-2.5 z-10">
-          {showBadges && (
-            <div className="flex items-center justify-between mb-1">
-              <span className="rounded-full bg-black/65 px-2 py-0.5 text-[9px] uppercase tracking-[0.18em] text-slate-200 truncate max-w-[70%] border border-white/10">
-                {item.genre ?? "TV"}
-              </span>
-              {item.year ? (
-                <span className="text-[10px] text-slate-300 font-medium">{item.year}</span>
-              ) : null}
-            </div>
-          )}
-          <h4 className={`font-bold text-white drop-shadow truncate ${dimensions.text}`}>
-            {item.title}
-          </h4>
-          {showBadges && item.rating && (
-            <p className="mt-0.5 text-xs text-yellow-300 font-semibold drop-shadow">⭐ {item.rating}</p>
-          )}
-        </div>
-      </Link>
-
-      <div className="p-2 bg-black/90 border-t border-white/10 flex items-center gap-1.5 z-20">
-        <Link
-          to="/details"
-          search={detailsSearch}
-          className={`flex-1 text-center rounded-full bg-gradient-to-r from-black/80 via-black to-black/80 border border-white/15 py-1 text-[10px] font-bold text-white shadow-inner hover:bg-white/20 transition focus:outline-none focus:ring-2 ${cardThemeStyles.ring}`}
-        >
-          WATCH →
-        </Link>
       </div>
     </div>
   );
@@ -2131,13 +2245,9 @@ function Home() {
   }, [carouselSlides.length, heroPaused, reducedMotion]);
 
   const gridColsClass = useMemo(() => {
-    if (cardSize === "small") {
-      return "grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 justify-items-center";
-    }
-    if (cardSize === "medium") {
-      return "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 justify-items-center";
-    }
-    return "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 justify-items-center";
+    if (cardSize === "small") return "rabtv-idx-grid rabtv-idx-grid--small";
+    if (cardSize === "medium") return "rabtv-idx-grid rabtv-idx-grid--medium";
+    return "rabtv-idx-grid rabtv-idx-grid--large";
   }, [cardSize]);
 
   const themeStyles =
@@ -2254,12 +2364,12 @@ function Home() {
   };
 
   return (
-    <main className={`min-h-screen ${themeStyles.bg} text-slate-100 transition-colors duration-300 pb-20 relative`}>
+    <main className={`min-h-screen w-full max-w-full overflow-x-clip box-border ${themeStyles.bg} text-slate-100 transition-colors duration-300 pb-24 relative`}>
       <style>{INDEX_OVERHAUL_STYLES}</style>
       <AppWallpaper />
-      <div className="relative z-10">
-        {/* Sticky Navigation Pill Bar */}
-        <div className="sticky top-0 z-30 mb-4 mt-2 px-3 py-2.5 bg-black/75 backdrop-blur-xl border-b border-white/10 shadow-lg">
+      <div className="relative z-10 w-full box-border">
+        {/* Top Navigation Pill Bar (Non-colliding with __root.tsx sticky header across Portrait & Landscape!) */}
+        <div className="mb-3 sm:mb-4 mt-1 px-2.5 sm:px-5 py-2 bg-black/70 border-b border-white/10 shadow-lg">
           <div className="mx-auto flex max-w-7xl items-center justify-center text-center">
             <div className="w-full flex justify-center">
               <ScrollPillBar
@@ -2359,214 +2469,341 @@ function Home() {
           )}
 
           {/* ====================================================================
-              RESTORED FULL-SCALE CINEMATIC HERO BANNER (Full max-w-7xl + Tall Theater Stage!)
+              PRISTINE UNOBSTRUCTED HERO BANNER + ATTACHED BOTTOM INFO WRAPPER
+              Strict Rule: NOTHING is placed on top of the featured banner image!
+              All metadata, ratings, descriptions, controls & buttons sit cleanly
+              inside the attached bottom wrapper below the banner.
               ==================================================================== */}
           {activeSlide ? (
-            <div className="relative w-full">
+            <section className="rabtv-idx-hero-shell w-full">
               {activeSlide.kind === "media" ? (
-                <div
-                  className={`w-full overflow-hidden rounded-[26px] border-2 ${themeStyles.borderGlow} bg-gradient-to-br ${themeStyles.cardGradient} ${
-                    glowOff ? "shadow-xl" : "shadow-[0_24px_70px_rgba(0,0,0,0.9)]"
-                  } relative h-[410px] sm:h-[490px] lg:h-[550px] flex flex-col justify-end group`}
-                >
-                  {/* Full-Bleed Crisp Hero Backdrop */}
-                  <div className="absolute inset-0 w-full h-full overflow-hidden bg-black">
+                <>
+                  {/* 100% CLEAN, PRISTINE BANNER IMAGE (Zero Overlays, Zero Text, Zero Buttons!) */}
+                  <Link
+                    to="/details"
+                    search={getDetailsSearch(activeSlide.item)}
+                    onClick={() =>
+                      recordSportsFromTitle(
+                        `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
+                        1.5
+                      )
+                    }
+                    className="rabtv-idx-hero-media group focus:outline-none"
+                    aria-label={`Watch ${activeSlide.item.title}`}
+                  >
                     <img
                       src={getHeroBackdropUrl(activeSlide.item)}
                       alt={activeSlide.item.title}
-                      className="absolute inset-0 h-full w-full object-cover object-center opacity-95 transition duration-700 group-hover:scale-[1.03]"
+                      className="transition duration-500 group-hover:scale-[1.02]"
                     />
-                    <CoverArtStatusTint
-                      mediaKey={buildStreamStatusKey({
-                        mediaKind: getDetailsSearch(activeSlide.item).type,
-                        id: getDetailsSearch(activeSlide.item).id,
-                      })}
-                      isBrokenFallback={isTitleBroken(activeSlide.item.id)}
-                      showPill={true}
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/15" />
-                    <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/25 to-transparent" />
-                  </div>
+                  </Link>
 
-                  {/* Interactive Hero Spotlight Content + Quick Action Buttons */}
-                  <div className="relative z-10 p-4 sm:p-7 lg:p-9 max-w-3xl text-left space-y-2.5">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span
-                        className={`rounded-full border border-white/20 bg-black/75 px-3 py-1 text-[10px] font-black uppercase tracking-[0.22em] ${themeStyles.accentText}`}
-                      >
-                        ★ Featured • {activeSlide.item.genre ?? "Entertainment"}
-                      </span>
-                      {activeSlide.item.rating && (
-                        <span className="rounded-full border border-yellow-400/45 bg-black/75 px-2.5 py-1 text-[10.5px] font-black text-yellow-300">
-                          ⭐ {activeSlide.item.rating}
+                  {/* ATTACHED BOTTOM INFO & CONTROLS WRAPPER */}
+                  <div className="rabtv-idx-hero-footer space-y-3 text-left">
+                    {/* Row 1: Metadata Badges Left + Carousel Controls Right */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span
+                          className={`rounded-full border border-white/20 bg-black/75 px-3 py-1 text-[10px] font-black uppercase tracking-[0.18em] ${themeStyles.accentText}`}
+                        >
+                          ★ Featured • {activeSlide.item.genre ?? "Entertainment"}
                         </span>
-                      )}
-                      {activeSlide.item.year && (
-                        <span className="rounded-full border border-white/15 bg-black/70 px-2.5 py-1 text-[10.5px] font-bold text-slate-200">
-                          {activeSlide.item.year}
-                        </span>
+                        {activeSlide.item.rating && (
+                          <span className="rounded-full border border-yellow-400/45 bg-black/75 px-2.5 py-1 text-[10.5px] font-black text-yellow-300">
+                            ⭐ {activeSlide.item.rating}
+                          </span>
+                        )}
+                        {activeSlide.item.year && (
+                          <span className="rounded-full border border-white/15 bg-black/70 px-2.5 py-1 text-[10.5px] font-bold text-slate-200 tabular-nums">
+                            {activeSlide.item.year}
+                          </span>
+                        )}
+                      </div>
+
+                      {carouselSlides.length > 1 && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            aria-label={heroPaused ? "Resume hero slideshow" : "Pause hero slideshow"}
+                            onClick={() => setHeroPaused((p) => !p)}
+                            className="h-8 w-8 rounded-full bg-black/75 hover:bg-white/15 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                            title={heroPaused ? "Resume auto-cycle" : "Pause auto-cycle"}
+                          >
+                            {heroPaused ? "▶" : "❚❚"}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Previous featured slide"
+                            onClick={() =>
+                              setCurrentHeroIndex(
+                                (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
+                              )
+                            }
+                            className="h-8 w-8 rounded-full bg-black/75 hover:bg-white/15 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                          >
+                            ◀
+                          </button>
+                          <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
+                            {safeHeroIndex + 1} / {carouselSlides.length}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Next featured slide"
+                            onClick={() =>
+                              setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
+                            }
+                            className="h-8 w-8 rounded-full bg-black/75 hover:bg-white/15 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                          >
+                            ▶
+                          </button>
+                        </div>
                       )}
                     </div>
 
-                    <h2 className="text-2xl sm:text-4xl lg:text-5xl font-black text-white leading-tight drop-shadow-[0_4px_14px_rgba(0,0,0,0.95)] line-clamp-2">
-                      {activeSlide.item.title}
-                    </h2>
+                    {/* Row 2: Title & Description */}
+                    <div className="space-y-1">
+                      <h2 className="text-xl sm:text-3xl lg:text-4xl font-black text-white leading-tight line-clamp-2">
+                        {activeSlide.item.title}
+                      </h2>
+                      {activeSlide.item.description && (
+                        <p className="text-xs sm:text-sm leading-relaxed text-slate-300 line-clamp-2 sm:line-clamp-3 max-w-4xl">
+                          {activeSlide.item.description}
+                        </p>
+                      )}
+                    </div>
 
-                    <p className="text-xs sm:text-sm lg:text-base leading-relaxed text-slate-200/95 line-clamp-2 sm:line-clamp-3 drop-shadow max-w-2xl">
-                      {activeSlide.item.description}
-                    </p>
+                    {/* Row 3: Action Buttons + Slide Dots */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          to="/details"
+                          search={getDetailsSearch(activeSlide.item)}
+                          onClick={() =>
+                            recordSportsFromTitle(
+                              `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
+                              1.5
+                            )
+                          }
+                          className={`inline-flex items-center gap-2 rounded-2xl px-5 sm:px-6 ${
+                            largeButtons ? "py-3 text-sm" : "py-2.5 text-xs sm:text-sm"
+                          } font-black uppercase tracking-wider text-white transition hover:scale-[1.03] ${themeStyles.btnActive}`}
+                        >
+                          <span>▶</span>
+                          <span>Watch Now</span>
+                        </Link>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <Link
-                        to="/details"
-                        search={getDetailsSearch(activeSlide.item)}
-                        onClick={() =>
-                          recordSportsFromTitle(
-                            `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
-                            1.5
-                          )
-                        }
-                        className={`inline-flex items-center gap-2 rounded-2xl px-5 sm:px-6 ${
-                          largeButtons ? "py-3.5 text-sm" : "py-2.5 text-xs sm:text-sm"
-                        } font-black uppercase tracking-wider text-white transition hover:scale-105 ${themeStyles.btnActive}`}
-                      >
-                        <span>▶</span>
-                        <span>Watch Now</span>
-                      </Link>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenQuickPreview(activeSlide.item)}
+                          className={`inline-flex items-center gap-1.5 rounded-2xl border border-white/25 bg-black/75 hover:bg-white/15 px-4 ${
+                            largeButtons ? "py-3 text-sm" : "py-2.5 text-xs sm:text-sm"
+                          } font-extrabold text-white cursor-pointer transition`}
+                        >
+                          <span>🎬 Trailer &amp; Info</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handleOpenQuickPreview(activeSlide.item)}
-                        className={`inline-flex items-center gap-1.5 rounded-2xl border border-white/25 bg-black/75 hover:bg-white/15 px-4 ${
-                          largeButtons ? "py-3.5 text-sm" : "py-2.5 text-xs sm:text-sm"
-                        } font-extrabold text-white cursor-pointer transition`}
-                      >
-                        <span>🎬 Trailer & Info</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickToggleList(activeSlide.item)}
+                          className={`inline-flex items-center gap-1.5 rounded-2xl border px-4 ${
+                            largeButtons ? "py-3 text-sm" : "py-2.5 text-xs sm:text-sm"
+                          } font-extrabold cursor-pointer transition ${
+                            myListIdSet.has(String(activeSlide.item.id).replace(/^(movie|tv)-/i, ""))
+                              ? "bg-emerald-600/85 border-emerald-300 text-white"
+                              : "border-white/25 bg-black/75 hover:bg-white/15 text-zinc-100"
+                          }`}
+                        >
+                          <span>
+                            {myListIdSet.has(String(activeSlide.item.id).replace(/^(movie|tv)-/i, ""))
+                              ? "✓ In My List"
+                              : "+ My List"}
+                          </span>
+                        </button>
+                      </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleQuickToggleList(activeSlide.item)}
-                        className={`inline-flex items-center gap-1.5 rounded-2xl border px-4 ${
-                          largeButtons ? "py-3.5 text-sm" : "py-2.5 text-xs sm:text-sm"
-                        } font-extrabold cursor-pointer transition ${
-                          myListIdSet.has(String(activeSlide.item.id).replace(/^(movie|tv)-/i, ""))
-                            ? "bg-emerald-600/85 border-emerald-300 text-white"
-                            : "border-white/25 bg-black/75 hover:bg-white/15 text-zinc-100"
-                        }`}
-                      >
-                        <span>
-                          {myListIdSet.has(String(activeSlide.item.id).replace(/^(movie|tv)-/i, ""))
-                            ? "✓ In My List"
-                            : "+ My List"}
-                        </span>
-                      </button>
+                      {carouselSlides.length > 1 && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {carouselSlides.slice(0, 12).map((sl, idx) => (
+                            <button
+                              key={sl.key}
+                              type="button"
+                              onClick={() => setCurrentHeroIndex(idx)}
+                              aria-label={`Jump to featured slide ${idx + 1}`}
+                              className={`h-2 rounded-full transition-all cursor-pointer ${
+                                idx === safeHeroIndex
+                                  ? "w-6 bg-white shadow"
+                                  : "w-2 bg-white/30 hover:bg-white/60"
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
-                </div>
+                </>
               ) : activeSlide.kind === "live_sport" ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    navigate({
-                      to: "/live-tv" as any,
-                      search: {
-                        view: "sports",
-                        sport: normalizeSportCategoryId(activeSlide.match.category),
-                        matchId: activeSlide.match.id,
-                      } as any,
-                    })
-                  }
-                  className={`w-full text-left overflow-hidden rounded-[26px] border-2 ${
-                    activeSlide.match.isLive
-                      ? "border-red-400/80 shadow-[0_0_36px_rgba(239,68,68,0.32)]"
-                      : "border-amber-400/70"
-                  } bg-gradient-to-br from-zinc-950 via-slate-950 to-black shadow-2xl relative h-[410px] sm:h-[490px] lg:h-[550px] flex flex-col justify-between p-5 sm:p-8 group cursor-pointer focus:outline-none focus:ring-4 ${themeStyles.borderGlow}`}
-                >
-                  {activeSlide.match.posterUrl && (
-                    <img
-                      src={activeSlide.match.posterUrl}
-                      alt={activeSlide.match.title}
-                      className="absolute inset-0 h-full w-full object-cover opacity-35 transition duration-500 group-hover:scale-105"
-                    />
-                  )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/92 via-black/55 to-black/70 pointer-events-none" />
-
-                  <div className="relative z-10 flex items-center justify-between gap-2 flex-wrap pr-28">
-                    <span
-                      className={`rounded-full px-3.5 py-1 text-[11px] font-black uppercase tracking-widest ${
-                        activeSlide.match.isLive
-                          ? "bg-red-600 text-white animate-pulse"
-                          : "bg-amber-500/25 border border-amber-400/60 text-amber-200"
-                      }`}
-                    >
-                      {activeSlide.match.isLive ? "● LIVE GAME & STATS" : "⏰ TODAY'S GAME"}
-                    </span>
-                    <span className="rounded-full bg-black/80 border border-cyan-400/45 px-3 py-1 text-[11px] font-extrabold text-cyan-200">
-                      {activeSlide.match.sportIcon} {activeSlide.match.sportLabel}
-                    </span>
-                  </div>
-
-                  <div className="relative z-10 flex items-center justify-center gap-6 sm:gap-12 py-4">
-                    {activeSlide.match.homeTeam && activeSlide.match.awayTeam ? (
-                      <>
+                <>
+                  {/* Clean Visual Matchup Stage (Zero Overlaid Text/Controls on Poster!) */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate({
+                        to: "/live-tv" as any,
+                        search: {
+                          view: "sports",
+                          sport: normalizeSportCategoryId(activeSlide.match.category),
+                          matchId: activeSlide.match.id,
+                        } as any,
+                      })
+                    }
+                    className="rabtv-idx-hero-media w-full cursor-pointer focus:outline-none flex items-center justify-center bg-gradient-to-br from-zinc-950 via-slate-950 to-black"
+                  >
+                    {activeSlide.match.posterUrl ? (
+                      <img
+                        src={activeSlide.match.posterUrl}
+                        alt={activeSlide.match.title}
+                      />
+                    ) : activeSlide.match.homeTeam && activeSlide.match.awayTeam ? (
+                      <div className="flex items-center justify-center gap-6 sm:gap-12 px-6">
                         <div className="flex flex-col items-center gap-2 max-w-[38%]">
                           {activeSlide.match.awayTeam.badgeUrl && (
                             <img
                               src={activeSlide.match.awayTeam.badgeUrl}
-                              alt=""
-                              className="h-16 w-16 sm:h-24 sm:w-24 object-contain drop-shadow-xl"
+                              alt={activeSlide.match.awayTeam.name}
+                              style={{ width: "72px", height: "72px", objectFit: "contain" }}
                             />
                           )}
-                          <span className="text-sm sm:text-xl font-black text-white text-center line-clamp-1">
+                          <span className="text-sm sm:text-lg font-black text-white text-center line-clamp-1">
                             {activeSlide.match.awayTeam.name}
                           </span>
                         </div>
-                        <span className="text-xl sm:text-3xl font-black text-amber-300">
-                          VS
-                        </span>
+                        <span className="text-xl sm:text-3xl font-black text-amber-300">VS</span>
                         <div className="flex flex-col items-center gap-2 max-w-[38%]">
                           {activeSlide.match.homeTeam.badgeUrl && (
                             <img
                               src={activeSlide.match.homeTeam.badgeUrl}
-                              alt=""
-                              className="h-16 w-16 sm:h-24 sm:w-24 object-contain drop-shadow-xl"
+                              alt={activeSlide.match.homeTeam.name}
+                              style={{ width: "72px", height: "72px", objectFit: "contain" }}
                             />
                           )}
-                          <span className="text-sm sm:text-xl font-black text-white text-center line-clamp-1">
+                          <span className="text-sm sm:text-lg font-black text-white text-center line-clamp-1">
                             {activeSlide.match.homeTeam.name}
                           </span>
                         </div>
-                      </>
-                    ) : (
-                      <div className="text-center space-y-2">
-                        <span className="text-5xl">{activeSlide.match.sportIcon}</span>
-                        <h2 className="text-2xl sm:text-4xl font-black text-white">
-                          {activeSlide.match.title}
-                        </h2>
                       </div>
+                    ) : (
+                      <span className="text-6xl">{activeSlide.match.sportIcon}</span>
                     )}
-                  </div>
+                  </button>
 
-                  <div className="relative z-10 bg-black/75 backdrop-blur-md p-4 rounded-2xl border border-white/15 flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[10.5px] font-black uppercase tracking-widest text-amber-300">
-                        Picked Because You Watch {activeSlide.match.sportLabel}
-                      </p>
-                      <h2 className="text-base sm:text-xl font-black text-white truncate">
-                        {activeSlide.match.title}
-                      </h2>
+                  {/* Attached Bottom Info Wrapper for Live Sport Slide */}
+                  <div className="rabtv-idx-hero-footer space-y-2.5 text-left">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded-full px-3 py-1 text-[10px] font-black uppercase tracking-widest ${
+                            activeSlide.match.isLive
+                              ? "bg-red-600 text-white animate-pulse"
+                              : "bg-amber-500/25 border border-amber-400/60 text-amber-200"
+                          }`}
+                        >
+                          {activeSlide.match.isLive ? "● LIVE GAME & STATS" : "⏰ TODAY'S GAME"}
+                        </span>
+                        <span className="rounded-full bg-black/80 border border-cyan-400/45 px-2.5 py-1 text-[10.5px] font-extrabold text-cyan-200">
+                          {activeSlide.match.sportIcon} {activeSlide.match.sportLabel}
+                        </span>
+                      </div>
+
+                      {carouselSlides.length > 1 && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setHeroPaused((p) => !p)}
+                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                          >
+                            {heroPaused ? "▶" : "❚❚"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCurrentHeroIndex(
+                                (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
+                              )
+                            }
+                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                          >
+                            ◀
+                          </button>
+                          <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
+                            {safeHeroIndex + 1} / {carouselSlides.length}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
+                            }
+                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                          >
+                            ▶
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <span className="rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 px-5 py-2.5 text-xs font-black uppercase text-white shrink-0">
-                      ▶ Open Game Center →
-                    </span>
+
+                    <h2 className="text-xl sm:text-3xl font-black text-white leading-tight">
+                      {activeSlide.match.title}
+                    </h2>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate({
+                            to: "/live-tv" as any,
+                            search: {
+                              view: "sports",
+                              sport: normalizeSportCategoryId(activeSlide.match.category),
+                              matchId: activeSlide.match.id,
+                            } as any,
+                          })
+                        }
+                        className="rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 px-5 py-2.5 text-xs sm:text-sm font-black uppercase text-white cursor-pointer transition hover:scale-[1.03]"
+                      >
+                        ▶ Open Game Center &amp; Live Stats
+                      </button>
+
+                      {carouselSlides.length > 1 && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {carouselSlides.slice(0, 12).map((sl, idx) => (
+                            <button
+                              key={sl.key}
+                              type="button"
+                              onClick={() => setCurrentHeroIndex(idx)}
+                              aria-label={`Jump to featured slide ${idx + 1}`}
+                              className={`h-2 rounded-full transition-all cursor-pointer ${
+                                idx === safeHeroIndex ? "w-6 bg-white shadow" : "w-2 bg-white/30"
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </button>
+                </>
               ) : (
-                <div
-                  className={`w-full overflow-hidden rounded-[26px] border-2 ${themeStyles.borderGlow} bg-gradient-to-br ${themeStyles.cardGradient} shadow-2xl relative h-[410px] sm:h-[490px] lg:h-[550px] flex flex-col justify-end group`}
-                >
-                  <div className="absolute inset-0 w-full h-full overflow-hidden bg-black">
+                <>
+                  {/* 100% CLEAN, PRISTINE SPORTS ON DEMAND BANNER IMAGE */}
+                  <Link
+                    to="/details"
+                    search={{
+                      id: String(activeSlide.item.id),
+                      type: activeSlide.item.media_type,
+                    }}
+                    onClick={() =>
+                      recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title)
+                    }
+                    className="rabtv-idx-hero-media group focus:outline-none"
+                  >
                     {activeSlide.item.posterUrl && (
                       <img
                         src={
@@ -2575,118 +2812,113 @@ function Home() {
                             : activeSlide.item.posterUrl
                         }
                         alt={activeSlide.item.title}
-                        className="absolute inset-0 h-full w-full object-cover object-center opacity-90 transition duration-500 group-hover:scale-105"
+                        className="transition duration-500 group-hover:scale-[1.02]"
                       />
                     )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/15" />
-                  </div>
+                  </Link>
 
-                  <div className="relative z-10 p-4 sm:p-7 lg:p-9 max-w-3xl text-left space-y-2.5">
-                    <span className="inline-block rounded-full bg-black/80 border border-amber-400/60 px-3 py-1 text-[10.5px] font-black uppercase tracking-wider text-amber-200">
-                      {activeSlide.item.sportIcon} {activeSlide.item.sportLabel} On Demand • For You
-                    </span>
-                    <h2 className="text-2xl sm:text-4xl font-black text-white leading-tight drop-shadow">
+                  {/* Attached Bottom Info Wrapper for Sports On Demand Slide */}
+                  <div className="rabtv-idx-hero-footer space-y-2.5 text-left">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="rounded-full bg-black/80 border border-amber-400/60 px-3 py-1 text-[10px] font-black uppercase tracking-wider text-amber-200">
+                        {activeSlide.item.sportIcon} {activeSlide.item.sportLabel} On Demand • For You
+                      </span>
+
+                      {carouselSlides.length > 1 && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setHeroPaused((p) => !p)}
+                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                          >
+                            {heroPaused ? "▶" : "❚❚"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCurrentHeroIndex(
+                                (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
+                              )
+                            }
+                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                          >
+                            ◀
+                          </button>
+                          <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
+                            {safeHeroIndex + 1} / {carouselSlides.length}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
+                            }
+                            className="h-8 w-8 rounded-full bg-black/75 border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                          >
+                            ▶
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <h2 className="text-xl sm:text-3xl font-black text-white leading-tight">
                       {activeSlide.item.title}
                     </h2>
-                    <p className="text-xs sm:text-sm text-slate-200 line-clamp-2">
+                    <p className="text-xs sm:text-sm text-slate-300 line-clamp-2">
                       {activeSlide.item.overview || `Watch ${activeSlide.item.sportLabel} on demand`}
                     </p>
-                    <Link
-                      to="/details"
-                      search={{
-                        id: String(activeSlide.item.id),
-                        type: activeSlide.item.media_type,
-                      }}
-                      onClick={() =>
-                        recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title)
-                      }
-                      className={`inline-flex items-center gap-2 rounded-2xl px-6 py-2.5 text-xs sm:text-sm font-black uppercase text-white transition hover:scale-105 ${themeStyles.btnActive}`}
-                    >
-                      ▶ Watch Now
-                    </Link>
-                  </div>
-                </div>
-              )}
 
-              {/* Carousel Controls: Prev / Pause-Resume / Counter / Next + Dot Indicators */}
-              {carouselSlides.length > 1 && (
-                <>
-                  <div className="absolute top-4 right-4 z-20 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      aria-label={heroPaused ? "Resume hero slideshow" : "Pause hero slideshow"}
-                      onClick={() => setHeroPaused((p) => !p)}
-                      className="h-8 w-8 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                      title={heroPaused ? "Resume auto-cycle" : "Pause auto-cycle"}
-                    >
-                      {heroPaused ? "▶" : "❚❚"}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Previous featured slide"
-                      onClick={() =>
-                        setCurrentHeroIndex(
-                          (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
-                        )
-                      }
-                      className="h-8 w-8 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                    >
-                      ◀
-                    </button>
-                    <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
-                      {safeHeroIndex + 1} / {carouselSlides.length}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Next featured slide"
-                      onClick={() =>
-                        setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
-                      }
-                      className="h-8 w-8 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                    >
-                      ▶
-                    </button>
-                  </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <Link
+                        to="/details"
+                        search={{
+                          id: String(activeSlide.item.id),
+                          type: activeSlide.item.media_type,
+                        }}
+                        onClick={() =>
+                          recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title)
+                        }
+                        className={`inline-flex items-center gap-2 rounded-2xl px-6 py-2.5 text-xs sm:text-sm font-black uppercase text-white transition hover:scale-[1.03] ${themeStyles.btnActive}`}
+                      >
+                        ▶ Watch Now
+                      </Link>
 
-                  {/* Clickable Slide Dot Strip */}
-                  <div className="flex items-center justify-center gap-1.5 mt-2.5">
-                    {carouselSlides.slice(0, 12).map((sl, idx) => {
-                      const active = idx === safeHeroIndex;
-                      return (
-                        <button
-                          key={sl.key}
-                          type="button"
-                          onClick={() => setCurrentHeroIndex(idx)}
-                          aria-label={`Jump to featured slide ${idx + 1}`}
-                          className={`h-2 rounded-full transition-all cursor-pointer ${
-                            active
-                              ? "w-7 bg-white shadow"
-                              : "w-2 bg-white/30 hover:bg-white/60"
-                          }`}
-                        />
-                      );
-                    })}
+                      {carouselSlides.length > 1 && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {carouselSlides.slice(0, 12).map((sl, idx) => (
+                            <button
+                              key={sl.key}
+                              type="button"
+                              onClick={() => setCurrentHeroIndex(idx)}
+                              aria-label={`Jump to featured slide ${idx + 1}`}
+                              className={`h-2 rounded-full transition-all cursor-pointer ${
+                                idx === safeHeroIndex ? "w-6 bg-white shadow" : "w-2 bg-white/30"
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </>
               )}
-            </div>
+            </section>
           ) : (
-            <section
-              className={`w-full overflow-hidden rounded-[26px] border-2 ${themeStyles.borderGlow} bg-gradient-to-br ${themeStyles.cardGradient} shadow-2xl relative h-[360px] sm:h-[440px] flex flex-col items-center justify-center`}
-            >
-              <div className="text-slate-300 text-center px-4 text-sm font-bold">
-                {loading ? `Loading ${activeTab}...` : error ?? "No media found in this section."}
+            <section className="rabtv-idx-hero-shell w-full">
+              <div className="rabtv-idx-hero-media flex items-center justify-center">
+                <div className="text-slate-300 text-center px-4 text-sm font-bold">
+                  {loading ? `Loading ${activeTab}...` : error ?? "No media found in this section."}
+                </div>
               </div>
             </section>
           )}
 
           {/* ====================================================================
-              RESTORED INTERACTIVE ACTION DECK: 🍿 MOVIE NIGHT + 🎲 SURPRISE ME
+              INTERACTIVE ACTION DECK (Zero Duplicates, Safe Inset Inside Metal End-Caps!)
               ==================================================================== */}
           {activeTab !== "Sports On Demand" && (
             <section
               className={`rabtv-idx-tray ${
-                isLowRam ? "p-3" : "rabtv-idx-tray--rich px-4 sm:px-6 py-3.5"
+                isLowRam ? "" : "rabtv-idx-tray--rich"
               } w-full`}
             >
               {!isLowRam && (
@@ -2700,8 +2932,8 @@ function Home() {
                 </>
               )}
 
-              <div className="relative z-10 flex flex-col lg:flex-row items-center justify-between gap-3">
-                {/* Restored Studded Dual-Wrapper with Movie Night & Real Surprise Me Artwork */}
+              <div className="relative z-10 flex flex-col md:flex-row items-center justify-between gap-3">
+                {/* Studded Dual-Wrapper: Movie Night + Real Surprise Me Artwork */}
                 <div className="rabtv-dual-wrapper shrink-0">
                   <div
                     className="rabtv-wrap-bg"
@@ -2731,41 +2963,29 @@ function Home() {
                   </button>
                 </div>
 
-                {/* Quick Interactive Launchers (Movie Night, Surprise Me, Movie Club, Messenger) */}
-                <div className="flex flex-wrap items-center justify-center lg:justify-end gap-2 flex-1">
-                  <button
-                    type="button"
-                    onClick={openMovieNightModal}
-                    className={`rounded-xl px-4 py-2 text-xs font-black text-white cursor-pointer transition hover:scale-105 ${themeStyles.btnActive}`}
-                  >
-                    🍿 Plan Movie Night
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void spinSurpriseMe("any")}
-                    className="rounded-xl border border-amber-400/55 bg-amber-950/60 hover:bg-amber-800/70 px-4 py-2 text-xs font-black text-amber-100 cursor-pointer transition hover:scale-105"
-                  >
-                    🎲 Surprise Me Spin
-                  </button>
-                  {remoteBranding.movieClubEnabled !== false && (
-                    <button
-                      type="button"
-                      onClick={() => navigate({ to: "/community" as any })}
-                      className="rounded-xl border border-white/20 bg-black/75 hover:bg-white/15 px-3.5 py-2 text-xs font-black text-white cursor-pointer transition hover:scale-105"
-                    >
-                      🎬 Movie Club
-                    </button>
-                  )}
-                  {chatVisible && (
-                    <button
-                      type="button"
-                      onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
-                      className="rounded-xl border border-cyan-400/40 bg-black/75 hover:bg-cyan-950/70 px-3.5 py-2 text-xs font-black text-cyan-200 cursor-pointer transition hover:scale-105"
-                    >
-                      💬 Messenger
-                    </button>
-                  )}
-                </div>
+                {/* Community & Messenger Quick Buttons (Zero Redundancy) */}
+                {(remoteBranding.movieClubEnabled !== false || chatVisible) && (
+                  <div className="flex flex-wrap items-center justify-center md:justify-end gap-2">
+                    {remoteBranding.movieClubEnabled !== false && (
+                      <button
+                        type="button"
+                        onClick={() => navigate({ to: "/community" as any })}
+                        className={`rounded-xl px-4 py-2 text-xs font-black text-white cursor-pointer transition hover:scale-105 ${themeStyles.btnActive}`}
+                      >
+                        🎬 Movie Club
+                      </button>
+                    )}
+                    {chatVisible && (
+                      <button
+                        type="button"
+                        onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
+                        className="rounded-xl border border-cyan-400/45 bg-black/80 hover:bg-cyan-950/75 px-4 py-2 text-xs font-black text-cyan-200 cursor-pointer transition hover:scale-105"
+                      >
+                        💬 Messenger
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -3056,9 +3276,9 @@ function Home() {
             </div>
           ) : (
             <section
-              className={`rabtv-idx-vault w-full ${
-                isLowRam ? "p-3 sm:p-4" : "p-4 sm:p-6"
-              } space-y-4`}
+              className={`rabtv-idx-vault ${
+                isLowRam ? "" : "rabtv-idx-vault--rich"
+              } w-full space-y-4`}
             >
               {!isLowRam && (
                 <div
@@ -3068,70 +3288,26 @@ function Home() {
                 />
               )}
 
-              {/* Catalog Header + Interactive Sort, Quick Filter & S/M/L Card Size Switcher */}
-              <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 flex-wrap text-left">
-                  <h3 className="text-lg sm:text-xl font-black text-white">
-                    {activeTab === "My List"
-                      ? "Saved Catalog"
-                      : moodPreset !== "none"
-                        ? `${MOOD_PRESETS.find((m) => m.id === moodPreset)?.icon || ""} ${
-                            MOOD_PRESETS.find((m) => m.id === moodPreset)?.label
-                          }`
-                        : `${activeTab} Catalog`}
-                  </h3>
-                  <span className={`text-xs font-extrabold ${themeStyles.accentText}`}>
-                    ({filteredItems.length} titles)
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Instant In-Page Filter */}
-                  <div className="relative flex-1 sm:flex-none sm:w-44">
-                    <input
-                      type="search"
-                      dir="ltr"
-                      value={quickFilter}
-                      onChange={(e) => setQuickFilter(e.target.value)}
-                      placeholder="Filter this page..."
-                      style={{ direction: "ltr", unicodeBidi: "plaintext", textAlign: "left" }}
-                      className="w-full h-9 rounded-xl border border-white/15 bg-black/75 px-3 pr-7 text-xs font-bold text-white placeholder-zinc-400 focus:outline-none focus:border-white/45"
-                    />
-                    {quickFilter && (
-                      <button
-                        type="button"
-                        onClick={() => setQuickFilter("")}
-                        aria-label="Clear filter"
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-black text-zinc-400 hover:text-white cursor-pointer"
-                      >
-                        ✕
-                      </button>
-                    )}
+              {/* Catalog Header + Unclipped Filter / Sort / S-M-L Toolbar Safely Inside Vault Bay */}
+              <div className="relative z-10 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-baseline gap-2 flex-wrap text-left min-w-0">
+                    <h3 className="text-base sm:text-xl font-black text-white truncate">
+                      {activeTab === "My List"
+                        ? "Saved Catalog"
+                        : moodPreset !== "none"
+                          ? `${MOOD_PRESETS.find((m) => m.id === moodPreset)?.icon || ""} ${
+                              MOOD_PRESETS.find((m) => m.id === moodPreset)?.label
+                            }`
+                          : `${activeTab} Catalog`}
+                    </h3>
+                    <span className={`text-xs font-extrabold whitespace-nowrap ${themeStyles.accentText}`}>
+                      ({filteredItems.length} titles)
+                    </span>
                   </div>
 
-                  {/* Quick Sort Dropdown */}
-                  <select
-                    value={catalogSort}
-                    onChange={(e) => setCatalogSort(e.target.value as CatalogSortMode)}
-                    aria-label="Sort catalog titles"
-                    className="h-9 rounded-xl border border-white/15 bg-black/80 px-2.5 text-xs font-extrabold text-white focus:outline-none cursor-pointer"
-                  >
-                    <option value="featured" className="bg-zinc-950 text-white">
-                      Sort: Featured
-                    </option>
-                    <option value="rating" className="bg-zinc-950 text-white">
-                      Sort: Top Rated
-                    </option>
-                    <option value="newest" className="bg-zinc-950 text-white">
-                      Sort: Newest
-                    </option>
-                    <option value="az" className="bg-zinc-950 text-white">
-                      Sort: A–Z
-                    </option>
-                  </select>
-
                   {/* 1-Tap Poster Density Switcher (S / M / L) */}
-                  <div className="inline-flex items-center rounded-xl border border-white/15 bg-black/80 p-0.5">
+                  <div className="inline-flex items-center rounded-xl border border-white/15 bg-black/85 p-0.5 shrink-0">
                     {(["small", "medium", "large"] as CardSize[]).map((sz) => (
                       <button
                         key={sz}
@@ -3148,6 +3324,51 @@ function Home() {
                       </button>
                     ))}
                   </div>
+                </div>
+
+                {/* Row 2: Full-Readability Filter Input + Sort Dropdown */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      type="search"
+                      dir="ltr"
+                      value={quickFilter}
+                      onChange={(e) => setQuickFilter(e.target.value)}
+                      placeholder="Filter titles on this page..."
+                      style={{ direction: "ltr", unicodeBidi: "plaintext", textAlign: "left" }}
+                      className="w-full h-9 rounded-xl border border-white/15 bg-black/80 px-3.5 pr-8 text-xs font-bold text-white placeholder-zinc-400 focus:outline-none focus:border-white/45"
+                    />
+                    {quickFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setQuickFilter("")}
+                        aria-label="Clear filter"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-black text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    value={catalogSort}
+                    onChange={(e) => setCatalogSort(e.target.value as CatalogSortMode)}
+                    aria-label="Sort catalog titles"
+                    className="h-9 sm:w-44 shrink-0 rounded-xl border border-white/15 bg-black/85 px-3 text-xs font-extrabold text-white focus:outline-none cursor-pointer"
+                  >
+                    <option value="featured" className="bg-zinc-950 text-white">
+                      Sort: Featured
+                    </option>
+                    <option value="rating" className="bg-zinc-950 text-white">
+                      Sort: Top Rated
+                    </option>
+                    <option value="newest" className="bg-zinc-950 text-white">
+                      Sort: Newest
+                    </option>
+                    <option value="az" className="bg-zinc-950 text-white">
+                      Sort: A–Z
+                    </option>
+                  </select>
                 </div>
               </div>
 
