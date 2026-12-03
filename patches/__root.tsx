@@ -6,6 +6,7 @@ import { UserNotifier } from "@/components/UserNotifier";
 import { GlobalSportsTrackerOverlay } from "@/components/GlobalSportsTrackerOverlay";
 import { EndlessMovieOverlay } from "@/components/EndlessMovieOverlay";
 import { GlobalRemoteControlOverlay } from "@/components/GlobalRemoteControlOverlay";
+import { installSingleBackButtonAuthority } from "@/lib/remote-media-controller";
 import { Screensaver } from "@/components/Screensaver";
 import { SplashIntro } from "@/components/SplashIntro";
 import { ProfileSwitcherModal } from "@/components/ProfileSwitcherModal";
@@ -1538,9 +1539,11 @@ function RootComponent() {
     return initCloudProfileSync();
   }, [webAuthenticated, showFirstStartModal]);
 
-  // Initialize native Android always-alive background service, MediaSession & Back-to-minimize
+  // Initialize native Android always-alive background service & MediaSession
+  // (Single Back-button authority runs FIRST so legacy back-to-exit warning never hijacks navigation!)
   useEffect(() => {
     if (showFirstStartModal) return;
+    installSingleBackButtonAuthority();
     const cleanup = initBackgroundKeepAlive({
       onMediaPlay: () => {
         setBgMusicState("playing");
