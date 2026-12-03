@@ -1,24 +1,32 @@
 // src/components/EndlessMovieOverlay.tsx
 /**
  * ============================================================================
- * RABBiT TV — ENDLESS MOVIE PLAYBACK OVERLAY & AUTO-ADVANCE CONTROLLER
+ * RABBiT TV — CONTINUOUS VIDEO PLAYBACK CONTROLLER (MOVIES + TV BINGE MODE)
  * ============================================================================
- * Mounted ONCE inside __root.tsx so it activates automatically whenever a user
- * watches a movie (/details?id=...&type=movie, /player, or /watch):
- *  - Computes high-similarity Up Next picks (Genre + Rating + Plot/Keywords +
- *    optional non-strict Actor overlap) via endless-movie-engine.ts.
- *  - Dual completion detection:
- *      1. Listens for iframe postMessage & HTML5 video play/pause/timeupdate/ended
- *      2. Tracks buffered runtime timer (e.g. 1h 30m 32s + 5 min buffer = 1h 35m 32s)
- *         and automatically pauses/resumes when playback pauses or resumes.
- *  - Fullscreen-safe "Is the movie over? Would you like to play the next one?"
- *    prompt portaled into document.fullscreenElement || document.body:
- *      - Auto-advances when countdown hits 0 if user doesn't select No
- *      - "Yes" instantly launches the next movie with strict unmuted autoplay
- *      - "No" opens exact predetermined extra-time buttons:
- *        +5m, +10m, +20m, +30m, +50m, +1h, +1.5h, +2h
- *  - Strictly enforces unmuted autoplay (autoplay=1, autoPlay=true, muted=0,
- *    mute=0) on mounted movie iframes & video elements while Endless Mode runs.
+ * Mounted ONCE inside __root.tsx for BOTH Movies & TV Shows:
+ *  1. Zero Background Loading Video Bleed & Rock-Solid Synced Clock:
+ *       - Strictly ignores looping, hidden, wallpaper, intro, or short (<5m)
+ *         <video> elements (fixes looping loading audio & 0:00 timer resets!).
+ *       - Proactively silences any background loading <video> once the movie
+ *         or episode iframe is mounted.
+ *  2. Exact Progress Mirroring & Direct Auto-Advance:
+ *       - When the player emits play/pause/timeupdate/ended signals, the clock
+ *         mirrors the exact movie/episode timestamp & pauses/resumes in lockstep.
+ *       - Because live end-state signals are supported, automatically advances
+ *         directly to the next movie or next episode when playback ends (brief
+ *         3-second Cancelable toast — no intrusive prompt needed!).
+ *       - If a silent iframe sends zero postMessage events, falls back cleanly
+ *         to the buffered runtime timer + "Is the movie over?" & +5m..+2h picker.
+ *  3. Exact Inline Metadata Row Placement on /details:
+ *       - Mounts "Enable Continuous Video Playback" / "Disable Continuous Video
+ *         Playback" at the FAR RIGHT (within boundaries!) of the Rating / Year /
+ *         Runtime metadata line — NEVER floating over the video and NEVER inside
+ *         the Add to My List / Mark Watched action row!
+ *  4. TV Show Binge-Watching (Exact Next Episode on the SAME Provider):
+ *       - Detects active (season, episode) from the active iframe URL or query,
+ *         resolves S{s} E{e+1} (or S{s+1} E1 at season end) from TMDB, and
+ *         switches the EXACT SAME provider iframe cleanly to the next episode
+ *         with strict unmuted autoplay (even inside fullscreen!).
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, memo } from "react";
@@ -41,29 +49,61 @@ import {
   shouldStrictAutoplay,
   formatDurationClock,
   computeBufferedTargetSec,
+  isActualFeatureVideo,
+  silenceBackgroundLoadingVideos,
   fetchEndlessMovieBundle,
+  fetchEndlessTvBundle,
+  parseTvEpisodeFromIframeUrl,
+  buildNextEpisodeIframeUrl,
   parseIframePlaybackMessage,
   isLikelyMoviePlayerIframe,
   enforceStrictAutoplayOnIframe,
   enforceStrictAutoplayOnVideo,
+  sendUnmutedPlaySignalsToIframe,
   type EndlessMovieSettings,
   type EndlessMovieBundle,
+  type EndlessTvBundle,
   type SimilarMoviePick,
 } from "@/lib/endless-movie-engine";
+import {
+  REMOTE_MEDIA_ACTION_EVENT,
+  type RemoteMediaActionDetail,
+} from "@/lib/remote-media-controller";
 
 const IMG_BROWSE_SHEET =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-browse-sheet-bg.jpg";
-const IMG_BTN_SECONDARY =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-action-secondary.jpg";
+const IMG_PILL_ACTIVE =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg";
+const IMG_PILL_INACTIVE =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg";
 
 const ENDLESS_STYLES = `
   @keyframes rabtvEndlessPopIn {
-    from { opacity: 0; transform: translateY(16px) scale(0.97); }
+    from { opacity: 0; transform: translateY(14px) scale(0.97); }
     to { opacity: 1; transform: translateY(0) scale(1); }
   }
   .rabtv-endless-card {
     animation: rabtvEndlessPopIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
+  .rabtv-endless-meta-slot {
+    margin-left: auto;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .rabtv-endless-toggle-btn {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    contain: layout paint;
+    transition: transform 150ms ease, border-color 150ms ease;
+  }
+  .rabtv-endless-toggle-btn:hover { transform: scale(1.02); }
+  .rabtv-endless-toggle-btn:active { transform: scale(0.97); }
 `;
 
 export interface EndlessMovieOverlayProps {
@@ -73,30 +113,161 @@ export interface EndlessMovieOverlayProps {
 
 type PromptPhase = "hidden" | "confirm" | "extend";
 
-function extractActiveMovieFromLocation(
+function extractActiveMediaFromLocation(
   pathname: string,
   searchStr: string
-): { movieId: string; isMovieRoute: boolean } {
+): {
+  mediaId: string;
+  mediaType: "movie" | "tv";
+  urlSeason: number;
+  urlEpisode: number;
+  isMediaRoute: boolean;
+} {
   const isCandidateRoute =
     pathname.startsWith("/details") ||
     pathname.startsWith("/player") ||
     pathname.startsWith("/watch");
 
   if (!isCandidateRoute) {
-    return { movieId: "", isMovieRoute: false };
+    return {
+      mediaId: "",
+      mediaType: "movie",
+      urlSeason: 1,
+      urlEpisode: 1,
+      isMediaRoute: false,
+    };
   }
 
   const sp = new URLSearchParams(searchStr || "");
   const rawType = (sp.get("type") || sp.get("mediaType") || "movie").toLowerCase();
-  if (rawType === "tv" || rawType === "series" || rawType === "show") {
-    return { movieId: "", isMovieRoute: false };
-  }
-  const rawId = (sp.get("id") || sp.get("movieId") || sp.get("tmdbId") || "").trim();
+  const mediaType: "movie" | "tv" =
+    rawType === "tv" || rawType === "series" || rawType === "show" ? "tv" : "movie";
+  const rawId = (
+    sp.get("id") ||
+    sp.get("movieId") ||
+    sp.get("tmdbId") ||
+    ""
+  ).trim();
   const cleanId = rawId.replace(/^(movie|tv)-/i, "");
   if (!cleanId) {
-    return { movieId: "", isMovieRoute: false };
+    return {
+      mediaId: "",
+      mediaType,
+      urlSeason: 1,
+      urlEpisode: 1,
+      isMediaRoute: false,
+    };
   }
-  return { movieId: cleanId, isMovieRoute: true };
+
+  const sNum = parseInt(sp.get("season") || sp.get("s") || "1", 10);
+  const eNum = parseInt(sp.get("episode") || sp.get("e") || sp.get("ep") || "1", 10);
+
+  return {
+    mediaId: cleanId,
+    mediaType,
+    urlSeason: Number.isFinite(sNum) && sNum >= 1 ? sNum : 1,
+    urlEpisode: Number.isFinite(eNum) && eNum >= 1 ? eNum : 1,
+    isMediaRoute: true,
+  };
+}
+
+/**
+ * Finds the exact Rating / Year / Runtime metadata flex row on /details
+ * (explicitly avoiding the Add to My List / Mark Watched button bar) and
+ * returns a right-aligned portal host span strictly inside its boundaries.
+ */
+function findOrCreateDetailsMetadataSlot(): HTMLSpanElement | null {
+  if (typeof document === "undefined") return null;
+
+  // Reuse existing connected slot if still inside <main>
+  const existing = document.querySelector<HTMLSpanElement>(
+    "main [data-rabtv-continuous-slot='true']"
+  );
+  if (existing && existing.isConnected) {
+    return existing;
+  }
+
+  const mainEl = document.querySelector("main") || document.body;
+  if (!mainEl) return null;
+
+  const yearRx = /\b(19\d{2}|20\d{2})\b/;
+  const ratingRx = /(⭐|★|\/\s*10|\b\d\.\d\b)/;
+  const runtimeRx = /(\b\d+\s*h(?:\s*\d+\s*m)?\b|\b\d{2,3}\s*(?:min|mins|m)\b|\bseason\s*\d|\bseasons?\b|\bepisodes?\b)/i;
+  const actionRowRx = /(add to my list|in my list|mark watched|watched|watch later|favorite|report down)/i;
+
+  const candidates = Array.from(mainEl.querySelectorAll<HTMLElement>("div, section"));
+  let bestRow: HTMLElement | null = null;
+  let bestScore = -1;
+
+  for (const el of candidates) {
+    if (
+      el.closest("[data-rabtv-endless-ui='true']") ||
+      el.closest("[data-rabtv-remote-ui='true']") ||
+      el.closest("[role='dialog']") ||
+      el.closest("header") ||
+      el.closest("footer")
+    ) {
+      continue;
+    }
+
+    const st = window.getComputedStyle(el);
+    if (st.display !== "flex" && st.display !== "inline-flex") continue;
+    if (st.flexDirection === "column") continue;
+
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 240 || rect.height < 18 || rect.height > 120) continue;
+
+    const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+    if (!txt || txt.length > 260) continue;
+    if (actionRowRx.test(txt)) continue;
+
+    // Exclude containers that hold primary action buttons like Watch Now / Add to My List
+    const innerButtons = el.querySelectorAll("button, a").length;
+    if (innerButtons > 2) continue;
+
+    const hasYear = yearRx.test(txt);
+    const hasRating = ratingRx.test(txt);
+    const hasRuntime = runtimeRx.test(txt);
+
+    // Must match at least two of {Year, Rating, Runtime/Minutes/Seasons}
+    const hits = (hasYear ? 1 : 0) + (hasRating ? 1 : 0) + (hasRuntime ? 1 : 0);
+    if (hits < 2) continue;
+
+    // Prefer the tightest, widest, highest-specificity metadata line
+    const score = hits * 100 + (hasRuntime ? 35 : 0) + (hasRating ? 25 : 0) - txt.length * 0.25;
+    if (score > bestScore) {
+      bestScore = score;
+      bestRow = el;
+    }
+  }
+
+  if (!bestRow) return null;
+
+  // Ensure the metadata row spans full available width & wraps cleanly within its boundary
+  bestRow.style.width = "100%";
+  bestRow.style.flexWrap = "wrap";
+  bestRow.style.alignItems = "center";
+
+  const slot = document.createElement("span");
+  slot.setAttribute("data-rabtv-continuous-slot", "true");
+  slot.setAttribute("data-rabtv-endless-ui", "true");
+  slot.className = "rabtv-endless-meta-slot";
+  bestRow.appendChild(slot);
+  return slot;
+}
+
+function findActiveMediaIframe(): HTMLIFrameElement | null {
+  if (typeof document === "undefined") return null;
+  const frames = Array.from(document.querySelectorAll<HTMLIFrameElement>("iframe")).filter(
+    (f) => isLikelyMoviePlayerIframe(f)
+  );
+  if (frames.length === 0) return null;
+  frames.sort((a, b) => {
+    const ra = a.getBoundingClientRect();
+    const rb = b.getBoundingClientRect();
+    return rb.width * rb.height - ra.width * ra.height;
+  });
+  return frames[0] || null;
 }
 
 export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
@@ -111,8 +282,8 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
     }),
   });
 
-  const { movieId, isMovieRoute } = useMemo(
-    () => extractActiveMovieFromLocation(locationInfo.pathname, locationInfo.searchStr),
+  const { mediaId, mediaType, urlSeason, urlEpisode, isMediaRoute } = useMemo(
+    () => extractActiveMediaFromLocation(locationInfo.pathname, locationInfo.searchStr),
     [locationInfo.pathname, locationInfo.searchStr]
   );
 
@@ -122,20 +293,26 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
   const [isLowRam, setIsLowRam] = useState(() => getHardwareLimits().effectiveMode === "low");
   const [reducedMotion, setReducedMotion] = useState(() => getReducedMotion());
 
-  // Fullscreen-aware portal container so prompt works INSIDE fullscreen movie playback!
+  // Portal targets: fullscreen-aware overlay target + inline /details metadata-row slot!
   const [portalTarget, setPortalTarget] = useState<Element | null>(() =>
     typeof document !== "undefined"
       ? document.fullscreenElement || (document as any).webkitFullscreenElement || document.body
       : null
   );
+  const [metaSlotEl, setMetaSlotEl] = useState<HTMLSpanElement | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
-  // Active movie bundle + queued similar picks
-  const [bundle, setBundle] = useState<EndlessMovieBundle | null>(null);
+  // Movie similarity bundle + TV show season/episode bundle
+  const [movieBundle, setMovieBundle] = useState<EndlessMovieBundle | null>(null);
+  const [tvBundle, setTvBundle] = useState<EndlessTvBundle | null>(null);
   const [loadingBundle, setLoadingBundle] = useState<boolean>(false);
   const [queueIndex, setQueueIndex] = useState<number>(0);
 
-  // Dual Timer + Pause/Resume State
+  // Active TV season & episode (auto-tracks iframe src changes on /details!)
+  const [tvSeason, setTvSeason] = useState<number>(urlSeason);
+  const [tvEpisode, setTvEpisode] = useState<number>(urlEpisode);
+
+  // Accurate Synced Timer + Pause/Resume State
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [runtimeSec, setRuntimeSec] = useState<number>(95 * 60);
   const [extraTimeSec, setExtraTimeSec] = useState<number>(0);
@@ -144,36 +321,56 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
   const [playerDetected, setPlayerDetected] = useState<boolean>(false);
   const [signalSynced, setSignalSynced] = useState<boolean>(false);
 
-  // Prompt Modal & HUD State
+  // Direct Auto-Advance (3-second cancelable toast when signal-synced player ends!)
+  const [directAdvanceSec, setDirectAdvanceSec] = useState<number | null>(null);
+
+  // Fallback Silent-Iframe Prompt Modal ("Is the movie/episode over?" + 8 time extensions)
   const [promptPhase, setPromptPhase] = useState<PromptPhase>("hidden");
-  const [triggerReason, setTriggerReason] = useState<string>("Buffered movie runtime reached");
+  const [triggerReason, setTriggerReason] = useState<string>("Buffered runtime reached");
   const [countdownSec, setCountdownSec] = useState<number>(settings.promptCountdownSec);
-  const [hudExpanded, setHudExpanded] = useState<boolean>(false);
+  const [queueModalOpen, setQueueModalOpen] = useState<boolean>(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
   const promptTriggeredForTargetRef = useRef<number>(-1);
-  const autoClickedPlayForMovieRef = useRef<string>("");
+  const directAdvanceTriggeredKeyRef = useRef<string>("");
+  const autoClickedPlayForMediaRef = useRef<string>("");
   const elapsedRef = useRef<number>(0);
   const targetRef = useRef<number>(100 * 60);
+  const signalSyncedRef = useRef<boolean>(false);
+  const lastSignalTimeUpdateAtRef = useRef<number>(0);
 
-  const bufferedTargetSec = useMemo(
-    () => computeBufferedTargetSec(runtimeSec, settings.bufferMinutes) + extraTimeSec,
-    [runtimeSec, settings.bufferMinutes, extraTimeSec]
-  );
+  // When signalSynced === true, display & target exact movie/episode duration (NO artificial buffer!)
+  // When signalSynced === false (silent iframe), use buffered target (+5 min + any user extension).
+  const displayTargetSec = useMemo(() => {
+    if (signalSynced) {
+      return Math.max(60, runtimeSec + extraTimeSec);
+    }
+    return (
+      computeBufferedTargetSec(
+        runtimeSec,
+        settings.bufferMinutes,
+        mediaType === "tv" ? 45 * 60 : 95 * 60
+      ) + extraTimeSec
+    );
+  }, [signalSynced, runtimeSec, settings.bufferMinutes, extraTimeSec, mediaType]);
 
   useEffect(() => {
     elapsedRef.current = elapsedSec;
   }, [elapsedSec]);
 
   useEffect(() => {
-    targetRef.current = bufferedTargetSec;
-  }, [bufferedTargetSec]);
+    targetRef.current = displayTargetSec;
+  }, [displayTargetSec]);
+
+  useEffect(() => {
+    signalSyncedRef.current = signalSynced;
+  }, [signalSynced]);
 
   const flashToast = useCallback((msg: string) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setStatusToast(msg);
-    toastTimerRef.current = window.setTimeout(() => setStatusToast(null), 3200);
+    toastTimerRef.current = window.setTimeout(() => setStatusToast(null), 3400);
   }, []);
 
   useEffect(() => {
@@ -182,7 +379,15 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
     };
   }, []);
 
-  // Track Fullscreen Element dynamically so prompt renders OVER fullscreen video
+  // Sync TV season/episode from URL changes
+  useEffect(() => {
+    if (mediaType === "tv") {
+      setTvSeason(urlSeason);
+      setTvEpisode(urlEpisode);
+    }
+  }, [mediaType, mediaId, urlSeason, urlEpisode]);
+
+  // Track Fullscreen Element dynamically so banners/prompts render OVER fullscreen video
   useEffect(() => {
     const syncFs = () => {
       const fsEl =
@@ -199,7 +404,7 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
     };
   }, []);
 
-  // Sync settings changes globally
+  // Sync global settings
   useEffect(() => {
     const sync = () => {
       setSettings(getEndlessMovieSettings());
@@ -216,64 +421,228 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
     };
   }, []);
 
-  // Fetch movie profile + high-similarity queue whenever movieId changes
+  // Locate the /details metadata row (Rating / Year / Runtime) to mount the far-right toggle
   useEffect(() => {
-    if (disabled || !isMovieRoute || !movieId) {
-      setBundle(null);
+    if (disabled || !isMediaRoute || !mediaId) {
+      setMetaSlotEl(null);
+      return;
+    }
+
+    const locate = () => {
+      const slot = findOrCreateDetailsMetadataSlot();
+      setMetaSlotEl((prev) => (prev === slot ? prev : slot));
+    };
+
+    locate();
+    const obs = new MutationObserver(() => locate());
+    obs.observe(document.body, { childList: true, subtree: true });
+    const t1 = window.setTimeout(locate, 500);
+    const t2 = window.setTimeout(locate, 1600);
+
+    return () => {
+      obs.disconnect();
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      const stale = document.querySelector<HTMLSpanElement>(
+        "main [data-rabtv-continuous-slot='true']"
+      );
+      if (stale) stale.remove();
+      setMetaSlotEl(null);
+    };
+  }, [disabled, isMediaRoute, mediaId, mediaType]);
+
+  // Fetch Movie similarity queue OR TV season/episode binge bundle
+  useEffect(() => {
+    if (disabled || !isMediaRoute || !mediaId) {
+      setMovieBundle(null);
+      setTvBundle(null);
       setPromptPhase("hidden");
-      setHudExpanded(false);
+      setDirectAdvanceSec(null);
+      setQueueModalOpen(false);
       return;
     }
 
     let active = true;
     setLoadingBundle(true);
-    setBundle(null);
-    setQueueIndex(0);
     setElapsedSec(0);
     setExtraTimeSec(0);
     setIsPaused(false);
     setPauseSource("");
     setSignalSynced(false);
     setPromptPhase("hidden");
+    setDirectAdvanceSec(null);
     promptTriggeredForTargetRef.current = -1;
-    recordEndlessSessionMovieId(movieId);
+    directAdvanceTriggeredKeyRef.current = "";
+    lastSignalTimeUpdateAtRef.current = 0;
 
-    void fetchEndlessMovieBundle(movieId, settings.bufferMinutes)
-      .then((res) => {
-        if (!active || !res) return;
-        setBundle(res);
-        setRuntimeSec(res.current.runtimeSec);
-      })
-      .finally(() => {
-        if (active) setLoadingBundle(false);
-      });
+    if (mediaType === "movie") {
+      setTvBundle(null);
+      setQueueIndex(0);
+      recordEndlessSessionMovieId(mediaId);
+
+      void fetchEndlessMovieBundle(mediaId, settings.bufferMinutes)
+        .then((res) => {
+          if (!active || !res) return;
+          setMovieBundle(res);
+          setRuntimeSec(res.current.runtimeSec);
+        })
+        .finally(() => {
+          if (active) setLoadingBundle(false);
+        });
+    } else {
+      setMovieBundle(null);
+      void fetchEndlessTvBundle(mediaId, tvSeason, tvEpisode)
+        .then((res) => {
+          if (!active || !res) return;
+          setTvBundle(res);
+          setRuntimeSec(res.currentRuntimeSec);
+        })
+        .finally(() => {
+          if (active) setLoadingBundle(false);
+        });
+    }
 
     return () => {
       active = false;
     };
-  }, [disabled, isMovieRoute, movieId, settings.bufferMinutes]);
+  }, [disabled, isMediaRoute, mediaId, mediaType, tvSeason, tvEpisode, settings.bufferMinutes]);
 
-  const activeNextPick: SimilarMoviePick | null = useMemo(() => {
-    if (!bundle || bundle.queue.length === 0) return null;
-    return bundle.queue[queueIndex % bundle.queue.length] || null;
-  }, [bundle, queueIndex]);
+  const activeNextMoviePick: SimilarMoviePick | null = useMemo(() => {
+    if (!movieBundle || movieBundle.queue.length === 0) return null;
+    return movieBundle.queue[queueIndex % movieBundle.queue.length] || null;
+  }, [movieBundle, queueIndex]);
 
-  // Navigate to the next movie with strict unmuted autoplay armed!
-  const handleAdvanceToNextMovie = useCallback(
-    (pickOverride?: SimilarMoviePick | null) => {
-      const target = pickOverride || activeNextPick;
+  // Execute advance to NEXT EPISODE (exact same provider!) OR NEXT SIMILAR MOVIE!
+  const handleAdvanceNext = useCallback(
+    (movieOverride?: SimilarMoviePick | null) => {
+      setPromptPhase("hidden");
+      setDirectAdvanceSec(null);
+
+      // ======================================================================
+      // TV SHOW BINGE MODE: Advance to EXACT NEXT EPISODE on the SAME PROVIDER!
+      // ======================================================================
+      if (mediaType === "tv" && tvBundle) {
+        if (tvBundle.nextEpisode) {
+          const nextEp = tvBundle.nextEpisode;
+          const iframe = findActiveMediaIframe();
+          const currentSrc = iframe?.getAttribute("src") || "";
+          const rewrittenUrl = buildNextEpisodeIframeUrl(
+            currentSrc,
+            tvBundle.currentSeason,
+            tvBundle.currentEpisode,
+            nextEp.season,
+            nextEp.episode
+          );
+
+          // 1. If we have an active provider iframe, directly swap its src to the exact
+          //    next episode on that SAME provider (works even inside Fullscreen!)
+          if (iframe && rewrittenUrl) {
+            iframe.dataset.rabtvAutoplaySrc = rewrittenUrl;
+            iframe.setAttribute("src", rewrittenUrl);
+            const onLoad = () => {
+              sendUnmutedPlaySignalsToIframe(iframe);
+              window.setTimeout(() => sendUnmutedPlaySignalsToIframe(iframe), 1400);
+            };
+            iframe.addEventListener("load", onLoad, { once: true });
+
+            setTvSeason(nextEp.season);
+            setTvEpisode(nextEp.episode);
+            setElapsedSec(0);
+            setExtraTimeSec(0);
+            setIsPaused(false);
+            setPauseSource("");
+            promptTriggeredForTargetRef.current = -1;
+            directAdvanceTriggeredKeyRef.current = "";
+
+            // Keep URL search params cleanly updated without tearing down fullscreen/provider!
+            try {
+              const u = new URL(window.location.href);
+              u.searchParams.set("season", String(nextEp.season));
+              u.searchParams.set("episode", String(nextEp.episode));
+              window.history.replaceState(window.history.state, "", u.pathname + u.search);
+            } catch {
+              // ignore
+            }
+
+            flashToast(
+              `▶ Up Next (Same Provider): S${nextEp.season} E${nextEp.episode} — ${nextEp.episodeName}`
+            );
+            return;
+          }
+
+          // 2. Fallback: if no iframe URL matched, try clicking the exact next episode button
+          //    in the same season on /details, or route with season & episode params!
+          if (!nextEp.isNextSeason) {
+            const epBtns = Array.from(document.querySelectorAll<HTMLElement>("button"));
+            const targetBtn = epBtns.find((b) => {
+              if (b.closest("[data-rabtv-endless-ui='true']")) return false;
+              const t = (b.textContent || "").replace(/\s+/g, " ").trim();
+              return new RegExp(
+                `^(?:S${nextEp.season}\\s*)?(?:E|Ep\\.?|Episode\\s*)${nextEp.episode}\\b`,
+                "i"
+              ).test(t);
+            });
+            if (targetBtn) {
+              targetBtn.click();
+              setTvSeason(nextEp.season);
+              setTvEpisode(nextEp.episode);
+              setElapsedSec(0);
+              flashToast(`▶ Playing S${nextEp.season} E${nextEp.episode} — ${nextEp.episodeName}`);
+              return;
+            }
+          }
+
+          markEndlessAutoplayPending(mediaId);
+          navigate({
+            to: "/details" as any,
+            search: {
+              id: mediaId,
+              type: "tv",
+              season: String(nextEp.season),
+              episode: String(nextEp.episode),
+              autoplay: "1",
+              endless: "1",
+            } as any,
+          });
+          flashToast(`▶ Loading S${nextEp.season} E${nextEp.episode} — ${nextEp.episodeName}`);
+          return;
+        }
+
+        // Series finale reached -> advance to recommended similar TV series if available
+        if (tvBundle.fallbackSimilarShow) {
+          const simShow = tvBundle.fallbackSimilarShow;
+          markEndlessAutoplayPending(simShow.id);
+          navigate({
+            to: "/details" as any,
+            search: {
+              id: simShow.id,
+              type: "tv",
+              season: "1",
+              episode: "1",
+              autoplay: "1",
+              endless: "1",
+            } as any,
+          });
+          flashToast(`▶ Series Finale Complete! Up Next: ${simShow.title}`);
+          return;
+        }
+
+        flashToast("🏁 You reached the latest episode of this series!");
+        return;
+      }
+
+      // ======================================================================
+      // MOVIE MODE: Advance to Highest-Similarity Next Movie!
+      // ======================================================================
+      const target = movieOverride || activeNextMoviePick;
       if (!target) {
-        setPromptPhase("hidden");
         flashToast("No similar movie queued right now.");
         return;
       }
 
-      setPromptPhase("hidden");
       markEndlessAutoplayPending(target.id);
       recordEndlessSessionMovieId(target.id);
 
-      // Exit stale fullscreen element cleanly only if needed so navigation mounts cleanly,
-      // then navigate directly to the next movie with autoplay=1 & endless=1!
       navigate({
         to: "/details" as any,
         search: {
@@ -286,43 +655,82 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
 
       flashToast(`▶ Up Next: ${target.title} (${target.matchScore}% Match) — Autoplay ON`);
     },
-    [activeNextPick, navigate, flashToast]
+    [mediaType, tvBundle, mediaId, activeNextMoviePick, navigate, flashToast]
   );
 
-  // Trigger the "Is the movie over?" prompt cleanly
-  const openCompletionPrompt = useCallback(
-    (reason: string) => {
+  // Trigger completion:
+  // - If player supports real-time signals (signalSynced === true), auto-advance directly
+  //   with a quick 3s cancelable banner (zero extra prompt friction!).
+  // - Otherwise (silent iframe), open the "Is the movie/episode over?" confirmation modal!
+  const handleDetectedCompletion = useCallback(
+    (reason: string, isAuthoritativeEndSignal: boolean) => {
+      if (!settings.enabled) return;
+
+      if (isAuthoritativeEndSignal || signalSyncedRef.current) {
+        const key = `${mediaType}:${mediaId}:${tvSeason}:${tvEpisode}`;
+        if (directAdvanceTriggeredKeyRef.current === key) return;
+        directAdvanceTriggeredKeyRef.current = key;
+        setPromptPhase("hidden");
+        setDirectAdvanceSec(3);
+        return;
+      }
+
       setTriggerReason(reason);
       setCountdownSec(settings.promptCountdownSec);
       setPromptPhase("confirm");
     },
-    [settings.promptCountdownSec]
+    [settings.enabled, settings.promptCountdownSec, mediaType, mediaId, tvSeason, tvEpisode]
   );
 
-  // Strict Unmuted Autoplay Observer + Native <video> Event Listeners
+  // 3-Second Direct Auto-Advance Countdown (for signal-synced players!)
   useEffect(() => {
-    if (disabled || !isMovieRoute || !movieId) return;
+    if (directAdvanceSec === null) return;
+    if (directAdvanceSec <= 0) {
+      handleAdvanceNext();
+      return;
+    }
+    const t = window.setTimeout(() => {
+      setDirectAdvanceSec((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(t);
+  }, [directAdvanceSec, handleAdvanceNext]);
 
-    const enforceStrict = shouldStrictAutoplay(movieId);
+  // Strict Unmuted Autoplay Observer + Background Loading Video Silencer + Feature Video Sync
+  useEffect(() => {
+    if (disabled || !isMediaRoute || !mediaId) return;
+
+    const enforceStrict = shouldStrictAutoplay(mediaId);
     const attachedVideos = new WeakSet<HTMLVideoElement>();
 
     const scanMediaElements = () => {
       let foundPlayer = false;
 
-      // 1. Inspect iframes for movie embeds -> enforce strict unmuted autoplay!
-      const iframes = document.querySelectorAll("iframe");
+      // 1. Inspect movie/TV iframes -> enforce strict unmuted autoplay & sync active TV episode!
+      const iframes = document.querySelectorAll<HTMLIFrameElement>("iframe");
       iframes.forEach((frame) => {
         if (isLikelyMoviePlayerIframe(frame)) {
           foundPlayer = true;
           if (enforceStrict) {
             enforceStrictAutoplayOnIframe(frame);
           }
+          // For TV shows, automatically detect which Season & Episode the user selected!
+          if (mediaType === "tv") {
+            const parsedEp = parseTvEpisodeFromIframeUrl(frame.getAttribute("src") || "");
+            if (parsedEp) {
+              setTvSeason((prev) => (prev !== parsedEp.season ? parsedEp.season : prev));
+              setTvEpisode((prev) => (prev !== parsedEp.episode ? parsedEp.episode : prev));
+            }
+          }
         }
       });
 
-      // 2. Inspect native <video> tags -> enforce unmuted autoplay + attach play/pause/ended listeners!
-      const videos = document.querySelectorAll("video");
+      // 2. Proactively silence any hidden/looping/short background loading <video> so its audio NEVER bleeds!
+      silenceBackgroundLoadingVideos();
+
+      // 3. ONLY attach to genuine full-length feature <video> elements (NEVER loading/looping videos!)
+      const videos = document.querySelectorAll<HTMLVideoElement>("video");
       videos.forEach((vid) => {
+        if (!isActualFeatureVideo(vid, false)) return;
         foundPlayer = true;
         if (enforceStrict) {
           enforceStrictAutoplayOnVideo(vid);
@@ -337,22 +745,24 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
           vid.addEventListener("pause", () => {
             if (!vid.ended) {
               setIsPaused(true);
-              setPauseSource("Video Paused");
+              setPauseSource("Paused");
               setSignalSynced(true);
             }
           });
           vid.addEventListener("timeupdate", () => {
-            if (Number.isFinite(vid.currentTime) && vid.currentTime > 0) {
+            if (!isActualFeatureVideo(vid, false)) return;
+            if (Number.isFinite(vid.currentTime) && vid.currentTime >= 0) {
+              lastSignalTimeUpdateAtRef.current = Date.now();
               setElapsedSec(Math.floor(vid.currentTime));
               setSignalSynced(true);
             }
-            if (Number.isFinite(vid.duration) && vid.duration > 300) {
+            if (Number.isFinite(vid.duration) && vid.duration >= 300) {
               setRuntimeSec(Math.floor(vid.duration));
             }
           });
           vid.addEventListener("ended", () => {
-            if (settings.enabled) {
-              openCompletionPrompt("Playback ended");
+            if (isActualFeatureVideo(vid, false) && settings.enabled) {
+              handleDetectedCompletion("Playback finished", true);
             }
           });
         }
@@ -360,12 +770,11 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
 
       setPlayerDetected(foundPlayer);
 
-      // 3. If user arrived via Endless Auto-Advance and /details has a Watch/Play launch button
-      //    before the iframe renders, auto-click it ONCE so playback starts hands-free!
+      // 4. Auto-launch primary Watch/Play button ONCE after continuous auto-advance
       if (
         !foundPlayer &&
-        isEndlessAutoplayPendingFor(movieId) &&
-        autoClickedPlayForMovieRef.current !== movieId
+        isEndlessAutoplayPendingFor(mediaId) &&
+        autoClickedPlayForMediaRef.current !== mediaId
       ) {
         const candidates = Array.from(
           document.querySelectorAll<HTMLElement>("button, a[role='button']")
@@ -373,12 +782,12 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
         const playBtn = candidates.find((el) => {
           if (el.closest("[data-rabtv-endless-ui='true']")) return false;
           const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-          return /^(?:▶\s*)?(?:watch\s*now|play\s*movie|play\s*now|stream\s*now|watch\s*movie)$/i.test(
+          return /^(?:▶\s*)?(?:watch\s*now|play\s*movie|play\s*episode|play\s*now|stream\s*now|watch\s*movie)$/i.test(
             txt
           );
         });
         if (playBtn) {
-          autoClickedPlayForMovieRef.current = movieId;
+          autoClickedPlayForMediaRef.current = mediaId;
           clearEndlessAutoplayPending();
           window.setTimeout(() => {
             try {
@@ -388,7 +797,7 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
             }
           }, 450);
         }
-      } else if (foundPlayer && isEndlessAutoplayPendingFor(movieId)) {
+      } else if (foundPlayer && isEndlessAutoplayPendingFor(mediaId)) {
         clearEndlessAutoplayPending();
       }
     };
@@ -401,17 +810,25 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
       attributes: true,
       attributeFilter: ["src"],
     });
-    const rescanTimer = window.setInterval(scanMediaElements, 3000);
+    const rescanTimer = window.setInterval(scanMediaElements, 2500);
 
     return () => {
       obs.disconnect();
       window.clearInterval(rescanTimer);
     };
-  }, [disabled, isMovieRoute, movieId, settings.enabled, settings.strictAutoplayUnmuted, openCompletionPrompt]);
+  }, [
+    disabled,
+    isMediaRoute,
+    mediaId,
+    mediaType,
+    settings.enabled,
+    settings.strictAutoplayUnmuted,
+    handleDetectedCompletion,
+  ]);
 
   // Listen for Cross-Origin Iframe Playback Signals (play / pause / timeupdate / ended)
   useEffect(() => {
-    if (disabled || !isMovieRoute || !movieId) return;
+    if (disabled || !isMediaRoute || !mediaId) return;
 
     const onMessage = (e: MessageEvent) => {
       const sig = parseIframePlaybackMessage(e.data);
@@ -419,16 +836,17 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
 
       setSignalSynced(true);
 
-      if (sig.durationSec && sig.durationSec > 300) {
+      if (sig.durationSec && sig.durationSec >= 300) {
         setRuntimeSec(Math.floor(sig.durationSec));
       }
       if (sig.currentTimeSec !== undefined && sig.currentTimeSec >= 0) {
+        lastSignalTimeUpdateAtRef.current = Date.now();
         setElapsedSec(Math.floor(sig.currentTimeSec));
       }
 
       if (sig.type === "pause") {
         setIsPaused(true);
-        setPauseSource("Player Paused");
+        setPauseSource("Paused");
         return;
       }
 
@@ -438,35 +856,93 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
         return;
       }
 
+      // Direct End-State Detection!
       if (sig.type === "ended" && settings.enabled) {
-        // Guard against short pre-roll clips ending 10 seconds in
         const progressedEnough =
-          elapsedRef.current >= 120 ||
+          elapsedRef.current >= 90 ||
           (sig.currentTimeSec !== undefined &&
             sig.durationSec !== undefined &&
-            sig.durationSec > 600 &&
+            sig.durationSec > 300 &&
             sig.currentTimeSec >= sig.durationSec - 90);
 
-        if (progressedEnough && promptPhase === "hidden") {
-          openCompletionPrompt("Player signaled movie finished");
+        if (progressedEnough && promptPhase === "hidden" && directAdvanceSec === null) {
+          handleDetectedCompletion("Playback finished", true);
         }
+        return;
+      }
+
+      // Also catch providers whose timeupdate hits the final 2 seconds without sending "ended"
+      if (
+        sig.type === "timeupdate" &&
+        settings.enabled &&
+        sig.currentTimeSec !== undefined &&
+        sig.durationSec !== undefined &&
+        sig.durationSec >= 300 &&
+        sig.currentTimeSec >= sig.durationSec - 2 &&
+        promptPhase === "hidden" &&
+        directAdvanceSec === null
+      ) {
+        handleDetectedCompletion("End of video reached", true);
       }
     };
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [disabled, isMovieRoute, movieId, settings.enabled, promptPhase, openCompletionPrompt]);
+  }, [
+    disabled,
+    isMediaRoute,
+    mediaId,
+    settings.enabled,
+    promptPhase,
+    directAdvanceSec,
+    handleDetectedCompletion,
+  ]);
+
+  // Sync timer with Universal Remote / Xbox / PlayStation / iOS Media commands!
+  useEffect(() => {
+    if (disabled || !isMediaRoute || !mediaId) return;
+    const onRemoteMedia = (e: Event) => {
+      const detail = (e as CustomEvent<RemoteMediaActionDetail>)?.detail;
+      if (!detail) return;
+      if (detail.action === "pause") {
+        setIsPaused(true);
+        setPauseSource("Paused");
+      } else if (detail.action === "play") {
+        setIsPaused(false);
+        setPauseSource("");
+      } else if (detail.action === "toggle") {
+        setIsPaused((prev) => {
+          const next = !prev;
+          setPauseSource(next ? "Paused" : "");
+          return next;
+        });
+      } else if (detail.action === "ff") {
+        const delta = detail.seekSeconds || 15;
+        setElapsedSec((prev) => prev + delta);
+      } else if (detail.action === "rw") {
+        const delta = detail.seekSeconds || 15;
+        setElapsedSec((prev) => Math.max(0, prev - delta));
+      } else if (detail.action === "stop") {
+        setIsPaused(true);
+        setPauseSource("Stopped");
+        setPromptPhase("hidden");
+        setDirectAdvanceSec(null);
+      }
+    };
+    window.addEventListener(REMOTE_MEDIA_ACTION_EVENT, onRemoteMedia);
+    return () => window.removeEventListener(REMOTE_MEDIA_ACTION_EVENT, onRemoteMedia);
+  }, [disabled, isMediaRoute, mediaId]);
 
   // Auto-pause counter when browser/app tab is hidden (resumes cleanly on return)
   useEffect(() => {
-    if (disabled || !isMovieRoute || !settings.pauseWhenTabHidden) return;
+    if (disabled || !isMediaRoute || !settings.pauseWhenTabHidden) return;
     const onVis = () => {
       if (document.hidden) {
         setIsPaused(true);
-        setPauseSource("App Minimized");
+        setPauseSource("Minimized");
       } else {
         setIsPaused((prev) => {
-          if (prev && pauseSource === "App Minimized") {
+          if (prev && pauseSource === "Minimized") {
             setPauseSource("");
             return false;
           }
@@ -476,22 +952,31 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
     };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
-  }, [disabled, isMovieRoute, settings.pauseWhenTabHidden, pauseSource]);
+  }, [disabled, isMediaRoute, settings.pauseWhenTabHidden, pauseSource]);
 
-  // 1-Second Buffered Runtime Counter Loop (Strictly honors Pause / Resume!)
+  // 1-Second Counter Tick:
+  // - Only ticks smoothly between signal timeupdates (if player sent a real timeupdate
+  //   within the last 2s, we let the player's exact clock drive elapsedSec with zero drift!).
+  // - Pauses immediately whenever playback pauses!
   useEffect(() => {
     if (
       disabled ||
-      !isMovieRoute ||
-      !movieId ||
+      !isMediaRoute ||
+      !mediaId ||
       !settings.enabled ||
       isPaused ||
-      promptPhase !== "hidden"
+      promptPhase !== "hidden" ||
+      directAdvanceSec !== null
     ) {
       return;
     }
 
     const tick = window.setInterval(() => {
+      // If live player signals just updated our timestamp within the last 1.8s, trust the player's clock!
+      if (signalSyncedRef.current && Date.now() - lastSignalTimeUpdateAtRef.current < 1800) {
+        return;
+      }
+
       setElapsedSec((prev) => {
         const next = prev + 1;
         if (
@@ -500,8 +985,11 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
         ) {
           promptTriggeredForTargetRef.current = targetRef.current;
           window.setTimeout(() => {
-            openCompletionPrompt(
-              `Buffered runtime reached (${formatDurationClock(targetRef.current)})`
+            handleDetectedCompletion(
+              signalSyncedRef.current
+                ? "End of video reached"
+                : `Buffered runtime reached (${formatDurationClock(targetRef.current)})`,
+              signalSyncedRef.current
             );
           }, 0);
         }
@@ -512,43 +1000,51 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
     return () => window.clearInterval(tick);
   }, [
     disabled,
-    isMovieRoute,
-    movieId,
+    isMediaRoute,
+    mediaId,
     settings.enabled,
     isPaused,
     promptPhase,
-    openCompletionPrompt,
+    directAdvanceSec,
+    handleDetectedCompletion,
   ]);
 
-  // 20-Second Auto-Advance Countdown while in "confirm" phase ("Is the movie over?")
+  // 20-Second Auto-Advance Countdown while in fallback "confirm" phase ("Is the movie over?")
   useEffect(() => {
     if (promptPhase !== "confirm") return;
     if (countdownSec <= 0) {
-      handleAdvanceToNextMovie();
+      handleAdvanceNext();
       return;
     }
     const timer = window.setTimeout(() => {
       setCountdownSec((c) => c - 1);
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [promptPhase, countdownSec, handleAdvanceToNextMovie]);
+  }, [promptPhase, countdownSec, handleAdvanceNext]);
 
-  // Handle predetermined time extension selection when user selects "No, not finished"
+  // Handle predetermined time extension selection when user selects "No, still watching"
   const handleAddMoreTime = useCallback(
     (addedSec: number, label: string) => {
       const baseNow = Math.max(elapsedRef.current, targetRef.current);
-      const newExtra = baseNow + addedSec - computeBufferedTargetSec(runtimeSec, settings.bufferMinutes);
+      const baseTarget = signalSyncedRef.current
+        ? runtimeSec
+        : computeBufferedTargetSec(
+            runtimeSec,
+            settings.bufferMinutes,
+            mediaType === "tv" ? 45 * 60 : 95 * 60
+          );
+      const newExtra = baseNow + addedSec - baseTarget;
       setExtraTimeSec(Math.max(extraTimeSec + addedSec, newExtra));
       promptTriggeredForTargetRef.current = -1;
       setPromptPhase("hidden");
       setIsPaused(false);
       setPauseSource("");
-      flashToast(`⏱ Added ${label} — we'll check back when the movie wraps up!`);
+      flashToast(`⏱ Added ${label} — we'll check back when it wraps up!`);
     },
-    [runtimeSec, settings.bufferMinutes, extraTimeSec, flashToast]
+    [runtimeSec, settings.bufferMinutes, extraTimeSec, mediaType, flashToast]
   );
 
-  if (disabled || !isMovieRoute || !movieId) return null;
+  if (disabled || !isMediaRoute || !mediaId) return null;
 
   const activeGradient =
     appTheme === "red"
@@ -563,17 +1059,86 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
               ? "from-cyan-600 via-teal-600 to-blue-600"
               : "from-violet-600 via-purple-600 to-indigo-600";
 
-  const remainingSec = Math.max(0, bufferedTargetSec - elapsedSec);
-  const progressPct = Math.min(
-    100,
-    Math.max(0, Math.round((elapsedSec / Math.max(1, bufferedTargetSec)) * 100))
+  const upNextHeadline =
+    mediaType === "tv"
+      ? tvBundle?.nextEpisode
+        ? `S${tvBundle.nextEpisode.season} E${tvBundle.nextEpisode.episode}: ${tvBundle.nextEpisode.episodeName}`
+        : tvBundle?.fallbackSimilarShow
+          ? tvBundle.fallbackSimilarShow.title
+          : "Series Finale"
+      : activeNextMoviePick
+        ? `${activeNextMoviePick.title} (${activeNextMoviePick.matchScore}% Match)`
+        : "Finding next match…";
+
+  const inlineContinuousControls = (
+    <>
+      {settings.enabled && (
+        <button
+          type="button"
+          onClick={() => setQueueModalOpen(true)}
+          title={
+            signalSynced
+              ? `Synced live with player • Up Next: ${upNextHeadline}`
+              : `Timer active • Up Next: ${upNextHeadline}`
+          }
+          className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-black/75 hover:bg-white/15 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-100 tabular-nums cursor-pointer whitespace-nowrap"
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              isPaused ? "bg-amber-400" : signalSynced ? "bg-emerald-400" : "bg-sky-400"
+            }`}
+          />
+          <span>
+            {isPaused ? "⏸ " : ""}
+            {formatDurationClock(elapsedSec)} / {formatDurationClock(displayTargetSec)}
+          </span>
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={() => {
+          const nextEnabled = !settings.enabled;
+          setSettings(saveEndlessMovieSettings({ enabled: nextEnabled }));
+          if (!nextEnabled) {
+            setPromptPhase("hidden");
+            setDirectAdvanceSec(null);
+          }
+          flashToast(
+            nextEnabled
+              ? mediaType === "tv"
+                ? "∞ Continuous Video Playback Enabled — Next episode auto-plays on same provider!"
+                : "∞ Continuous Video Playback Enabled — Similar movies auto-play next!"
+              : "⏹ Continuous Video Playback Disabled."
+          );
+        }}
+        aria-pressed={settings.enabled}
+        className="rabtv-endless-toggle-btn inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-black text-white cursor-pointer whitespace-nowrap"
+      >
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 opacity-95"
+          style={{
+            backgroundImage: `url(${settings.enabled ? IMG_PILL_ACTIVE : IMG_PILL_INACTIVE})`,
+            backgroundSize: "100% 100%",
+            filter: "var(--rabtv-wrap-filter)",
+          }}
+        />
+        <span className="relative z-10 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+          ∞ {settings.enabled ? "Disable Continuous Video Playback" : "Enable Continuous Video Playback"}
+        </span>
+      </button>
+    </>
   );
 
   return (
     <>
       <style>{ENDLESS_STYLES}</style>
 
-      {/* Brief Status Toast (e.g. "+20 min added") */}
+      {/* 1. EXACT INLINE METADATA-ROW TOGGLE (Far-right of Rating / Year / Minutes row on /details!) */}
+      {metaSlotEl && createPortal(inlineContinuousControls, metaSlotEl)}
+
+      {/* Brief Status Toast */}
       {statusToast &&
         portalTarget &&
         createPortal(
@@ -587,69 +1152,129 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
           portalTarget
         )}
 
-      {/* 1. COMPACT NON-INTRUSIVE ENDLESS MODE HUD PILL (Hidden in Fullscreen unless prompt opens) */}
-      {!isFullscreen && promptPhase === "hidden" && (
-        <div
-          data-rabtv-endless-ui="true"
-          className="rabtv-vidsrc-protected fixed bottom-4 left-1/2 -translate-x-1/2 z-[99983] flex flex-col items-center gap-2 max-w-[94vw]"
-        >
-          {/* Expandable Up-Next & Controls Mini Panel */}
-          {hudExpanded && (
-            <div className="rabtv-endless-card w-[min(92vw,420px)] rounded-2xl border border-white/25 bg-zinc-950/96 p-3.5 text-white shadow-2xl space-y-3 text-left">
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/15">
-                <div className="min-w-0">
-                  <p className="text-xs font-black text-white truncate">
-                    ∞ Endless Movie Playback
-                  </p>
-                  <p className="text-[10px] text-zinc-400">
+      {/* 2. DIRECT 3-SECOND AUTO-ADVANCE BANNER (When live end-state signal fires — zero fancy modal!) */}
+      {directAdvanceSec !== null &&
+        portalTarget &&
+        createPortal(
+          <div
+            data-theme={appTheme}
+            data-rabtv-endless-ui="true"
+            style={{ zIndex: 2147483647 }}
+            className="rabtv-vidsrc-protected rabtv-endless-card fixed top-4 left-1/2 -translate-x-1/2 w-[min(94vw,520px)] rounded-2xl border-2 border-emerald-400/75 bg-zinc-950/96 p-3.5 text-white shadow-2xl flex items-center justify-between gap-3"
+          >
+            <div className="min-w-0 flex-1 text-left space-y-0.5">
+              <p className="text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                ∞ Playing Next in {directAdvanceSec}s…
+              </p>
+              <p className="text-xs sm:text-sm font-black text-white truncate">
+                {upNextHeadline}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleAdvanceNext()}
+                className={`rounded-xl bg-gradient-to-r ${activeGradient} px-3 py-1.5 text-[11px] font-black text-white cursor-pointer`}
+              >
+                ▶ Now
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDirectAdvanceSec(null);
+                  directAdvanceTriggeredKeyRef.current = "";
+                }}
+                className="rounded-xl border border-white/25 bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-black text-zinc-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>,
+          portalTarget
+        )}
+
+      {/* 3. UP NEXT QUEUE & TIMER INSPECTOR MODAL (Opens when clicking the synced clock pill) */}
+      {queueModalOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            data-theme={appTheme}
+            data-rabtv-endless-ui="true"
+            style={{ zIndex: 2147483646 }}
+            className="rabtv-vidsrc-protected fixed inset-0 bg-black/82 flex items-center justify-center p-3 sm:p-5 overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Continuous Playback Queue"
+            onClick={() => setQueueModalOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`rabtv-endless-card relative overflow-hidden w-full max-w-md rounded-3xl border border-white/25 bg-zinc-950/96 p-4 sm:p-5 text-white shadow-2xl space-y-3 text-left`}
+            >
+              {!isLowRam && (
+                <>
+                  <div
+                    className="pointer-events-none absolute inset-0 opacity-65"
+                    style={{
+                      backgroundImage: `url(${IMG_BROWSE_SHEET})`,
+                      backgroundSize: "100% 100%",
+                      filter: "var(--rabtv-wrap-filter)",
+                    }}
+                    aria-hidden="true"
+                  />
+                  <div
+                    className="pointer-events-none absolute inset-2.5 rounded-2xl bg-black/82"
+                    aria-hidden="true"
+                  />
+                </>
+              )}
+
+              <div className="relative z-10 flex items-center justify-between gap-2 pb-2 border-b border-white/15">
+                <div>
+                  <h3 className="text-sm sm:text-base font-black text-white">
+                    ∞ Continuous Video Playback
+                  </h3>
+                  <p className="text-[10.5px] text-zinc-300">
                     {signalSynced
-                      ? "● Synced with player signals + buffered timer"
+                      ? "● Live synced with video progress & end-state"
                       : playerDetected
-                        ? `⏱ Buffered timer (+${settings.bufferMinutes}m buffer) active`
-                        : "⏱ Monitoring movie playback"}
+                        ? `⏱ Fallback buffered timer (+${settings.bufferMinutes}m)`
+                        : "⏱ Ready for playback"}
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setHudExpanded(false)}
-                  aria-label="Collapse Endless Mode panel"
-                  className="h-7 w-7 rounded-lg border border-white/20 bg-black/80 text-[11px] font-black text-zinc-200 cursor-pointer"
+                  onClick={() => setQueueModalOpen(false)}
+                  aria-label="Close queue panel"
+                  className="h-8 w-8 rounded-xl border border-white/20 bg-black/80 text-xs font-black text-white cursor-pointer"
                 >
                   ✕
                 </button>
               </div>
 
-              {/* Timer Progress + Manual Pause/Resume */}
-              <div className="rounded-xl border border-white/12 bg-black/75 p-2.5 space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-[11px] font-black">
+              {/* Synced Clock & Controls */}
+              <div className="relative z-10 rounded-2xl border border-white/15 bg-black/75 p-3 space-y-2">
+                <div className="flex items-center justify-between text-xs font-black">
                   <span className="tabular-nums text-white">
-                    {formatDurationClock(elapsedSec)} / {formatDurationClock(bufferedTargetSec)}
+                    {formatDurationClock(elapsedSec)} / {formatDurationClock(displayTargetSec)}
                   </span>
                   <span className={isPaused ? "text-amber-300" : "text-emerald-300"}>
-                    {isPaused
-                      ? `⏸ ${pauseSource || "Paused"}`
-                      : `${formatDurationClock(remainingSec)} left`}
+                    {isPaused ? `⏸ ${pauseSource || "Paused"}` : "● Playing"}
                   </span>
                 </div>
-                <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full bg-gradient-to-r ${activeGradient}`}
-                    style={{ width: `${progressPct}%` }}
-                  />
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setIsPaused((p) => {
                         const next = !p;
-                        setPauseSource(next ? "Manual Pause" : "");
+                        setPauseSource(next ? "Paused" : "");
                         return next;
                       });
                     }}
-                    className="rounded-lg border border-white/20 bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[10.5px] font-black text-white cursor-pointer"
+                    className="rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 px-3 py-1.5 text-[11px] font-black text-white cursor-pointer"
                   >
-                    {isPaused ? "▶ Resume Timer" : "⏸ Pause Timer"}
+                    {isPaused ? "▶ Resume" : "⏸ Pause"}
                   </button>
                   <button
                     type="button"
@@ -660,140 +1285,113 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
                         })
                       )
                     }
-                    className={`rounded-lg border px-2.5 py-1 text-[10.5px] font-black cursor-pointer ${
+                    className={`rounded-xl border px-3 py-1.5 text-[11px] font-black cursor-pointer ${
                       settings.strictAutoplayUnmuted
                         ? "border-emerald-400/50 bg-emerald-950/70 text-emerald-200"
                         : "border-white/20 bg-white/10 text-zinc-300"
                     }`}
                   >
-                    {settings.strictAutoplayUnmuted ? "🔊 Autoplay Unmuted ON" : "Autoplay OFF"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHudExpanded(false);
-                      openCompletionPrompt("Manual check");
-                    }}
-                    className="rounded-lg border border-amber-400/45 bg-amber-950/60 hover:bg-amber-800/70 px-2.5 py-1 text-[10.5px] font-black text-amber-100 cursor-pointer"
-                  >
-                    ⏭ Up Next Prompt
+                    {settings.strictAutoplayUnmuted ? "🔊 Unmuted Autoplay ON" : "Autoplay OFF"}
                   </button>
                 </div>
               </div>
 
-              {/* Queued High-Similarity Next Movie */}
-              {loadingBundle ? (
-                <p className="text-[11px] text-zinc-400 animate-pulse">
-                  Finding highest-similarity next movie (genre, rating, plot &amp; cast)…
-                </p>
-              ) : activeNextPick ? (
-                <div className="rounded-xl border border-white/15 bg-black/80 p-2.5 flex items-center gap-2.5">
-                  <img
-                    src={activeNextPick.posterUrl}
-                    alt={activeNextPick.title}
-                    className="h-16 w-11 rounded-lg object-cover shrink-0 border border-white/15"
-                  />
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-1.5 flex-wrap">
+              {/* Up Next Preview (TV Next Episode OR Similar Movie) */}
+              <div className="relative z-10">
+                {loadingBundle ? (
+                  <p className="text-xs text-zinc-400 animate-pulse py-3">
+                    {mediaType === "tv"
+                      ? "Loading next episode in season…"
+                      : "Finding highest-similarity next movie…"}
+                  </p>
+                ) : mediaType === "tv" && tvBundle?.nextEpisode ? (
+                  <div className="rounded-2xl border border-white/15 bg-black/80 p-3 flex items-center gap-3">
+                    {tvBundle.nextEpisode.stillUrl && (
+                      <img
+                        src={tvBundle.nextEpisode.stillUrl}
+                        alt={tvBundle.nextEpisode.episodeName}
+                        className="h-14 w-24 rounded-xl object-cover shrink-0 border border-white/15"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-0.5">
                       <span className="rounded-full bg-emerald-500/20 border border-emerald-400/50 px-2 py-0.5 text-[9.5px] font-black text-emerald-300">
-                        {activeNextPick.matchScore}% Match
+                        Same Provider • S{tvBundle.nextEpisode.season} E{tvBundle.nextEpisode.episode}
                       </span>
-                      <span className="text-[10px] font-bold text-yellow-300">
-                        ⭐ {activeNextPick.ratingLabel}
-                      </span>
-                      <span className="text-[10px] text-zinc-400">{activeNextPick.year}</span>
+                      <p className="text-xs font-black text-white truncate">
+                        {tvBundle.nextEpisode.episodeName}
+                      </p>
+                      <p className="text-[10px] text-zinc-400 truncate">
+                        {tvBundle.showTitle}
+                      </p>
                     </div>
-                    <p className="text-xs font-black text-white truncate">
-                      {activeNextPick.title}
-                    </p>
-                    <p className="text-[9.5px] text-zinc-300 truncate">
-                      {activeNextPick.matchReasons.join(" • ")}
-                    </p>
-                  </div>
-                  <div className="flex flex-col gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => handleAdvanceToNextMovie()}
-                      className={`rounded-lg bg-gradient-to-r ${activeGradient} px-2.5 py-1.5 text-[10px] font-black text-white cursor-pointer`}
+                      onClick={() => {
+                        setQueueModalOpen(false);
+                        handleAdvanceNext();
+                      }}
+                      className={`rounded-xl bg-gradient-to-r ${activeGradient} px-3 py-2 text-[11px] font-black text-white cursor-pointer shrink-0`}
                     >
-                      ▶ Now
+                      ▶ Next
                     </button>
-                    {bundle && bundle.queue.length > 1 && (
+                  </div>
+                ) : activeNextMoviePick ? (
+                  <div className="rounded-2xl border border-white/15 bg-black/80 p-3 flex items-center gap-3">
+                    <img
+                      src={activeNextMoviePick.posterUrl}
+                      alt={activeNextMoviePick.title}
+                      className="h-16 w-11 rounded-lg object-cover shrink-0 border border-white/15"
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="rounded-full bg-emerald-500/20 border border-emerald-400/50 px-2 py-0.5 text-[9.5px] font-black text-emerald-300">
+                          {activeNextMoviePick.matchScore}% Match
+                        </span>
+                        <span className="text-[10px] font-bold text-yellow-300">
+                          ⭐ {activeNextMoviePick.ratingLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs font-black text-white truncate">
+                        {activeNextMoviePick.title}
+                      </p>
+                      <p className="text-[9.5px] text-zinc-300 truncate">
+                        {activeNextMoviePick.matchReasons.join(" • ")}
+                      </p>
+                    </div>
+                    <div className="flex flex-col gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => setQueueIndex((i) => (i + 1) % bundle.queue.length)}
-                        className="rounded-lg border border-white/20 bg-white/10 hover:bg-white/20 px-2 py-1 text-[10px] font-black text-zinc-200 cursor-pointer"
+                        onClick={() => {
+                          setQueueModalOpen(false);
+                          handleAdvanceNext();
+                        }}
+                        className={`rounded-lg bg-gradient-to-r ${activeGradient} px-2.5 py-1.5 text-[10px] font-black text-white cursor-pointer`}
                       >
-                        🔀 Swap
+                        ▶ Now
                       </button>
-                    )}
+                      {movieBundle && movieBundle.queue.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setQueueIndex((i) => (i + 1) % movieBundle.queue.length)}
+                          className="rounded-lg border border-white/20 bg-white/10 hover:bg-white/20 px-2 py-1 text-[10px] font-black text-zinc-200 cursor-pointer"
+                        >
+                          🔀 Swap
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <p className="text-[11px] text-zinc-400">
-                  Queued match ready once movie details load.
-                </p>
-              )}
+                ) : (
+                  <p className="text-xs text-zinc-400 py-2">
+                    Up Next pick ready when metadata finishes loading.
+                  </p>
+                )}
+              </div>
             </div>
-          )}
+          </div>,
+          document.body
+        )}
 
-          {/* Compact Bottom Bar Pill */}
-          <div
-            style={{
-              backgroundImage: `url(${IMG_BTN_SECONDARY})`,
-              backgroundSize: "100% 100%",
-              filter: "var(--rabtv-wrap-filter)",
-            }}
-            className="flex items-center gap-1.5 rounded-full border border-white/25 px-2.5 py-1.5 text-[11px] font-black text-white shadow-[0_10px_28px_rgba(0,0,0,0.88)]"
-          >
-            <button
-              type="button"
-              onClick={() =>
-                setSettings(saveEndlessMovieSettings({ enabled: !settings.enabled }))
-              }
-              className={`rounded-full px-2.5 py-1 text-[10.5px] font-black cursor-pointer transition ${
-                settings.enabled
-                  ? "bg-emerald-500 text-black"
-                  : "bg-black/75 text-zinc-300 border border-white/20"
-              }`}
-              title="Toggle Endless Movie Mode ON or OFF"
-            >
-              ∞ {settings.enabled ? "Endless ON" : "Endless OFF"}
-            </button>
-
-            {settings.enabled && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsPaused((p) => {
-                      const next = !p;
-                      setPauseSource(next ? "Manual Pause" : "");
-                      return next;
-                    });
-                  }}
-                  title={isPaused ? "Resume movie timer" : "Pause movie timer"}
-                  className="h-6 w-6 rounded-full bg-black/80 hover:bg-white/20 border border-white/20 text-[10px] text-white flex items-center justify-center cursor-pointer"
-                >
-                  {isPaused ? "▶" : "❚❚"}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setHudExpanded((v) => !v)}
-                  className="px-1.5 text-[10.5px] font-extrabold text-zinc-100 hover:text-white tabular-nums cursor-pointer whitespace-nowrap"
-                  title="Open Endless Movie Queue & Timer Settings"
-                >
-                  {isPaused ? "Paused • " : ""}
-                  {formatDurationClock(elapsedSec)} / {formatDurationClock(bufferedTargetSec)} ▴
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* 2. FULLSCREEN-SAFE "IS THE MOVIE OVER?" + EXTRA TIME EXTENSION PROMPT */}
+      {/* 4. FALLBACK SILENT-IFRAME COMPLETION PROMPT + 8 PREDETERMINED TIME EXTENSIONS */}
       {promptPhase !== "hidden" &&
         portalTarget &&
         createPortal(
@@ -804,7 +1402,7 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
             className="rabtv-vidsrc-protected fixed inset-0 bg-black/82 flex items-center justify-center p-3 sm:p-5 overflow-hidden"
             role="dialog"
             aria-modal="true"
-            aria-label="Endless Movie Playback Prompt"
+            aria-label="Continuous Playback Prompt"
           >
             <style>{ENDLESS_STYLES}</style>
 
@@ -833,53 +1431,81 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
 
               {promptPhase === "confirm" ? (
                 <div className="relative z-10 space-y-4 text-left">
-                  {/* Header */}
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="rounded-full bg-emerald-500/20 border border-emerald-400/50 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-emerald-300">
-                        ∞ Endless Movie Mode
+                        ∞ Continuous Playback
                       </span>
                       <span className="rounded-full bg-black/80 border border-white/20 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300 tabular-nums">
                         Auto-playing next in {countdownSec}s
                       </span>
                     </div>
                     <h2 className="text-lg sm:text-2xl font-black text-white leading-tight">
-                      Is the movie over? Would you like to play the next one?
+                      {mediaType === "tv"
+                        ? "Is the episode over? Ready for the next episode?"
+                        : "Is the movie over? Would you like to play the next one?"}
                     </h2>
                     <p className="text-[11px] text-zinc-300">
-                      {triggerReason} • Strict unmuted autoplay is ready for the next movie.
+                      {triggerReason} • Strict unmuted autoplay is ready.
                     </p>
                   </div>
 
-                  {/* High-Similarity Next Movie Card */}
-                  {activeNextPick && (
+                  {/* Next TV Episode OR Next Similar Movie Preview */}
+                  {mediaType === "tv" && tvBundle?.nextEpisode ? (
+                    <div className="rounded-2xl border border-white/20 bg-black/82 overflow-hidden flex flex-col sm:flex-row">
+                      {tvBundle.nextEpisode.stillUrl && (
+                        <div className="relative sm:w-44 h-36 sm:h-auto bg-black shrink-0">
+                          <img
+                            src={tvBundle.nextEpisode.stillUrl}
+                            alt={tvBundle.nextEpisode.episodeName}
+                            className="w-full h-full object-cover object-center"
+                          />
+                          <span className="absolute top-2 left-2 rounded-full bg-emerald-600/95 px-2 py-0.5 text-[10px] font-black text-white shadow">
+                            S{tvBundle.nextEpisode.season} E{tvBundle.nextEpisode.episode}
+                          </span>
+                        </div>
+                      )}
+                      <div className="p-3.5 flex-1 min-w-0 space-y-1.5">
+                        <span className="text-[10px] font-black uppercase text-emerald-300">
+                          Same Provider • 🔊 Unmuted Autoplay
+                        </span>
+                        <h3 className="text-base sm:text-lg font-black text-white leading-snug">
+                          {tvBundle.nextEpisode.episodeName}
+                        </h3>
+                        {tvBundle.nextEpisode.overview && (
+                          <p className="text-[11px] text-zinc-300 line-clamp-2 leading-relaxed">
+                            {tvBundle.nextEpisode.overview}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  ) : activeNextMoviePick ? (
                     <div className="rounded-2xl border border-white/20 bg-black/82 overflow-hidden flex flex-col sm:flex-row">
                       <div className="relative sm:w-32 h-40 sm:h-auto bg-black shrink-0">
                         <img
-                          src={activeNextPick.posterUrl}
-                          alt={activeNextPick.title}
+                          src={activeNextMoviePick.posterUrl}
+                          alt={activeNextMoviePick.title}
                           className="w-full h-full object-cover object-center"
                         />
                         <span className="absolute top-2 left-2 rounded-full bg-emerald-600/95 px-2 py-0.5 text-[10px] font-black text-white shadow">
-                          {activeNextPick.matchScore}% Match
+                          {activeNextMoviePick.matchScore}% Match
                         </span>
                       </div>
-
                       <div className="p-3.5 flex-1 min-w-0 space-y-1.5">
                         <div className="flex items-center gap-2 flex-wrap text-[11px] font-bold">
-                          <span className="text-yellow-300">⭐ {activeNextPick.ratingLabel}</span>
-                          {activeNextPick.year && (
-                            <span className="text-zinc-300">{activeNextPick.year}</span>
+                          <span className="text-yellow-300">⭐ {activeNextMoviePick.ratingLabel}</span>
+                          {activeNextMoviePick.year && (
+                            <span className="text-zinc-300">{activeNextMoviePick.year}</span>
                           )}
                           <span className="text-emerald-300 text-[10px] uppercase font-black">
                             🔊 Unmuted Autoplay
                           </span>
                         </div>
                         <h3 className="text-base sm:text-lg font-black text-white leading-snug">
-                          {activeNextPick.title}
+                          {activeNextMoviePick.title}
                         </h3>
                         <div className="flex flex-wrap gap-1">
-                          {activeNextPick.matchReasons.map((r) => (
+                          {activeNextMoviePick.matchReasons.map((r) => (
                             <span
                               key={r}
                               className="rounded-full bg-white/10 border border-white/15 px-2 py-0.5 text-[9.5px] font-bold text-zinc-200"
@@ -888,16 +1514,10 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
                             </span>
                           ))}
                         </div>
-                        {activeNextPick.overview && (
-                          <p className="text-[11px] text-zinc-300 line-clamp-2 leading-relaxed">
-                            {activeNextPick.overview}
-                          </p>
-                        )}
                       </div>
                     </div>
-                  )}
+                  ) : null}
 
-                  {/* Countdown Progress Bar */}
                   {!reducedMotion && (
                     <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
                       <div
@@ -912,11 +1532,10 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
                     </div>
                   )}
 
-                  {/* Primary Action Buttons */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <button
                       type="button"
-                      onClick={() => handleAdvanceToNextMovie()}
+                      onClick={() => handleAdvanceNext()}
                       className={`rounded-2xl bg-gradient-to-r ${activeGradient} py-3 px-4 text-xs sm:text-sm font-black uppercase tracking-wider text-white shadow-xl cursor-pointer transition hover:scale-[1.02]`}
                     >
                       ▶ Yes, Play Next Now
@@ -931,13 +1550,12 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
                     </button>
                   </div>
 
-                  {/* Secondary Controls */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
-                    {bundle && bundle.queue.length > 1 && (
+                    {mediaType === "movie" && movieBundle && movieBundle.queue.length > 1 && (
                       <button
                         type="button"
                         onClick={() => {
-                          setQueueIndex((i) => (i + 1) % bundle.queue.length);
+                          setQueueIndex((i) => (i + 1) % movieBundle.queue.length);
                           setCountdownSec(settings.promptCountdownSec);
                         }}
                         className="rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 px-3 py-1.5 font-extrabold text-white cursor-pointer"
@@ -954,28 +1572,25 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
                       }}
                       className="rounded-xl border border-white/15 bg-black/75 hover:bg-white/10 px-3 py-1.5 font-bold text-zinc-300 cursor-pointer ml-auto"
                     >
-                      ⏹ Turn Off Endless Mode
+                      ⏹ Disable Continuous Playback
                     </button>
                   </div>
                 </div>
               ) : (
-                /* STEP 2: PREDETERMINED EXTRA TIME BUTTONS WHEN USER SELECTS "NO" */
+                /* STEP 2: EXACT 8 PREDETERMINED EXTRA TIME BUTTONS */
                 <div className="relative z-10 space-y-4 text-left">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <span className="rounded-full bg-amber-500/20 border border-amber-400/50 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-200">
-                        ⏱ Movie Still Playing
-                      </span>
-                      <h2 className="text-lg sm:text-xl font-black text-white">
-                        How much more time does the movie need?
-                      </h2>
-                      <p className="text-[11px] text-zinc-300">
-                        Pick an extra buffer below — we&apos;ll keep watching quietly and ask again when it finishes.
-                      </p>
-                    </div>
+                  <div className="space-y-0.5">
+                    <span className="rounded-full bg-amber-500/20 border border-amber-400/50 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-200">
+                      ⏱ Still Watching
+                    </span>
+                    <h2 className="text-lg sm:text-xl font-black text-white">
+                      How much more time does the {mediaType === "tv" ? "episode" : "movie"} need?
+                    </h2>
+                    <p className="text-[11px] text-zinc-300">
+                      Pick an extra time below — we&apos;ll check back once it wraps up.
+                    </p>
                   </div>
 
-                  {/* Exact 8 Predetermined Time Buttons: 5m, 10m, 20m, 30m, 50m, 1h, 1.5h, 2h */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {ENDLESS_EXTENSION_OPTIONS.map((opt) => (
                       <button
@@ -1008,7 +1623,7 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
                       }}
                       className="rounded-xl border border-white/15 bg-black/75 hover:bg-white/10 px-3.5 py-2 text-xs font-bold text-zinc-300 cursor-pointer"
                     >
-                      ⏹ Turn Off Endless Mode
+                      ⏹ Disable Continuous Playback
                     </button>
                   </div>
                 </div>
