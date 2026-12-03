@@ -53,6 +53,7 @@ export interface LiveFeedService {
   sourceHub?: string;
   /** ISO 639-3 language codes (e.g. ["eng"], ["fra"], ["spa"]) */
   languages?: string[];
+  tvgId?: string;
   canonicalUrl?: string;
   regionCode?: string;
   resolution?: string;
@@ -238,6 +239,7 @@ function defineChannel(
   if (extra?.isDynamic) entry.isDynamic = extra.isDynamic;
   if (extra?.sourceHub) entry.sourceHub = extra.sourceHub;
   if (extra?.languages && extra.languages.length > 0) entry.languages = extra.languages;
+  if (extra?.tvgId) entry.tvgId = extra.tvgId;
   return entry;
 }
 
@@ -605,6 +607,7 @@ function invalidateCatalogCache(): void {
   byUrlIndexMem = null;
   byBaseNameIndexMem = null;
   searchTokensMem = null;
+  channelMetaMemo.clear();
 }
 
 if (typeof window !== "undefined") {
@@ -775,6 +778,7 @@ export async function syncVerifiedCatalogSnapshot(
                 isDynamic: Boolean(ch.isDynamic),
                 sourceHub: ch.sourceHub || "Verified Broadcast",
                 languages: Array.isArray(ch.languages) ? ch.languages : undefined,
+                tvgId: typeof ch.tvgId === "string" ? ch.tvgId : undefined,
               }
             ),
             canonicalUrl: ch.canonicalUrl || canonicalizeUrlForDedup(ch.url),
@@ -2187,6 +2191,18 @@ export function getCatalogHealthStats(
 // 8. CATALOG API, REGIONAL BACKUPS & ZAPPING ENGINE
 // ============================================================
 
+const channelMetaMemo = new Map<
+  string,
+  {
+    region?: RegionalIdentity;
+    displayTitle: string;
+    description: string;
+    category: string;
+    languages: string[];
+    isDrm: boolean;
+  }
+>();
+
 function toLiveChannel(
   s: LiveFeedService,
   favoriteSet?: Set<string>
@@ -2194,15 +2210,29 @@ function toLiveChannel(
   const cached = healthCache[s.channelId];
   const favSet = favoriteSet ?? new Set(getFavoriteChannelIds());
   const quarantined = isChannelQuarantined(s.channelId) || atomicPurgedIds.has(s.channelId);
-  const regionalCtx = {
-    channelId: s.channelId,
-    url: s.url,
-    groupTitle: s.groupTitle,
-    sourceHub: s.sourceHub,
-  };
-  const region = detectChannelRegion(s.name, regionalCtx);
-  const displayTitle = buildRegionalDisplayTitle(s.name, regionalCtx);
-  const description = getChannelDescription(s.name, regionalCtx);
+
+  let staticMeta = channelMetaMemo.get(s.channelId);
+  if (!staticMeta) {
+    const regionalCtx = {
+      channelId: s.channelId,
+      url: s.url,
+      groupTitle: s.groupTitle,
+      sourceHub: s.sourceHub,
+    };
+    staticMeta = {
+      region: detectChannelRegion(s.name, regionalCtx),
+      displayTitle: buildRegionalDisplayTitle(s.name, regionalCtx),
+      description: getChannelDescription(s.name, regionalCtx),
+      category: s.isDynamic ? inferDynamicChannelGenre(s.name, s.groupTitle) : getChannelCategory(s.name),
+      languages:
+        s.languages && s.languages.length > 0
+          ? s.languages
+          : inferChannelLanguages(s.name, s.groupTitle, s.sourceHub),
+      isDrm: isDrmProtectedChannel(s),
+    };
+    channelMetaMemo.set(s.channelId, staticMeta);
+  }
+  const { region, displayTitle, description } = staticMeta;
 
   const stampFresh = Boolean(
     cached && cached.checkedAt > 0 && Date.now() - cached.checkedAt < CLIENT_SCAN_COOLDOWN_MS
@@ -2225,12 +2255,9 @@ function toLiveChannel(
     displayTitle,
     description,
     region,
-    category: s.isDynamic ? inferDynamicChannelGenre(s.name, s.groupTitle) : getChannelCategory(s.name),
-    languages:
-      s.languages && s.languages.length > 0
-        ? s.languages
-        : inferChannelLanguages(s.name, s.groupTitle, s.sourceHub),
-    isDrm: isDrmProtectedChannel(s),
+    category: staticMeta.category,
+    languages: staticMeta.languages,
+    isDrm: staticMeta.isDrm,
     isFavorite: favSet.has(s.channelId),
     isHidden: isLiveChannelHidden(s.channelId),
     isQuarantined: quarantined,
@@ -3145,13 +3172,14 @@ function parseDynamicSourceM3u(
   const lines = safeText.split(/\r?\n/);
   const out: LiveFeedService[] = [];
   const seenLocalUrls = new Set<string>();
-  let pending: { name: string; logo?: string; group: string; num?: number; rawLang?: string } | null = null;
+  let pending: { name: string; logo?: string; group: string; num?: number; rawLang?: string; tvgId?: string } | null = null;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
 
     if (line.startsWith("#EXTINF:")) {
+      const tvgIdMatch = line.match(/tvg-id="([^"]+)"/i);
       const logoMatch = line.match(/tvg-logo="([^"]+)"/i);
       const groupMatch = line.match(/group-title="([^"]+)"/i);
       const numMatch = line.match(/tvg-chno="(\d+)"/i);
@@ -3177,6 +3205,7 @@ function parseDynamicSourceM3u(
           source.defaultGroup,
         num: numMatch?.[1] ? parseInt(numMatch[1], 10) : undefined,
         rawLang: langMatch?.[1] ? langMatch[1].trim() : undefined,
+        tvgId: tvgIdMatch?.[1] ? tvgIdMatch[1].trim().slice(0, 80) : undefined,
       };
     } else if (!line.startsWith("#") && pending) {
       const lowerUrl = line.toLowerCase();
@@ -3202,6 +3231,7 @@ function parseDynamicSourceM3u(
             {
               isDynamic: true,
               sourceHub: source.label,
+              tvgId: pending.tvgId,
               languages: inferChannelLanguages(
                 pending.name,
                 pending.group,
