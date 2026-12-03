@@ -58,6 +58,13 @@ import {
   StreamStatusActionBar,
   StreamStatusPill,
 } from "@/components/StreamStatusOverlay";
+import {
+  SPORTS_TRACKER_UPDATED_EVENT,
+  isGameOrTeamTracked,
+  trackSpecificGame,
+  removeTrackedSport,
+  triggerOpenSportsTrackerModal,
+} from "@/lib/sports-tracker-engine";
 
 const IMG_TOP_TRAY =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-top-tray-bg.jpg";
@@ -514,6 +521,7 @@ export function LiveSportsArena({
   const [search, setSearch] = useState<string>("");
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<number>(0);
+  const [trackerTick, setTrackerTick] = useState<number>(0);
 
   const [matches, setMatches] = useState<LiveSportMatch[]>([]);
   const [loadingMatches, setLoadingMatches] = useState<boolean>(true);
@@ -556,10 +564,13 @@ export function LiveSportsArena({
     void fetchStreamStatusMap(false).then((m) => setStatusMap({ ...m }));
     const onStatus = () => void fetchStreamStatusMap(false).then((m) => setStatusMap({ ...m }));
     window.addEventListener(STREAM_STATUS_UPDATED_EVENT, onStatus);
+    const onTrackerChange = () => setTrackerTick((t) => t + 1);
+    window.addEventListener(SPORTS_TRACKER_UPDATED_EVENT, onTrackerChange);
     return () => {
       window.removeEventListener("rabtv_settings_updated", syncSettings);
       window.removeEventListener("rabtv_ram_mode_updated", syncSettings);
       window.removeEventListener(STREAM_STATUS_UPDATED_EVENT, onStatus);
+      window.removeEventListener(SPORTS_TRACKER_UPDATED_EVENT, onTrackerChange);
     };
   }, [propTheme]);
 
@@ -878,6 +889,14 @@ export function LiveSportsArena({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => triggerOpenSportsTrackerModal({ initialTab: "tracked" })}
+              className="lsa-badge rounded-xl px-3 py-1.5 text-[11px] font-black cursor-pointer"
+              title="Pre-track teams or games with fullscreen 15s alerts & win probability"
+            >
+              🔔 Tracker
+            </button>
             {mode === "games" && (
               <button
                 type="button"
@@ -1269,11 +1288,41 @@ export function LiveSportsArena({
                       )}
                     </div>
 
-                    {/* Action Bar: Live Box Score / Play-by-Play + Watch / Find Streams */}
+                    {/* Action Bar: Track Alert + Live Box Score / Play-by-Play + Watch */}
                     <div
                       className="relative z-10 flex flex-wrap items-center justify-between gap-2 pt-2"
                       style={{ borderTop: "1px solid var(--rtv-border-subtle)" }}
                     >
+                      {m.espnEventId && (() => {
+                        void trackerTick;
+                        const tracked = isGameOrTeamTracked(m);
+                        const gameUid = `game:${m.espnLeague}:${m.espnEventId}`;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (tracked) {
+                                removeTrackedSport(gameUid);
+                                triggerOpenSportsTrackerModal({ initialTab: "tracked" });
+                              } else {
+                                trackSpecificGame(m, "night");
+                              }
+                            }}
+                            title={
+                              tracked
+                                ? "Tracking active — tap to manage alerts"
+                                : "Pre-track this game for live 15s pop-down score & win probability alerts"
+                            }
+                            className={`lsa-pill ${
+                              tracked ? "lsa-pill--active" : ""
+                            } rounded-xl px-3 ${
+                              largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
+                            } font-black cursor-pointer shrink-0`}
+                          >
+                            {tracked ? "🔔 Tracked" : "🔔 Track"}
+                          </button>
+                        );
+                      })()}
                       <button
                         type="button"
                         onClick={() => handleOpenMatch(m, "stats")}
