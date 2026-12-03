@@ -1,25 +1,29 @@
 // src/lib/endless-movie-engine.ts
 /**
  * ============================================================================
- * RABBiT TV — ENDLESS MOVIE PLAYBACK, HIGH-SIMILARITY MATCHER & AUTOPLAY ENGINE
+ * RABBiT TV — CONTINUOUS VIDEO PLAYBACK ENGINE (MOVIES + TV BINGE-WATCHING)
  * ============================================================================
- * Powers hands-free, back-to-back movie marathons across the entire app:
- *  1. High-Similarity Next Movie Engine:
+ * Powers seamless, hands-free continuous playback for BOTH Movies & TV Shows:
+ *  1. Movies — High-Similarity Matcher:
  *       - Matches on Genre overlap, Rating proximity & quality, Plot / Keyword
  *         similarity (TMDB recommendations + similar + discover + overview NLP),
  *         and optional non-strict Cast / Actor overlap bonus.
- *       - Automatically excludes watched history, current marathon history,
- *         disliked titles, broken links, age-restricted titles & future movies.
- *  2. Dual Completion Detection (Iframe Signals + Buffered Runtime Counter):
- *       - Parses postMessage playback signals (play, pause, timeupdate, ended)
- *         from VidSrc, VidLink, SuperEmbed, Embed.su, 2Embed, JWPlayer, Plyr,
- *         Player.js, and HTML5 video bridges.
- *       - Adds a configurable time buffer (default +5 min, e.g. 1h 30m 32s ->
- *         1h 35m 32s) and pauses/resumes the counter whenever playback pauses.
- *  3. Strict Unmuted Autoplay Enforcer:
- *       - Injects autoplay=1, autoPlay=true, muted=0, mute=0 onto movie embed
- *         iframes, sets full allow permissions, enforces unmuted HTML5 video,
- *         and sends postMessage unmute + play nudges on load.
+ *  2. TV Shows — Exact Next-Episode Same-Provider Binge Engine:
+ *       - Reads active (season, episode) directly from the active streaming
+ *         iframe URL (or URL params / episode button), fetches exact season
+ *         structure from TMDB, and queues S{s} E{e+1} (or S{s+1} E1 at season
+ *         finale) using the EXACT SAME streaming provider host & query params!
+ *  3. Strict Feature-Video Filter (Fixes Background Loading Video Audio Bug!):
+ *       - NEVER unmutes, plays, or tracks looping, hidden, wallpaper, intro,
+ *         or short (<5 min) <video> elements.
+ *       - Actively silences rogue background loading <video> elements once the
+ *         real movie/episode iframe is mounted so background audio never bleeds.
+ *  4. Accurate Real-Time Progress Sync + Fallback Buffered Timer:
+ *       - Parses play/pause/timeupdate/ended postMessage signals from major
+ *         embed players (VidSrc, VidLink, SuperEmbed, Embed.su, 2Embed, Plyr,
+ *         JWPlayer, Player.js, Videasy) to match the movie's exact clock.
+ *       - Enforces strict unmuted autoplay (autoplay=1, autoPlay=true, muted=0,
+ *         mute=0) on feature movie/TV iframes.
  */
 
 import {
@@ -114,6 +118,32 @@ export interface EndlessMovieBundle {
   queue: SimilarMoviePick[];
 }
 
+export interface NextTvEpisodeInfo {
+  showId: string;
+  showTitle: string;
+  season: number;
+  episode: number;
+  episodeName: string;
+  overview: string;
+  runtimeSec: number;
+  stillUrl?: string;
+  isNextSeason: boolean;
+}
+
+export interface EndlessTvBundle {
+  showId: string;
+  showTitle: string;
+  posterUrl: string;
+  currentSeason: number;
+  currentEpisode: number;
+  currentEpisodeName: string;
+  currentRuntimeSec: number;
+  totalSeasons: number;
+  seasonEpisodeCount: number;
+  nextEpisode: NextTvEpisodeInfo | null;
+  fallbackSimilarShow: SimilarMoviePick | null;
+}
+
 export interface ParsedIframeSignal {
   type: "play" | "pause" | "ended" | "timeupdate";
   currentTimeSec?: number;
@@ -141,6 +171,8 @@ const TMDB_GENRE_MAP: Record<number, string> = {
   53: "Thriller",
   10752: "War",
   37: "Western",
+  10759: "Action & Adventure",
+  10765: "Sci-Fi & Fantasy",
 };
 
 const PLOT_STOPWORDS = new Set([
@@ -149,10 +181,10 @@ const PLOT_STOPWORDS = new Set([
   "have", "has", "had", "been", "will", "would", "could", "should", "must", "only",
   "more", "most", "some", "such", "than", "then", "there", "these", "those", "very",
   "over", "under", "through", "between", "against", "during", "without", "within",
-  "along", "across", "behind", "beyond", "young", "finds", "must", "life", "world",
+  "along", "across", "behind", "beyond", "young", "finds", "life", "world",
   "story", "film", "movie", "man", "woman", "one", "two", "new", "old", "his", "her",
   "she", "him", "who", "what", "how", "why", "all", "any", "but", "not", "out", "off",
-  "are", "was", "were", "can", "his", "its", "our", "you", "your", "takes", "makes",
+  "are", "was", "were", "can", "its", "our", "you", "your", "takes", "makes",
   "begins", "becomes", "discovers", "tries", "returns", "comes", "goes", "gets",
 ]);
 
@@ -217,9 +249,9 @@ export function getEndlessSessionIds(): string[] {
   }
 }
 
-export function recordEndlessSessionMovieId(movieId: string): void {
+export function recordEndlessSessionMovieId(mediaId: string): void {
   if (typeof window === "undefined") return;
-  const clean = String(movieId).replace(/^(movie|tv)-/i, "").trim();
+  const clean = String(mediaId).replace(/^(movie|tv)-/i, "").trim();
   if (!clean) return;
   const current = getEndlessSessionIds().filter((id) => id !== clean);
   const next = [clean, ...current].slice(0, 60);
@@ -230,13 +262,13 @@ export function recordEndlessSessionMovieId(movieId: string): void {
   }
 }
 
-export function markEndlessAutoplayPending(movieId: string): void {
+export function markEndlessAutoplayPending(mediaId: string): void {
   if (typeof window === "undefined") return;
   try {
     sessionStorage.setItem(
       AUTOPLAY_PENDING_KEY,
       JSON.stringify({
-        id: String(movieId).replace(/^(movie|tv)-/i, ""),
+        id: String(mediaId).replace(/^(movie|tv)-/i, ""),
         ts: Date.now(),
       })
     );
@@ -245,15 +277,14 @@ export function markEndlessAutoplayPending(movieId: string): void {
   }
 }
 
-export function isEndlessAutoplayPendingFor(movieId: string): boolean {
+export function isEndlessAutoplayPendingFor(mediaId: string): boolean {
   if (typeof window === "undefined") return false;
   try {
     const raw = sessionStorage.getItem(AUTOPLAY_PENDING_KEY);
     if (!raw) return false;
     const parsed = JSON.parse(raw);
-    const clean = String(movieId).replace(/^(movie|tv)-/i, "");
+    const clean = String(mediaId).replace(/^(movie|tv)-/i, "");
     if (!parsed || String(parsed.id) !== clean) return false;
-    // Valid for 90 seconds after auto-advancing
     return Date.now() - Number(parsed.ts || 0) < 90_000;
   } catch {
     return false;
@@ -269,10 +300,10 @@ export function clearEndlessAutoplayPending(): void {
   }
 }
 
-export function shouldStrictAutoplay(movieId?: string): boolean {
+export function shouldStrictAutoplay(mediaId?: string): boolean {
   const settings = getEndlessMovieSettings();
   if (settings.enabled && settings.strictAutoplayUnmuted) return true;
-  if (movieId && isEndlessAutoplayPendingFor(movieId)) return true;
+  if (mediaId && isEndlessAutoplayPendingFor(mediaId)) return true;
   if (typeof window !== "undefined") {
     const sp = new URLSearchParams(window.location.search);
     if (sp.get("autoplay") === "1" || sp.get("endless") === "1") return true;
@@ -297,10 +328,107 @@ export function formatDurationClock(totalSeconds: number): string {
 
 export function computeBufferedTargetSec(
   runtimeSec: number,
-  bufferMinutes: number = DEFAULT_BUFFER_MINUTES
+  bufferMinutes: number = DEFAULT_BUFFER_MINUTES,
+  fallbackSec = 95 * 60
 ): number {
-  const safeRuntime = runtimeSec > 600 ? runtimeSec : 95 * 60; // fallback 1h 35m if TMDB runtime missing
+  const safeRuntime = runtimeSec > 300 ? runtimeSec : fallbackSec;
   return safeRuntime + Math.max(1, bufferMinutes) * 60;
+}
+
+// ----------------------------------------------------------------------------
+// STRICT FEATURE VIDEO FILTER (ELIMINATES LOOPING LOADING VIDEO AUDIO BUG!)
+// ----------------------------------------------------------------------------
+
+const BACKGROUND_VIDEO_PATTERN =
+  /(splash|loading|loader|intro|wallpaper|ambient|background|bg[-_]|promo|loop|screensaver|rabbit[-_]?intro|banner)/i;
+
+/**
+ * Returns true ONLY for a genuine user-watched feature video (movie, episode,
+ * or live TV stream) — strictly rejects hidden, looping, wallpaper, splash,
+ * or short loading/intro <video> elements so they NEVER get unmuted or hijack
+ * the playback counter!
+ */
+export function isActualFeatureVideo(
+  vid: HTMLVideoElement,
+  allowLiveInfinity = false
+): boolean {
+  if (!vid || typeof window === "undefined") return false;
+  // Never touch looping decorative/loading videos
+  if (vid.loop || vid.hasAttribute("loop")) return false;
+  if (vid.closest("[aria-hidden='true']")) return false;
+
+  const st = window.getComputedStyle(vid);
+  if (
+    st.display === "none" ||
+    st.visibility === "hidden" ||
+    parseFloat(st.opacity || "1") < 0.15 ||
+    st.pointerEvents === "none"
+  ) {
+    return false;
+  }
+
+  const rect = vid.getBoundingClientRect();
+  if (rect.width < 200 || rect.height < 110) return false;
+
+  const srcHints = [
+    vid.currentSrc || "",
+    vid.getAttribute("src") || "",
+    vid.className || "",
+    vid.id || "",
+    vid.parentElement?.className || "",
+    Array.from(vid.querySelectorAll("source"))
+      .map((s) => s.getAttribute("src") || "")
+      .join(" "),
+  ].join(" ");
+
+  if (BACKGROUND_VIDEO_PATTERN.test(srcHints)) return false;
+
+  // Reject short videos (< 5 minutes) — loading loops & trailers are short!
+  if (Number.isFinite(vid.duration) && vid.duration > 0 && vid.duration < 300) {
+    return false;
+  }
+  if (!allowLiveInfinity && !Number.isFinite(vid.duration)) {
+    // Still loading metadata or live stream outside live-player: wait until duration known
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Proactively mutes & pauses any rogue hidden/looping/short loading <video>
+ * that may have been left running behind an active streaming iframe so users
+ * NEVER hear looping loading-screen audio over their movie or TV show!
+ */
+export function silenceBackgroundLoadingVideos(): void {
+  if (typeof document === "undefined") return;
+  const videos = document.querySelectorAll<HTMLVideoElement>("video");
+  videos.forEach((vid) => {
+    if (isActualFeatureVideo(vid, true)) return;
+    // It's a background, loading, intro, wallpaper, or short looping <video>
+    try {
+      const isShortOrLoop =
+        vid.loop ||
+        vid.hasAttribute("loop") ||
+        (Number.isFinite(vid.duration) && vid.duration > 0 && vid.duration < 180);
+      const srcHints = `${vid.currentSrc || ""} ${vid.getAttribute("src") || ""} ${vid.className || ""} ${vid.parentElement?.className || ""}`;
+      if (isShortOrLoop || BACKGROUND_VIDEO_PATTERN.test(srcHints)) {
+        if (!vid.muted) vid.muted = true;
+        if (vid.volume > 0) vid.volume = 0;
+        // If it's hidden or behind an active movie iframe, pause it completely to save CPU/RAM
+        const st = window.getComputedStyle(vid);
+        const hiddenOrLoading =
+          st.display === "none" ||
+          st.visibility === "hidden" ||
+          parseFloat(st.opacity || "1") < 0.2 ||
+          BACKGROUND_VIDEO_PATTERN.test(srcHints);
+        if (hiddenOrLoading && !vid.paused) {
+          vid.pause();
+        }
+      }
+    } catch {
+      // ignore
+    }
+  });
 }
 
 // ----------------------------------------------------------------------------
@@ -332,11 +460,6 @@ async function fetchJsonFast<T>(url: string, timeoutMs = 6500): Promise<T | null
 
 const bundleCache = new Map<string, { ts: number; bundle: EndlessMovieBundle }>();
 
-/**
- * Fetches full details for the active movie and computes a ranked queue of
- * high-similarity next movies combining Genre, Rating, Plot/Keywords, and
- * optional (non-strict) Cast overlap.
- */
 export async function fetchEndlessMovieBundle(
   rawMovieId: string,
   bufferMinutes = DEFAULT_BUFFER_MINUTES
@@ -358,7 +481,6 @@ export async function fetchEndlessMovieBundle(
     };
   }
 
-  // 1. Fetch source movie with credits, keywords, recommendations & similar
   const detailUrl = `${TMDB_BASE_URL}movie/${encodeURIComponent(
     cleanId
   )}?api_key=${TMDB_API_KEY}&language=en-US&append_to_response=credits,keywords,recommendations,similar`;
@@ -413,7 +535,6 @@ export async function fetchEndlessMovieBundle(
     topActorNames,
   };
 
-  // 2. Gather deep candidate pool: recommendations + similar + genre/rating discover fallback
   const userAge = getSavedUserAge();
   const discoverQs = new URLSearchParams({
     api_key: TMDB_API_KEY,
@@ -437,7 +558,6 @@ export async function fetchEndlessMovieBundle(
     6000
   );
 
-  // Build exclusion set (current movie + session marathon + watch history + disliked + broken)
   const watchedSet = new Set<string>([cleanId, ...getEndlessSessionIds()]);
   for (const h of getRawWatchHistory()) {
     const cid = String((h as any).mediaId ?? h.id ?? "").replace(/^(movie|tv)-/i, "");
@@ -466,7 +586,6 @@ export async function fetchEndlessMovieBundle(
       ) {
         continue;
       }
-      // Exclude unreleased movies (> 7 days in future)
       if (row.release_date) {
         const ts = new Date(row.release_date).getTime();
         if (!Number.isNaN(ts) && ts > Date.now() + 7 * 24 * 60 * 60 * 1000) {
@@ -496,7 +615,6 @@ export async function fetchEndlessMovieBundle(
   ingest(detail.similar?.results || [], "fromSim");
   ingest(discoverData?.results || [], "fromDisc");
 
-  // 3. Score every candidate on Genre + Rating + Plot/Keywords
   const srcGenreSet = new Set(genreIds);
   const srcPlotTokens = tokenizePlot(
     `${current.overview} ${current.keywordNames.join(" ")}`
@@ -511,7 +629,6 @@ export async function fetchEndlessMovieBundle(
       .map((gid) => TMDB_GENRE_MAP[gid])
       .filter(Boolean);
 
-    // (A) Genre similarity (0–36 pts)
     let sharedGenres = 0;
     for (const g of cGenreIds) {
       if (srcGenreSet.has(g)) sharedGenres++;
@@ -522,7 +639,6 @@ export async function fetchEndlessMovieBundle(
       genreIds.length > 0 && cGenreIds.includes(genreIds[0]) ? 1 : 0;
     const genreScore = Math.min(36, jaccardGenre * 26 + primaryGenreHit * 10);
 
-    // (B) Rating similarity + quality (0–24 pts)
     const cRating = Number(r.vote_average) || 6.0;
     const cVotes = Number(r.vote_count) || 0;
     const ratingDiff = Math.abs(cRating - rating);
@@ -531,7 +647,6 @@ export async function fetchEndlessMovieBundle(
       (cRating >= rating - 0.3 ? 4 : 0) + (cVotes >= 120 ? 4 : cVotes >= 40 ? 2 : 0);
     const ratingScore = Math.min(24, proximityPts + qualityPts);
 
-    // (C) Plot & thematic similarity (0–28 pts)
     const candTokens = tokenizePlot(r.overview || "");
     let sharedPlotWords = 0;
     for (const w of candTokens) {
@@ -555,7 +670,6 @@ export async function fetchEndlessMovieBundle(
 
   prelimScored.sort((a, b) => b.baseScore - a.baseScore);
 
-  // 4. Optional (Non-Strict) Cast & Keyword Enrichment on Top 8 Candidates!
   const topSlice = prelimScored.slice(0, 8);
   const srcKeywordSet = new Set(keywordIds);
   const srcActorSet = new Set(topActorIds);
@@ -651,6 +765,342 @@ export async function fetchEndlessMovieBundle(
 }
 
 // ----------------------------------------------------------------------------
+// TV SHOW EXACT NEXT-EPISODE & SAME-PROVIDER BINGE ENGINE
+// ----------------------------------------------------------------------------
+
+/**
+ * Extracts active (season, episode) numbers from any major TV embed iframe URL
+ * (VidSrc, VidLink, Videasy, SuperEmbed, Embed.su, 2Embed, AutoEmbed, MoviesAPI).
+ */
+export function parseTvEpisodeFromIframeUrl(
+  rawUrl: string
+): { season: number; episode: number } | null {
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
+  try {
+    const u = new URL(rawUrl);
+
+    // 1. Query param forms: ?season=1&episode=2, ?s=1&e=2, ?s=1&ep=2
+    const qSeason =
+      u.searchParams.get("season") ||
+      u.searchParams.get("s") ||
+      u.searchParams.get("sea");
+    const qEpisode =
+      u.searchParams.get("episode") ||
+      u.searchParams.get("e") ||
+      u.searchParams.get("ep");
+    if (qSeason && qEpisode) {
+      const s = parseInt(qSeason, 10);
+      const e = parseInt(qEpisode, 10);
+      if (Number.isFinite(s) && s >= 1 && Number.isFinite(e) && e >= 1) {
+        return { season: s, episode: e };
+      }
+    }
+
+    // 2. Path forms:
+    //    /tv/{id}/{season}/{episode}
+    //    /embed/tv/{id}/{season}-{episode}
+    //    /tv/tmdb/{id}-{season}-{episode}
+    //    /embedtv/{id}&s=1&e=2
+    const path = u.pathname;
+    const ampMatch = rawUrl.match(/[&?](?:season|s)=(\d+)[&](?:episode|ep|e)=(\d+)/i);
+    if (ampMatch) {
+      return { season: parseInt(ampMatch[1], 10), episode: parseInt(ampMatch[2], 10) };
+    }
+
+    const slashMatch = path.match(/\/(?:tv|series|show)\/(?:tmdb\/|imdb\/)?[^/]+\/(\d+)\/(\d+)(?:\/|$)/i);
+    if (slashMatch) {
+      return { season: parseInt(slashMatch[1], 10), episode: parseInt(slashMatch[2], 10) };
+    }
+
+    const dashTwoMatch = path.match(/\/(?:tv|series|show)\/(?:tmdb\/|imdb\/)?[^/]+\/(\d+)-(\d+)(?:\/|$)/i);
+    if (dashTwoMatch) {
+      return { season: parseInt(dashTwoMatch[1], 10), episode: parseInt(dashTwoMatch[2], 10) };
+    }
+
+    const dashThreeMatch = path.match(/\/(?:tv|series|show)\/(?:tmdb\/|imdb\/)?(?:tt)?\d+-(\d+)-(\d+)(?:\/|$)/i);
+    if (dashThreeMatch) {
+      return { season: parseInt(dashThreeMatch[1], 10), episode: parseInt(dashThreeMatch[2], 10) };
+    }
+
+    const seMatch = path.match(/\/s(\d+)e(\d+)(?:\/|$)/i);
+    if (seMatch) {
+      return { season: parseInt(seMatch[1], 10), episode: parseInt(seMatch[2], 10) };
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Rewrites the active streaming provider's iframe URL cleanly from
+ * `(currentSeason, currentEpisode)` to `(nextSeason, nextEpisode)` on the
+ * EXACT SAME provider host, preserving all query parameters & strict unmuted autoplay!
+ */
+export function buildNextEpisodeIframeUrl(
+  rawUrl: string,
+  currentSeason: number,
+  currentEpisode: number,
+  nextSeason: number,
+  nextEpisode: number
+): string | null {
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
+  try {
+    const u = new URL(rawUrl);
+    let updated = false;
+
+    // 1. Query param rewrite (?season=&episode= or ?s=&e= or ?s=&ep=)
+    if (u.searchParams.has("season") && u.searchParams.has("episode")) {
+      u.searchParams.set("season", String(nextSeason));
+      u.searchParams.set("episode", String(nextEpisode));
+      updated = true;
+    } else if (u.searchParams.has("s") && u.searchParams.has("e")) {
+      u.searchParams.set("s", String(nextSeason));
+      u.searchParams.set("e", String(nextEpisode));
+      updated = true;
+    } else if (u.searchParams.has("s") && u.searchParams.has("ep")) {
+      u.searchParams.set("s", String(nextSeason));
+      u.searchParams.set("ep", String(nextEpisode));
+      updated = true;
+    }
+
+    // 2. Path-based rewrites (preserving exact provider host & structure)
+    if (!updated) {
+      const p = u.pathname;
+      const slashRx = new RegExp(
+        `(\\/(?:tv|series|show)\\/(?:tmdb\\/|imdb\\/)?[^/]+\\/)${currentSeason}\\/${currentEpisode}(\\/|$)`,
+        "i"
+      );
+      const dashTwoRx = new RegExp(
+        `(\\/(?:tv|series|show)\\/(?:tmdb\\/|imdb\\/)?[^/]+\\/)${currentSeason}-${currentEpisode}(\\/|$)`,
+        "i"
+      );
+      const dashThreeRx = new RegExp(
+        `(\\/(?:tv|series|show)\\/(?:tmdb\\/|imdb\\/)?(?:tt)?\\d+-)${currentSeason}-${currentEpisode}(\\/|$)`,
+        "i"
+      );
+      const seRx = new RegExp(`(\\/)s${currentSeason}e${currentEpisode}(\\/|$)`, "i");
+      const embedTvAmpRx = new RegExp(
+        `(\\/embedtv\\/[^&]+&s=)${currentSeason}(&e=)${currentEpisode}(&|$)`,
+        "i"
+      );
+
+      if (slashRx.test(p)) {
+        u.pathname = p.replace(slashRx, `$1${nextSeason}/${nextEpisode}$2`);
+        updated = true;
+      } else if (dashTwoRx.test(p)) {
+        u.pathname = p.replace(dashTwoRx, `$1${nextSeason}-${nextEpisode}$2`);
+        updated = true;
+      } else if (dashThreeRx.test(p)) {
+        u.pathname = p.replace(dashThreeRx, `$1${nextSeason}-${nextEpisode}$2`);
+        updated = true;
+      } else if (seRx.test(p)) {
+        u.pathname = p.replace(seRx, `$1s${nextSeason}e${nextEpisode}$2`);
+        updated = true;
+      } else if (embedTvAmpRx.test(p)) {
+        u.pathname = p.replace(embedTvAmpRx, `$1${nextSeason}$2${nextEpisode}$3`);
+        updated = true;
+      }
+    }
+
+    if (!updated) return null;
+
+    // Enforce strict unmuted autoplay on the next episode URL!
+    u.searchParams.set("autoplay", "1");
+    u.searchParams.set("autoPlay", "true");
+    u.searchParams.set("muted", "0");
+    u.searchParams.set("mute", "0");
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+const tvShowCache = new Map<string, { ts: number; data: any }>();
+const tvSeasonCache = new Map<string, { ts: number; data: any }>();
+
+/**
+ * Fetches exact TMDB TV show & season episode data to resolve:
+ *  - Exact runtime of the currently playing episode
+ *  - Exact next episode in the same season (S{s} E{e+1})
+ *  - Or Season Premiere (S{s+1} E1) when finishing a season
+ *  - Or a similar TV series when finishing the series finale
+ */
+export async function fetchEndlessTvBundle(
+  rawShowId: string,
+  season: number,
+  episode: number
+): Promise<EndlessTvBundle | null> {
+  const cleanId = String(rawShowId || "").replace(/^(movie|tv)-/i, "").trim();
+  if (!cleanId || !TMDB_API_KEY) return null;
+
+  const safeSeason = Math.max(1, Math.floor(season) || 1);
+  const safeEpisode = Math.max(1, Math.floor(episode) || 1);
+
+  // 1. Fetch show details (cached 15m)
+  let showData = tvShowCache.get(cleanId)?.data;
+  if (!showData || Date.now() - (tvShowCache.get(cleanId)?.ts || 0) > 15 * 60 * 1000) {
+    showData = await fetchJsonFast<any>(
+      `${TMDB_BASE_URL}tv/${encodeURIComponent(
+        cleanId
+      )}?api_key=${TMDB_API_KEY}&language=en-US&append_to_response=recommendations`,
+      7500
+    );
+    if (!showData || !showData.id) return null;
+    tvShowCache.set(cleanId, { ts: Date.now(), data: showData });
+  }
+
+  // 2. Fetch current season episodes (cached 15m)
+  const seasonKey = `${cleanId}:s${safeSeason}`;
+  let seasonData = tvSeasonCache.get(seasonKey)?.data;
+  if (!seasonData || Date.now() - (tvSeasonCache.get(seasonKey)?.ts || 0) > 15 * 60 * 1000) {
+    seasonData = await fetchJsonFast<any>(
+      `${TMDB_BASE_URL}tv/${encodeURIComponent(cleanId)}/season/${safeSeason}?api_key=${TMDB_API_KEY}&language=en-US`,
+      7000
+    );
+    if (seasonData) {
+      tvSeasonCache.set(seasonKey, { ts: Date.now(), data: seasonData });
+    }
+  }
+
+  const showTitle = String(showData.name || showData.original_name || "TV Show");
+  const posterUrl = showData.poster_path
+    ? `https://image.tmdb.org/t/p/w500${showData.poster_path}`
+    : "";
+  const defaultEpMin =
+    (Array.isArray(showData.episode_run_time) && Number(showData.episode_run_time[0])) || 45;
+  const totalSeasons = Math.max(
+    safeSeason,
+    Number(showData.number_of_seasons) ||
+      (Array.isArray(showData.seasons)
+        ? showData.seasons.filter((s: any) => Number(s.season_number) >= 1).length
+        : 1)
+  );
+
+  const episodes: any[] = Array.isArray(seasonData?.episodes) ? seasonData.episodes : [];
+  const currentEpObj =
+    episodes.find((ep) => Number(ep.episode_number) === safeEpisode) || null;
+  const currentRuntimeMin = Number(currentEpObj?.runtime) || defaultEpMin;
+  const currentRuntimeSec = Math.max(10, currentRuntimeMin) * 60;
+  const currentEpisodeName = String(
+    currentEpObj?.name || `Episode ${safeEpisode}`
+  );
+
+  // Filter to aired episodes only (<= 24h from now) so we don't advance into unaired placeholders
+  const nowLimit = Date.now() + 24 * 60 * 60 * 1000;
+  const airedEpisodes = episodes.filter((ep) => {
+    if (!ep?.air_date) return true;
+    const t = new Date(ep.air_date).getTime();
+    return Number.isNaN(t) || t <= nowLimit;
+  });
+
+  const seasonEpisodeCount = Math.max(safeEpisode, airedEpisodes.length || episodes.length || safeEpisode);
+  let nextEpisode: NextTvEpisodeInfo | null = null;
+
+  // Case A: Next episode exists in the SAME season (e.g., S1 E2 -> S1 E3)
+  const nextInSeason = airedEpisodes.find(
+    (ep) => Number(ep.episode_number) === safeEpisode + 1
+  );
+  if (nextInSeason) {
+    nextEpisode = {
+      showId: cleanId,
+      showTitle,
+      season: safeSeason,
+      episode: safeEpisode + 1,
+      episodeName: String(nextInSeason.name || `Episode ${safeEpisode + 1}`),
+      overview: String(nextInSeason.overview || ""),
+      runtimeSec: (Number(nextInSeason.runtime) || defaultEpMin) * 60,
+      stillUrl: nextInSeason.still_path
+        ? `https://image.tmdb.org/t/p/w500${nextInSeason.still_path}`
+        : posterUrl,
+      isNextSeason: false,
+    };
+  } else if (safeSeason < totalSeasons) {
+    // Case B: Season finale -> Advance to Season S+1, Episode 1!
+    const nextSeasonNum = safeSeason + 1;
+    const nextSKey = `${cleanId}:s${nextSeasonNum}`;
+    let nextSeasonData = tvSeasonCache.get(nextSKey)?.data;
+    if (!nextSeasonData) {
+      nextSeasonData = await fetchJsonFast<any>(
+        `${TMDB_BASE_URL}tv/${encodeURIComponent(cleanId)}/season/${nextSeasonNum}?api_key=${TMDB_API_KEY}&language=en-US`,
+        6500
+      );
+      if (nextSeasonData) {
+        tvSeasonCache.set(nextSKey, { ts: Date.now(), data: nextSeasonData });
+      }
+    }
+    const nextEps: any[] = Array.isArray(nextSeasonData?.episodes)
+      ? nextSeasonData.episodes
+      : [];
+    const ep1 = nextEps.find((ep) => Number(ep.episode_number) === 1) || nextEps[0];
+    const ep1Aired =
+      !ep1?.air_date ||
+      Number.isNaN(new Date(ep1.air_date).getTime()) ||
+      new Date(ep1.air_date).getTime() <= nowLimit;
+
+    if (ep1 && ep1Aired) {
+      nextEpisode = {
+        showId: cleanId,
+        showTitle,
+        season: nextSeasonNum,
+        episode: 1,
+        episodeName: String(ep1.name || "Episode 1"),
+        overview: String(ep1.overview || ""),
+        runtimeSec: (Number(ep1.runtime) || defaultEpMin) * 60,
+        stillUrl: ep1.still_path
+          ? `https://image.tmdb.org/t/p/w500${ep1.still_path}`
+          : posterUrl,
+        isNextSeason: true,
+      };
+    }
+  }
+
+  // Case C: Series finale fallback -> best similar TV show
+  let fallbackSimilarShow: SimilarMoviePick | null = null;
+  if (!nextEpisode && Array.isArray(showData.recommendations?.results)) {
+    const rec = showData.recommendations.results.find(
+      (r: any) => r?.id && r?.name && r?.poster_path && String(r.id) !== cleanId
+    );
+    if (rec) {
+      const cRating = Number(rec.vote_average) || 7.0;
+      fallbackSimilarShow = {
+        id: String(rec.id),
+        title: String(rec.name),
+        year: String(rec.first_air_date || "").slice(0, 4),
+        rating: cRating,
+        ratingLabel: cRating.toFixed(1),
+        overview: String(rec.overview || ""),
+        posterUrl: `https://image.tmdb.org/t/p/w500${rec.poster_path}`,
+        backdropUrl: rec.backdrop_path
+          ? `https://image.tmdb.org/t/p/w1280${rec.backdrop_path}`
+          : undefined,
+        genreNames: Array.isArray(rec.genre_ids)
+          ? rec.genre_ids.map((g: number) => TMDB_GENRE_MAP[g]).filter(Boolean)
+          : [],
+        matchScore: 90,
+        matchReasons: ["Similar Series", `⭐ ${cRating.toFixed(1)}`],
+        sharedActors: [],
+      };
+    }
+  }
+
+  return {
+    showId: cleanId,
+    showTitle,
+    posterUrl,
+    currentSeason: safeSeason,
+    currentEpisode: safeEpisode,
+    currentEpisodeName,
+    currentRuntimeSec,
+    totalSeasons,
+    seasonEpisodeCount,
+    nextEpisode,
+    fallbackSimilarShow,
+  };
+}
+
+// ----------------------------------------------------------------------------
 // CROSS-ORIGIN IFRAME SIGNAL PARSER (PLAY / PAUSE / TIMEUPDATE / ENDED)
 // ----------------------------------------------------------------------------
 
@@ -682,7 +1132,6 @@ export function parseIframePlaybackMessage(rawData: unknown): ParsedIframeSignal
 
   if (!data || typeof data !== "object") return null;
 
-  // VidLink / VidSrc / SuperEmbed style: { type: "PLAYER_EVENT", data: { event, currentTime, duration } }
   const payload =
     data.data && typeof data.data === "object"
       ? data.data
@@ -718,7 +1167,7 @@ export function parseIframePlaybackMessage(rawData: unknown): ParsedIframeSignal
   );
 
   const currentTimeSec = Number.isFinite(curNum) && curNum >= 0 ? curNum : undefined;
-  const durationSec = Number.isFinite(durNum) && durNum > 120 ? durNum : undefined;
+  const durationSec = Number.isFinite(durNum) && durNum > 180 ? durNum : undefined;
 
   if (
     evRaw === "ended" ||
@@ -753,7 +1202,6 @@ export function parseIframePlaybackMessage(rawData: unknown): ParsedIframeSignal
     return { type: "play", currentTimeSec, durationSec, rawSource: evRaw };
   }
 
-  // Some embeds emit MEDIA_DATA or timeupdate with currentTime/duration
   if (
     currentTimeSec !== undefined &&
     (evRaw === "timeupdate" ||
@@ -796,17 +1244,12 @@ export function isLikelyMoviePlayerIframe(iframe: HTMLIFrameElement): boolean {
     return false;
   }
   const rect = iframe.getBoundingClientRect();
-  // Skip tiny tracking pixels / hidden frames
   if (rect.width > 0 && rect.width < 220 && rect.height > 0 && rect.height < 120) {
     return false;
   }
   return true;
 }
 
-/**
- * Strictly ensures autoplay=1 / autoPlay=true and unmuted audio (muted=0, mute=0)
- * on movie streaming embed URLs without breaking existing query params.
- */
 export function applyStrictAutoplayToUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);
@@ -841,10 +1284,6 @@ export function sendUnmutedPlaySignalsToIframe(iframe: HTMLIFrameElement): void 
   }
 }
 
-/**
- * Enforces strict autoplay + unmuted audio on a mounted movie iframe (runs once
- * per iframe URL so it never causes reload loops).
- */
 export function enforceStrictAutoplayOnIframe(iframe: HTMLIFrameElement): boolean {
   if (!isLikelyMoviePlayerIframe(iframe)) return false;
 
@@ -876,9 +1315,11 @@ export function enforceStrictAutoplayOnIframe(iframe: HTMLIFrameElement): boolea
 }
 
 /**
- * Enforces unmuted autoplay on any native HTML5 <video> element on the page.
+ * Enforces unmuted autoplay ONLY on verified full-length feature <video> elements
+ * (NEVER touches looping, hidden, wallpaper, or loading/intro videos!).
  */
 export function enforceStrictAutoplayOnVideo(video: HTMLVideoElement): void {
+  if (!isActualFeatureVideo(video, false)) return;
   try {
     video.autoplay = true;
     video.defaultMuted = false;
