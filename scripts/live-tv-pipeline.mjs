@@ -32,13 +32,14 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
 const ARGS = new Set(process.argv.slice(2));
-const MODE = ARGS.has("--mode=discover") ? "discover" : "health";
+const MODE = ARGS.has("--mode=epg") ? "epg" : ARGS.has("--mode=discover") ? "discover" : "health";
 const ALLOW_DROP = ARGS.has("--allow-drop");
 const DRY_RUN = ARGS.has("--dry-run");
 
@@ -46,7 +47,9 @@ const GIST_ID = (process.env.VITE_GIST_ID || process.env.GIST_ID || "").trim();
 const GH_PAT = (process.env.VITE_GH_PAT || process.env.GH_PAT || "").trim();
 const VERIFIED_GIST_FILE = "live_catalog_verified.json";
 const BACKUP_GIST_FILE = "live_catalog_previous.json";
+const EPG_GIST_FILE = "live_epg_guide.json";
 const PUBLIC_SNAPSHOT_PATH = path.resolve("public/live-catalog-verified.json");
+const PUBLIC_EPG_PATH = path.resolve("public/live-epg-guide.json");
 const SERVICE_SOURCE_PATH = path.resolve("src/lib/live-feed-service.ts");
 
 // Strict Latency & Probe Thresholds
@@ -572,6 +575,7 @@ function parseM3uCandidates(rawText, source) {
     const line = rawLine.trim();
     if (!line) continue;
     if (line.startsWith("#EXTINF:")) {
+      const tvgIdMatch = line.match(/tvg-id="([^"]+)"/i);
       const logoMatch = line.match(/tvg-logo="([^"]+)"/i);
       const groupMatch = line.match(/group-title="([^"]+)"/i);
       const numMatch = line.match(/tvg-chno="(\d+)"/i);
@@ -592,6 +596,7 @@ function parseM3uCandidates(rawText, source) {
         groupTitle: sanitizeText(groupMatch?.[1] || source.group, 30) || source.group,
         channelNumber: numMatch?.[1] ? Number(numMatch[1]) : undefined,
         rawLang: langMatch?.[1] ? langMatch[1].trim() : undefined,
+        tvgId: tvgIdMatch?.[1] ? tvgIdMatch[1].trim().slice(0, 80) : undefined,
       };
     } else if (!line.startsWith("#") && pending) {
       const lower = line.toLowerCase();
@@ -609,6 +614,7 @@ function parseM3uCandidates(rawText, source) {
           channelNumber: pending.channelNumber,
           sourceHub: source.label,
           isDynamic: true,
+          tvgId: pending.tvgId,
           languages: pending.rawLang ? [pending.rawLang.toLowerCase().slice(0, 3)] : undefined,
         });
       }
@@ -665,6 +671,258 @@ async function mapPool(items, concurrency, fn) {
 
 // ─── Main Execution ──────────────────────────────────────────────────────────
 
+
+// ─── Compact 24-Hour XMLTV EPG Guide Compiler (Zero External Dependencies) ───
+
+const XMLTV_EPG_SOURCES = [
+  { id: "mjh-au", url: "https://i.mjh.nz/au/all/epg.xml.gz", gzipped: true },
+  { id: "mjh-nz", url: "https://i.mjh.nz/nz/epg.xml.gz", gzipped: true },
+  { id: "pluto-ca", url: "https://i.mjh.nz/PlutoTV/ca.xml.gz", gzipped: true },
+  { id: "pluto-us", url: "https://i.mjh.nz/PlutoTV/us.xml.gz", gzipped: true },
+  { id: "plex-ca", url: "https://i.mjh.nz/Plex/ca.xml.gz", gzipped: true },
+  { id: "plex-us", url: "https://i.mjh.nz/Plex/us.xml.gz", gzipped: true },
+  { id: "samsung-ca", url: "https://i.mjh.nz/SamsungTVPlus/ca.xml.gz", gzipped: true },
+  { id: "samsung-us", url: "https://i.mjh.nz/SamsungTVPlus/us.xml.gz", gzipped: true },
+  { id: "roku-all", url: "https://i.mjh.nz/Roku/all.xml.gz", gzipped: true },
+  { id: "tubi-all", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/tubi_epg.xml", gzipped: false },
+];
+
+function decodeXmlEntities(str) {
+  return String(str || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeEpgNameKey(raw) {
+  return String(raw || "")
+    .toLowerCase()
+    .split(" — ")[0]
+    .replace(/\((?:ca|us|uk|au|nz|hd|sd|1080p|720p|480p|nsw|vic|qld|wa|sa|tas|act|nt)\)/gi, "")
+    .replace(/\b(hd|tv|channel|live|fast|24\/7)\b/gi, "")
+    .replace(/[^a-z0-9]/g, "")
+    .trim();
+}
+
+function parseXmltvTimestampSec(raw) {
+  const m = String(raw || "").trim().match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\s*([+-])(\d{2})(\d{2}))?/);
+  if (!m) return 0;
+  const [, Y, Mo, D, H, Mi, S, sign, offH, offM] = m;
+  let utcMs = Date.UTC(Number(Y), Number(Mo) - 1, Number(D), Number(H), Number(Mi), Number(S));
+  if (sign && offH && offM) {
+    const offsetMs = (Number(offH) * 60 + Number(offM)) * 60 * 1000;
+    utcMs += sign === "+" ? -offsetMs : offsetMs;
+  }
+  return Math.floor(utcMs / 1000);
+}
+
+async function fetchXmltvText(src) {
+  const r = await fetchWithTimeout(src.url, 18000);
+  if (!r.ok || !r.res.ok) return "";
+  try {
+    const buf = Buffer.from(await r.res.arrayBuffer());
+    if (src.gzipped || (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b)) {
+      return zlib.gunzipSync(buf).toString("utf8");
+    }
+    return buf.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+async function buildAndPublishCompactEpg(catalogChannels) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const windowStartSec = nowSec - 60 * 60; // Keep shows started up to 1h ago
+  const windowEndSec = nowSec + 26 * 60 * 60; // Keep next 26 hours
+
+  // Build exact target lookup sets from our verified catalog so output JSON stays tiny!
+  const targetChannelIds = new Map(); // xmlChannelIdLower -> canonical keys[]
+  const targetNormNames = new Map(); // normName -> canonical keys[]
+
+  const registerKey = (map, k, canonicalKey) => {
+    if (!k) return;
+    const arr = map.get(k);
+    if (arr) {
+      if (!arr.includes(canonicalKey)) arr.push(canonicalKey);
+    } else {
+      map.set(k, [canonicalKey]);
+    }
+  };
+
+  for (const ch of catalogChannels) {
+    const cid = String(ch.channelId || "").toLowerCase();
+    if (cid) {
+      registerKey(targetChannelIds, cid, cid);
+      if (cid.startsWith("mjh-")) {
+        registerKey(targetChannelIds, cid.slice(4), cid);
+      }
+    }
+    if (ch.tvgId) {
+      registerKey(targetChannelIds, String(ch.tvgId).toLowerCase(), cid || String(ch.tvgId).toLowerCase());
+    }
+    const norm = normalizeEpgNameKey(ch.name || "");
+    if (norm) {
+      registerKey(targetNormNames, norm, `name:${norm}`);
+    }
+  }
+
+  console.log(`[EPG] Building compact 26h guide for ${catalogChannels.length} channels from ${XMLTV_EPG_SOURCES.length} XMLTV feeds...`);
+  const programsByKey = new Map();
+
+  for (const src of XMLTV_EPG_SOURCES) {
+    const xml = await fetchXmltvText(src);
+    if (!xml) {
+      console.log(`[EPG] Skipped ${src.id} (unavailable)`);
+      continue;
+    }
+
+    // 1. Parse <channel id="..."> to map xml channelId -> normalized display-name(s)
+    const xmlIdToKeys = new Map();
+    const chRx = /<channel\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/channel>/gi;
+    let cm;
+    while ((cm = chRx.exec(xml)) !== null) {
+      const xid = cm[1].trim().toLowerCase();
+      const matched = new Set();
+      const directHits = targetChannelIds.get(xid);
+      if (directHits) directHits.forEach((k) => matched.add(k));
+
+      const dnRx = /<display-name\b[^>]*>([\s\S]*?)<\/display-name>/gi;
+      let dm;
+      while ((dm = dnRx.exec(cm[2])) !== null) {
+        const norm = normalizeEpgNameKey(decodeXmlEntities(dm[1]));
+        if (norm && targetNormNames.has(norm)) {
+          targetNormNames.get(norm).forEach((k) => matched.add(k));
+        }
+      }
+      if (matched.size > 0) {
+        xmlIdToKeys.set(xid, Array.from(matched));
+      }
+    }
+
+    // 2. Parse <programme start="..." stop="..." channel="..."> within our 26h window
+    let matchedProgs = 0;
+    const progRx = /<programme\b([^>]*)>([\s\S]*?)<\/programme>/gi;
+    let pm;
+    while ((pm = progRx.exec(xml)) !== null) {
+      const attrs = pm[1];
+      const chMatch = attrs.match(/\bchannel="([^"]+)"/i);
+      if (!chMatch) continue;
+      const xid = chMatch[1].trim().toLowerCase();
+      const keys = xmlIdToKeys.get(xid) || targetChannelIds.get(xid);
+      if (!keys || keys.length === 0) continue;
+
+      const startMatch = attrs.match(/\bstart="([^"]+)"/i);
+      const stopMatch = attrs.match(/\bstop="([^"]+)"/i);
+      if (!startMatch || !stopMatch) continue;
+      const startSec = parseXmltvTimestampSec(startMatch[1]);
+      const endSec = parseXmltvTimestampSec(stopMatch[1]);
+      if (!startSec || !endSec || endSec <= startSec) continue;
+      if (endSec < windowStartSec || startSec > windowEndSec) continue;
+
+      const body = pm[2];
+      const tMatch = body.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+      if (!tMatch) continue;
+      const title = decodeXmlEntities(tMatch[1]).slice(0, 80);
+      if (!title) continue;
+
+      const subMatch = body.match(/<sub-title\b[^>]*>([\s\S]*?)<\/sub-title>/i);
+      const descMatch = body.match(/<desc\b[^>]*>([\s\S]*?)<\/desc>/i);
+      const subTitle = subMatch ? decodeXmlEntities(subMatch[1]).slice(0, 72) : "";
+      const desc = descMatch ? decodeXmlEntities(descMatch[1]).slice(0, 125) : "";
+
+      const tuple = [startSec, endSec, title];
+      if (subTitle && subTitle.toLowerCase() !== title.toLowerCase()) {
+        tuple.push(subTitle);
+        if (desc) tuple.push(desc);
+      } else if (desc) {
+        tuple.push("", desc);
+      }
+
+      for (const k of keys) {
+        let list = programsByKey.get(k);
+        if (!list) {
+          list = [];
+          programsByKey.set(k, list);
+        }
+        if (list.length < 28) {
+          list.push(tuple);
+        }
+      }
+      matchedProgs++;
+    }
+    console.log(`[EPG] ${src.id}: matched ${matchedProgs} live/upcoming program slots.`);
+  }
+
+  // Deduplicate & sort each channel's slots chronologically
+  const compactPrograms = {};
+  let totalPrograms = 0;
+  for (const [key, list] of programsByKey.entries()) {
+    list.sort((a, b) => a[0] - b[0]);
+    const dedup = [];
+    for (const item of list) {
+      const prev = dedup[dedup.length - 1];
+      if (prev && prev[0] === item[0] && prev[2] === item[2]) continue;
+      dedup.push(item);
+      if (dedup.length >= 18) break;
+    }
+    if (dedup.length > 0) {
+      compactPrograms[key] = dedup;
+      totalPrograms += dedup.length;
+    }
+  }
+
+  const epgManifest = {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    generatedAtMs: Date.now(),
+    channelCount: Object.keys(compactPrograms).length,
+    programCount: totalPrograms,
+    programs: compactPrograms,
+  };
+
+  console.log(`[EPG Summary] Built guide for ${epgManifest.channelCount} channel keys (${totalPrograms} programs).`);
+
+  if (DRY_RUN || epgManifest.channelCount === 0) return epgManifest;
+
+  fs.mkdirSync(path.dirname(PUBLIC_EPG_PATH), { recursive: true });
+  const tmpEpg = `${PUBLIC_EPG_PATH}.tmp`;
+  fs.writeFileSync(tmpEpg, JSON.stringify(epgManifest), "utf8");
+  fs.renameSync(tmpEpg, PUBLIC_EPG_PATH);
+  console.log(`[Published] Local EPG guide -> ${PUBLIC_EPG_PATH} (${Math.round(fs.statSync(PUBLIC_EPG_PATH).size / 1024)} KB)`);
+
+  if (GIST_ID && GH_PAT) {
+    const patchRes = await fetch(
+      `https://api.github.com/gists/${encodeURIComponent(GIST_ID)}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${GH_PAT}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+          "User-Agent": "RabbitTV-HealthPipeline",
+        },
+        body: JSON.stringify({
+          files: {
+            [EPG_GIST_FILE]: { content: JSON.stringify(epgManifest) },
+          },
+        }),
+      }
+    );
+    if (!patchRes.ok) {
+      console.warn(`[EPG Warning] Gist PATCH returned HTTP ${patchRes.status}`);
+    } else {
+      console.log(`[Published] GitHub Gist ${EPG_GIST_FILE} updated cleanly.`);
+    }
+  }
+  return epgManifest;
+}
+
 async function main() {
   const runStartedAt = Date.now();
   const ffprobeReady = await hasFfprobe();
@@ -673,6 +931,12 @@ async function main() {
   const previous = await loadPreviousManifest();
   const prevChannels = Array.isArray(previous?.channels) ? previous.channels : [];
   const builtIn = extractBuiltInChannelsFromSource();
+
+  if (MODE === "epg") {
+    const epgTargets = prevChannels.length > 0 ? [...prevChannels, ...builtIn] : builtIn;
+    await buildAndPublishCompactEpg(epgTargets);
+    return;
+  }
 
   // Build deduplicated candidate pool
   const candidateByCanonUrl = new Map();
@@ -738,6 +1002,7 @@ async function main() {
       referrer: ch.referrer || "",
       sourceHub: ch.sourceHub || "Verified Broadcast",
       isDynamic: Boolean(ch.isDynamic),
+      tvgId: ch.tvgId,
       languages: ch.languages,
       regionCode: detectRegionCode(ch),
       health: res.status, // STRICTLY "up" or "slow" — NEVER "down"!
@@ -853,6 +1118,9 @@ async function main() {
     }
     console.log(`[Published] GitHub Gist ${VERIFIED_GIST_FILE} updated atomically (+ rollback backup).`);
   }
+
+  // Always refresh the compact 26h TV Guide EPG alongside verified catalog updates!
+  await buildAndPublishCompactEpg(verifiedChannels);
 }
 
 main().catch((err) => {
