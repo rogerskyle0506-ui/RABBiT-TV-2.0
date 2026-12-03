@@ -335,6 +335,24 @@ export function computeBufferedTargetSec(
   return safeRuntime + Math.max(1, bufferMinutes) * 60;
 }
 
+/**
+ * Computes the End-Zone window (in seconds before media duration) where a
+ * player entering `pause` is safely recognized as finished rather than a
+ * mid-movie bathroom pause:
+ *  - Feature movies (>= 60 min): final 2 minutes (120s — e.g. 2:50+ on a 2:52 movie)
+ *  - Shorter movies / TV episodes (< 60 min): final ~3% clamped between 35s and 90s
+ */
+export function computeEndZoneWindowSec(
+  durationSec: number,
+  mediaType: "movie" | "tv" = "movie"
+): number {
+  if (!Number.isFinite(durationSec) || durationSec < 300) return 60;
+  if (mediaType === "movie" && durationSec >= 3600) {
+    return 120;
+  }
+  return Math.max(35, Math.min(90, Math.round(durationSec * 0.03)));
+}
+
 // ----------------------------------------------------------------------------
 // STRICT FEATURE VIDEO FILTER (ELIMINATES LOOPING LOADING VIDEO AUDIO BUG!)
 // ----------------------------------------------------------------------------
@@ -571,13 +589,18 @@ export async function fetchEndlessMovieBundle(
     fromDisc: boolean;
   }
 
+  const sessionOnlySet = new Set<string>([cleanId, ...getEndlessSessionIds()]);
   const candMap = new Map<string, RawCandidate>();
-  const ingest = (list: any[], flag: "fromRec" | "fromSim" | "fromDisc") => {
+  const ingest = (
+    list: any[],
+    flag: "fromRec" | "fromSim" | "fromDisc",
+    excludeSet: Set<string> = watchedSet
+  ) => {
     if (!Array.isArray(list)) return;
     for (const row of list) {
       if (!row?.id || !row?.title || !row?.poster_path) continue;
       const cid = String(row.id);
-      if (watchedSet.has(cid)) continue;
+      if (excludeSet.has(cid)) continue;
       if (
         isTitleDisliked(cid) ||
         isTitleDisliked(`movie-${cid}`) ||
@@ -611,9 +634,26 @@ export async function fetchEndlessMovieBundle(
     }
   };
 
-  ingest(detail.recommendations?.results || [], "fromRec");
-  ingest(detail.similar?.results || [], "fromSim");
-  ingest(discoverData?.results || [], "fromDisc");
+  ingest(detail.recommendations?.results || [], "fromRec", watchedSet);
+  ingest(detail.similar?.results || [], "fromSim", watchedSet);
+  ingest(discoverData?.results || [], "fromDisc", watchedSet);
+
+  // Tier-2 Deep Fallback: if user has already watched most top recommendations,
+  // fetch page 2 of genre discover & relax old watch-history (still never repeating current session!)
+  if (candMap.size < 3) {
+    discoverQs.set("page", "2");
+    discoverQs.delete("vote_average.gte");
+    const discoverPage2 = await fetchJsonFast<any>(
+      `${TMDB_BASE_URL}discover/movie?${discoverQs.toString()}`,
+      5000
+    );
+    ingest(discoverPage2?.results || [], "fromDisc", watchedSet);
+  }
+  if (candMap.size === 0) {
+    ingest(detail.recommendations?.results || [], "fromRec", sessionOnlySet);
+    ingest(detail.similar?.results || [], "fromSim", sessionOnlySet);
+    ingest(discoverData?.results || [], "fromDisc", sessionOnlySet);
+  }
 
   const srcGenreSet = new Set(genreIds);
   const srcPlotTokens = tokenizePlot(
@@ -1170,6 +1210,8 @@ export function parseIframePlaybackMessage(rawData: unknown): ParsedIframeSignal
   const durationSec = Number.isFinite(durNum) && durNum > 180 ? durNum : undefined;
 
   if (
+    payload.ended === true ||
+    data.ended === true ||
     evRaw === "ended" ||
     evRaw === "complete" ||
     evRaw === "completed" ||
@@ -1179,16 +1221,17 @@ export function parseIframePlaybackMessage(rawData: unknown): ParsedIframeSignal
     evRaw === "media_ended" ||
     evRaw === "stopped"
   ) {
-    return { type: "ended", currentTimeSec, durationSec, rawSource: evRaw };
+    return { type: "ended", currentTimeSec, durationSec, rawSource: evRaw || "ended" };
   }
 
   if (
+    payload.paused === true ||
     evRaw === "pause" ||
     evRaw === "paused" ||
     evRaw === "playback_paused" ||
     evRaw === "onpause"
   ) {
-    return { type: "pause", currentTimeSec, durationSec, rawSource: evRaw };
+    return { type: "pause", currentTimeSec, durationSec, rawSource: evRaw || "pause" };
   }
 
   if (
