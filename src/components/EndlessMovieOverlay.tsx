@@ -49,6 +49,7 @@ import {
   shouldStrictAutoplay,
   formatDurationClock,
   computeBufferedTargetSec,
+  computeEndZoneWindowSec,
   isActualFeatureVideo,
   silenceBackgroundLoadingVideos,
   fetchEndlessMovieBundle,
@@ -331,11 +332,18 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
   const [queueModalOpen, setQueueModalOpen] = useState<boolean>(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
 
+  const [directAdvanceHeadline, setDirectAdvanceHeadline] = useState<string>("");
+  const [userCancelledEndZone, setUserCancelledEndZone] = useState<boolean>(false);
+
   const toastTimerRef = useRef<number | null>(null);
+  const endZonePauseTimerRef = useRef<number | null>(null);
   const promptTriggeredForTargetRef = useRef<number>(-1);
   const directAdvanceTriggeredKeyRef = useRef<string>("");
   const autoClickedPlayForMediaRef = useRef<string>("");
+  const pendingAdvanceWhenBundleReadyRef = useRef<boolean>(false);
+  const playerDurationLockedRef = useRef<boolean>(false);
   const elapsedRef = useRef<number>(0);
+  const runtimeSecRef = useRef<number>(95 * 60);
   const targetRef = useRef<number>(100 * 60);
   const signalSyncedRef = useRef<boolean>(false);
   const lastSignalTimeUpdateAtRef = useRef<number>(0);
@@ -360,6 +368,10 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
   }, [elapsedSec]);
 
   useEffect(() => {
+    runtimeSecRef.current = runtimeSec;
+  }, [runtimeSec]);
+
+  useEffect(() => {
     targetRef.current = displayTargetSec;
   }, [displayTargetSec]);
 
@@ -376,6 +388,7 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (endZonePauseTimerRef.current) window.clearTimeout(endZonePauseTimerRef.current);
     };
   }, []);
 
@@ -471,9 +484,17 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
     setSignalSynced(false);
     setPromptPhase("hidden");
     setDirectAdvanceSec(null);
+    setDirectAdvanceHeadline("");
+    setUserCancelledEndZone(false);
     promptTriggeredForTargetRef.current = -1;
     directAdvanceTriggeredKeyRef.current = "";
+    pendingAdvanceWhenBundleReadyRef.current = false;
+    playerDurationLockedRef.current = false;
     lastSignalTimeUpdateAtRef.current = 0;
+    if (endZonePauseTimerRef.current) {
+      window.clearTimeout(endZonePauseTimerRef.current);
+      endZonePauseTimerRef.current = null;
+    }
 
     if (mediaType === "movie") {
       setTvBundle(null);
@@ -484,7 +505,10 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
         .then((res) => {
           if (!active || !res) return;
           setMovieBundle(res);
-          setRuntimeSec(res.current.runtimeSec);
+          // Never overwrite exact stream duration if the video player already reported it!
+          if (!playerDurationLockedRef.current) {
+            setRuntimeSec(res.current.runtimeSec);
+          }
         })
         .finally(() => {
           if (active) setLoadingBundle(false);
@@ -495,7 +519,9 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
         .then((res) => {
           if (!active || !res) return;
           setTvBundle(res);
-          setRuntimeSec(res.currentRuntimeSec);
+          if (!playerDurationLockedRef.current) {
+            setRuntimeSec(res.currentRuntimeSec);
+          }
         })
         .finally(() => {
           if (active) setLoadingBundle(false);
@@ -636,7 +662,17 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
       // ======================================================================
       const target = movieOverride || activeNextMoviePick;
       if (!target) {
-        flashToast("No similar movie queued right now.");
+        if (loadingBundle) {
+          pendingAdvanceWhenBundleReadyRef.current = true;
+          flashToast("⏳ Loading your next high-similarity movie…");
+          return;
+        }
+        // Emergency re-fetch if queue wasn't loaded yet
+        pendingAdvanceWhenBundleReadyRef.current = true;
+        void fetchEndlessMovieBundle(mediaId, settings.bufferMinutes).then((res) => {
+          if (res) setMovieBundle(res);
+        });
+        flashToast("⏳ Finding next similar movie…");
         return;
       }
 
@@ -655,23 +691,33 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
 
       flashToast(`▶ Up Next: ${target.title} (${target.matchScore}% Match) — Autoplay ON`);
     },
-    [mediaType, tvBundle, mediaId, activeNextMoviePick, navigate, flashToast]
+    [mediaType, tvBundle, mediaId, activeNextMoviePick, loadingBundle, settings.bufferMinutes, navigate, flashToast]
   );
 
   // Trigger completion:
   // - If player supports real-time signals (signalSynced === true), auto-advance directly
-  //   with a quick 3s cancelable banner (zero extra prompt friction!).
+  //   with a quick cancelable countdown banner (3s at exact end, 5s on end-zone pause failsafe).
   // - Otherwise (silent iframe), open the "Is the movie/episode over?" confirmation modal!
   const handleDetectedCompletion = useCallback(
-    (reason: string, isAuthoritativeEndSignal: boolean) => {
+    (
+      reason: string,
+      isAuthoritativeEndSignal: boolean,
+      directDelaySec = 3
+    ) => {
       if (!settings.enabled) return;
+
+      if (endZonePauseTimerRef.current) {
+        window.clearTimeout(endZonePauseTimerRef.current);
+        endZonePauseTimerRef.current = null;
+      }
 
       if (isAuthoritativeEndSignal || signalSyncedRef.current) {
         const key = `${mediaType}:${mediaId}:${tvSeason}:${tvEpisode}`;
         if (directAdvanceTriggeredKeyRef.current === key) return;
         directAdvanceTriggeredKeyRef.current = key;
         setPromptPhase("hidden");
-        setDirectAdvanceSec(3);
+        setDirectAdvanceHeadline(reason);
+        setDirectAdvanceSec(Math.max(2, directDelaySec));
         return;
       }
 
@@ -680,6 +726,67 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
       setPromptPhase("confirm");
     },
     [settings.enabled, settings.promptCountdownSec, mediaType, mediaId, tvSeason, tvEpisode]
+  );
+
+  // If completion fired while TMDB was still resolving the next movie/episode, advance immediately once ready!
+  useEffect(() => {
+    if (!pendingAdvanceWhenBundleReadyRef.current) return;
+    if (mediaType === "movie" && activeNextMoviePick) {
+      pendingAdvanceWhenBundleReadyRef.current = false;
+      handleAdvanceNext(activeNextMoviePick);
+    } else if (mediaType === "tv" && tvBundle) {
+      pendingAdvanceWhenBundleReadyRef.current = false;
+      handleAdvanceNext();
+    }
+  }, [mediaType, activeNextMoviePick, tvBundle, handleAdvanceNext]);
+
+  // Helper: Evaluates whether a `pause` event occurred inside the End-Zone
+  // (e.g., player paused itself at 2:52:00 on a 2:52:00 movie, or during end credits >= 2:50:00).
+  // NEVER assumes paused before the End-Zone is finished!
+  const evaluatePauseAtEndFailsafe = useCallback(
+    (reportedTimeSec?: number, reportedDurationSec?: number) => {
+      if (!settings.enabled || userCancelledEndZone) return;
+
+      const dur =
+        reportedDurationSec && reportedDurationSec >= 300
+          ? Math.floor(reportedDurationSec)
+          : runtimeSecRef.current;
+      const cur =
+        reportedTimeSec !== undefined && reportedTimeSec >= 0
+          ? Math.floor(reportedTimeSec)
+          : elapsedRef.current;
+
+      if (dur < 300 || cur <= 0) return;
+
+      const endZoneSec = computeEndZoneWindowSec(dur, mediaType);
+      const remaining = dur - cur;
+
+      // Clear any previous end-zone pause timer before scheduling
+      if (endZonePauseTimerRef.current) {
+        window.clearTimeout(endZonePauseTimerRef.current);
+        endZonePauseTimerRef.current = null;
+      }
+
+      // Case 1: Paused right at the very end (<= 15s left, e.g. player auto-paused at 2:52:00!)
+      if (remaining <= 15) {
+        handleDetectedCompletion("End of video reached (player paused at finish)", true, 3);
+        return;
+      }
+
+      // Case 2: Paused inside the End-Zone / credits window (e.g., 2:50:00–2:51:45 on a 2:52 movie)
+      // Wait 3s in case user is scrubbing or immediately unpausing, then advance with 5s cancel window!
+      if (remaining <= endZoneSec) {
+        endZonePauseTimerRef.current = window.setTimeout(() => {
+          endZonePauseTimerRef.current = null;
+          handleDetectedCompletion(
+            `Paused near end (${formatDurationClock(cur)} / ${formatDurationClock(dur)})`,
+            true,
+            5
+          );
+        }, 3000);
+      }
+    },
+    [settings.enabled, userCancelledEndZone, mediaType, handleDetectedCompletion]
   );
 
   // 3-Second Direct Auto-Advance Countdown (for signal-synced players!)
@@ -738,6 +845,10 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
         if (!attachedVideos.has(vid)) {
           attachedVideos.add(vid);
           vid.addEventListener("play", () => {
+            if (endZonePauseTimerRef.current) {
+              window.clearTimeout(endZonePauseTimerRef.current);
+              endZonePauseTimerRef.current = null;
+            }
             setIsPaused(false);
             setPauseSource("");
             setSignalSynced(true);
@@ -747,17 +858,30 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
               setIsPaused(true);
               setPauseSource("Paused");
               setSignalSynced(true);
+              evaluatePauseAtEndFailsafe(
+                Number.isFinite(vid.currentTime) ? vid.currentTime : undefined,
+                Number.isFinite(vid.duration) ? vid.duration : undefined
+              );
             }
           });
           vid.addEventListener("timeupdate", () => {
             if (!isActualFeatureVideo(vid, false)) return;
+            if (Number.isFinite(vid.duration) && vid.duration >= 300) {
+              playerDurationLockedRef.current = true;
+              setRuntimeSec(Math.floor(vid.duration));
+            }
             if (Number.isFinite(vid.currentTime) && vid.currentTime >= 0) {
               lastSignalTimeUpdateAtRef.current = Date.now();
-              setElapsedSec(Math.floor(vid.currentTime));
+              const curSec = Math.floor(vid.currentTime);
+              setElapsedSec(curSec);
               setSignalSynced(true);
-            }
-            if (Number.isFinite(vid.duration) && vid.duration >= 300) {
-              setRuntimeSec(Math.floor(vid.duration));
+              const effDur =
+                Number.isFinite(vid.duration) && vid.duration >= 300
+                  ? Math.floor(vid.duration)
+                  : runtimeSecRef.current;
+              if (settings.enabled && effDur >= 300 && curSec >= effDur - 3) {
+                handleDetectedCompletion("End of video reached", true, 3);
+              }
             }
           });
           vid.addEventListener("ended", () => {
@@ -824,6 +948,7 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
     settings.enabled,
     settings.strictAutoplayUnmuted,
     handleDetectedCompletion,
+    evaluatePauseAtEndFailsafe,
   ]);
 
   // Listen for Cross-Origin Iframe Playback Signals (play / pause / timeupdate / ended)
@@ -836,21 +961,43 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
 
       setSignalSynced(true);
 
+      let effDur = runtimeSecRef.current;
       if (sig.durationSec && sig.durationSec >= 300) {
-        setRuntimeSec(Math.floor(sig.durationSec));
+        effDur = Math.floor(sig.durationSec);
+        playerDurationLockedRef.current = true;
+        runtimeSecRef.current = effDur;
+        setRuntimeSec(effDur);
       }
+
+      let curSec = elapsedRef.current;
       if (sig.currentTimeSec !== undefined && sig.currentTimeSec >= 0) {
+        curSec = Math.floor(sig.currentTimeSec);
         lastSignalTimeUpdateAtRef.current = Date.now();
-        setElapsedSec(Math.floor(sig.currentTimeSec));
+        elapsedRef.current = curSec;
+        setElapsedSec(curSec);
+
+        // If user scrubbed backward out of the end-zone, clear any previous cancel flag!
+        const endZoneSec = computeEndZoneWindowSec(effDur, mediaType);
+        if (effDur >= 300 && curSec < effDur - endZoneSec - 15) {
+          setUserCancelledEndZone(false);
+          directAdvanceTriggeredKeyRef.current = "";
+        }
       }
 
       if (sig.type === "pause") {
         setIsPaused(true);
         setPauseSource("Paused");
+        // FAILSAFE: If player hits the end (or credits end-zone) and enters `pause`
+        // instead of emitting a true `ended` event, recognize it as finished!
+        evaluatePauseAtEndFailsafe(sig.currentTimeSec, sig.durationSec);
         return;
       }
 
       if (sig.type === "play") {
+        if (endZonePauseTimerRef.current) {
+          window.clearTimeout(endZonePauseTimerRef.current);
+          endZonePauseTimerRef.current = null;
+        }
         setIsPaused(false);
         setPauseSource("");
         return;
@@ -859,30 +1006,26 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
       // Direct End-State Detection!
       if (sig.type === "ended" && settings.enabled) {
         const progressedEnough =
-          elapsedRef.current >= 90 ||
-          (sig.currentTimeSec !== undefined &&
-            sig.durationSec !== undefined &&
-            sig.durationSec > 300 &&
-            sig.currentTimeSec >= sig.durationSec - 90);
+          curSec >= 90 || (effDur > 300 && curSec >= effDur - 120);
 
         if (progressedEnough && promptPhase === "hidden" && directAdvanceSec === null) {
-          handleDetectedCompletion("Playback finished", true);
+          handleDetectedCompletion("Playback finished", true, 3);
         }
         return;
       }
 
-      // Also catch providers whose timeupdate hits the final 2 seconds without sending "ended"
+      // Catch players whose timeupdate reaches the final 4 seconds (using EITHER message duration OR stored duration!)
       if (
         sig.type === "timeupdate" &&
         settings.enabled &&
+        !userCancelledEndZone &&
         sig.currentTimeSec !== undefined &&
-        sig.durationSec !== undefined &&
-        sig.durationSec >= 300 &&
-        sig.currentTimeSec >= sig.durationSec - 2 &&
+        effDur >= 300 &&
+        curSec >= effDur - 4 &&
         promptPhase === "hidden" &&
         directAdvanceSec === null
       ) {
-        handleDetectedCompletion("End of video reached", true);
+        handleDetectedCompletion("End of video reached", true, 3);
       }
     };
 
@@ -893,9 +1036,12 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
     isMediaRoute,
     mediaId,
     settings.enabled,
+    mediaType,
     promptPhase,
     directAdvanceSec,
+    userCancelledEndZone,
     handleDetectedCompletion,
+    evaluatePauseAtEndFailsafe,
   ]);
 
   // Sync timer with Universal Remote / Xbox / PlayStation / iOS Media commands!
@@ -1004,6 +1150,44 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
     mediaId,
     settings.enabled,
     isPaused,
+    promptPhase,
+    directAdvanceSec,
+    handleDetectedCompletion,
+  ]);
+
+  // HARD WATCHDOG: Guarantees the timer can NEVER silently run past the end of the movie/episode!
+  useEffect(() => {
+    if (
+      disabled ||
+      !isMediaRoute ||
+      !mediaId ||
+      !settings.enabled ||
+      isPaused ||
+      userCancelledEndZone ||
+      promptPhase !== "hidden" ||
+      directAdvanceSec !== null
+    ) {
+      return;
+    }
+    if (displayTargetSec >= 300 && elapsedSec >= displayTargetSec) {
+      handleDetectedCompletion(
+        signalSynced
+          ? `Reached end (${formatDurationClock(displayTargetSec)})`
+          : `Buffered runtime reached (${formatDurationClock(displayTargetSec)})`,
+        signalSynced,
+        3
+      );
+    }
+  }, [
+    disabled,
+    isMediaRoute,
+    mediaId,
+    settings.enabled,
+    isPaused,
+    userCancelledEndZone,
+    elapsedSec,
+    displayTargetSec,
+    signalSynced,
     promptPhase,
     directAdvanceSec,
     handleDetectedCompletion,
@@ -1164,7 +1348,7 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
           >
             <div className="min-w-0 flex-1 text-left space-y-0.5">
               <p className="text-[10px] font-black uppercase tracking-wider text-emerald-300">
-                ∞ Playing Next in {directAdvanceSec}s…
+                ∞ {directAdvanceHeadline ? `${directAdvanceHeadline} • ` : ""}Playing Next in {directAdvanceSec}s…
               </p>
               <p className="text-xs sm:text-sm font-black text-white truncate">
                 {upNextHeadline}
@@ -1182,7 +1366,11 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
                 type="button"
                 onClick={() => {
                   setDirectAdvanceSec(null);
-                  directAdvanceTriggeredKeyRef.current = "";
+                  setUserCancelledEndZone(true);
+                  if (endZonePauseTimerRef.current) {
+                    window.clearTimeout(endZonePauseTimerRef.current);
+                    endZonePauseTimerRef.current = null;
+                  }
                 }}
                 className="rounded-xl border border-white/25 bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-black text-zinc-200 cursor-pointer"
               >
@@ -1269,6 +1457,11 @@ export const EndlessMovieOverlay = memo(function EndlessMovieOverlay({
                       setIsPaused((p) => {
                         const next = !p;
                         setPauseSource(next ? "Paused" : "");
+                        if (!next) {
+                          setUserCancelledEndZone(false);
+                          directAdvanceTriggeredKeyRef.current = "";
+                          promptTriggeredForTargetRef.current = -1;
+                        }
                         return next;
                       });
                     }}
