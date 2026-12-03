@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef, memo, useCallback } from "react";
 import { BugReportModal } from "@/components/BugReportModal";
 import { PublicBugFeedModal } from "@/components/PublicBugFeedModal";
 import { UserNotifier } from "@/components/UserNotifier";
+import { GlobalSportsTrackerOverlay } from "@/components/GlobalSportsTrackerOverlay";
 import { Screensaver } from "@/components/Screensaver";
 import { SplashIntro } from "@/components/SplashIntro";
 import { ProfileSwitcherModal } from "@/components/ProfileSwitcherModal";
@@ -2748,6 +2749,13 @@ function RootComponent() {
 
           {/* USER NOTIFICATION LISTENER TOAST */}
           <UserNotifier appTheme={appTheme} />
+
+          {/* GLOBAL FULLSCREEN-SAFE LIVE SPORTS TRACKER & WIN PROBABILITY ALERTS */}
+          <GlobalSportsTrackerOverlay
+            appTheme={appTheme}
+            isPlayerRoute={isPlayerRoute}
+            hideLauncher={!webAuthenticated || showFirstStartModal || showSplashIntro}
+          />
 
           {/* BUG REPORT MODAL */}
           <BugReportModal
