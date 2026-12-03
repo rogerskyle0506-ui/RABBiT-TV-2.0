@@ -41,8 +41,14 @@ import {
   getChannelDescription,
   getChannelRichMeta,
   formatEpisodeCode,
-  computeProgramProgressPct,
 } from '@/lib/channel-descriptions';
+import {
+  LIVE_EPG_UPDATED_EVENT,
+  syncLiveEpgGuide,
+  getChannelNowNext,
+  formatGuideTimeRange,
+  formatEndsAtLabel,
+} from '@/lib/live-epg-service';
 import { AppWallpaper } from '@/components/AppWallpaper';
 import { bgAudio } from '@/lib/background-audio';
 import { LiveMiniGuide, type MiniGuideMode } from '@/components/LiveMiniGuide';
@@ -778,12 +784,22 @@ function LivePlayerComponent() {
     };
   }, [resolvedChannelId]);
 
-  // Keep HUD clock updated every 15s
+  const [epgTick, setEpgTick] = useState<number>(() => Date.now());
+
+  // Sync live TV EPG guide in background + refresh clock & progress every 30s
   useEffect(() => {
+    const onEpg = () => setEpgTick(Date.now());
+    window.addEventListener(LIVE_EPG_UPDATED_EVENT, onEpg);
+    void syncLiveEpgGuide(false);
+
     const timer = window.setInterval(() => {
       setHudClock(formatAppTime(new Date(), getClockFormat()));
-    }, 15000);
-    return () => window.clearInterval(timer);
+      setEpgTick(Date.now());
+    }, 30000);
+    return () => {
+      window.removeEventListener(LIVE_EPG_UPDATED_EVENT, onEpg);
+      window.clearInterval(timer);
+    };
   }, []);
 
   // Hydrate exclusively from the 12-hour verified playable pool & react to atomic purges in real time
@@ -1807,6 +1823,19 @@ function LivePlayerComponent() {
 
   const channelDescription = activeChannelRich.description;
 
+  const activeChannelGuide = useMemo(
+    () =>
+      getChannelNowNext(
+        activeChannelRecord || {
+          channelId: resolvedChannelId,
+          name: title || 'Live Channel',
+          title: title || 'Live Channel',
+        },
+        epgTick
+      ),
+    [activeChannelRecord, resolvedChannelId, title, epgTick]
+  );
+
   const hudBtnSize = largeButtons ? 'h-10 w-10 sm:h-11 sm:w-11' : 'h-8 w-8 sm:h-9 sm:w-9';
   const canUsePiP =
     typeof document !== 'undefined' &&
@@ -2601,9 +2630,19 @@ function LivePlayerComponent() {
                       className="h-4 sm:h-5 w-auto max-w-[48px] object-contain shrink-0"
                     />
                   )}
-                  <span className="text-[11px] font-bold text-white truncate">
-                    {title}
-                  </span>
+                  <div className="min-w-0">
+                    <span className="block text-[11px] font-bold text-white truncate">
+                      {title}
+                    </span>
+                    {activeChannelGuide.now?.title && (
+                      <span className="block text-[9.5px] font-bold text-emerald-300 truncate">
+                        ● {activeChannelGuide.now.title}
+                        {formatEndsAtLabel(activeChannelGuide.now, getClockFormat())
+                          ? ` • ${formatEndsAtLabel(activeChannelGuide.now, getClockFormat())}`
+                          : ''}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -2797,24 +2836,57 @@ function LivePlayerComponent() {
               {channelDescription}
             </p>
 
-            {/* Optional On-Now Program Slot (Omitted completely when EPG data absent) */}
-            {activeChannelRecord?.currentProgram?.title && (
-              <div className="pt-1 flex flex-wrap items-center gap-2 text-[11px]">
-                <span className="font-black text-emerald-300">
-                  ● ON NOW: {activeChannelRecord.currentProgram.title}
-                  {formatEpisodeCode(activeChannelRecord.currentProgram)
-                    ? ` (${formatEpisodeCode(activeChannelRecord.currentProgram)})`
+            {/* Real-Time TV Guide: ON NOW + Start/End Time + Mins Left + Progress Bar + UP NEXT */}
+            {activeChannelGuide.now?.title && (
+              <div className="mt-2 rounded-xl border border-emerald-500/35 bg-black/75 p-2.5 sm:p-3 space-y-1.5 text-left">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-black uppercase tracking-wider">
+                  <span className="text-emerald-300">
+                    ● ON NOW
+                    {formatGuideTimeRange(activeChannelGuide.now, getClockFormat())
+                      ? ` • ${formatGuideTimeRange(activeChannelGuide.now, getClockFormat())}`
+                      : ''}
+                  </span>
+                  {formatEndsAtLabel(activeChannelGuide.now, getClockFormat()) && (
+                    <span className="text-zinc-200 tabular-nums">
+                      {formatEndsAtLabel(activeChannelGuide.now, getClockFormat())}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs sm:text-sm font-black text-white">
+                  {activeChannelGuide.now.title}
+                  {formatEpisodeCode(activeChannelGuide.now)
+                    ? ` (${formatEpisodeCode(activeChannelGuide.now)})`
                     : ''}
-                </span>
-                {activeChannelRecord.currentProgram.episodeTitle && (
-                  <span className="text-zinc-300">
-                    — {activeChannelRecord.currentProgram.episodeTitle}
-                  </span>
+                </p>
+                {activeChannelGuide.now.episodeTitle && (
+                  <p className="text-[11px] font-semibold text-zinc-200">
+                    {activeChannelGuide.now.episodeTitle}
+                  </p>
                 )}
-                {computeProgramProgressPct(activeChannelRecord.currentProgram) !== null && (
-                  <span className="text-zinc-400 font-bold">
-                    ({computeProgramProgressPct(activeChannelRecord.currentProgram)}%)
-                  </span>
+                {activeChannelGuide.now.synopsis && (
+                  <p className="text-[10.5px] text-zinc-400 line-clamp-2">
+                    {activeChannelGuide.now.synopsis}
+                  </p>
+                )}
+                {activeChannelGuide.now.endMs > activeChannelGuide.now.startMs && (
+                  <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-400 transition-all"
+                      style={{ width: `${activeChannelGuide.now.progressPct}%` }}
+                    />
+                  </div>
+                )}
+                {activeChannelGuide.next?.title && (
+                  <div className="pt-1 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                    <span className="text-zinc-300 font-bold truncate">
+                      Up Next: <span className="text-white">{activeChannelGuide.next.title}</span>
+                    </span>
+                    {formatGuideTimeRange(activeChannelGuide.next, getClockFormat()) && (
+                      <span className="text-zinc-400 font-mono text-[10px] shrink-0 tabular-nums">
+                        {formatGuideTimeRange(activeChannelGuide.next, getClockFormat())}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -2952,23 +3024,25 @@ function LivePlayerComponent() {
         </div>
       </div>
 
-      {/* Slide-Over Transparent Live TV Mini-Guide */}
-      <LiveMiniGuide
-        isOpen={miniGuideOpen}
-        mode={miniGuideMode}
-        appTheme={appTheme}
-        channels={allChannels}
-        currentStreamUrl={safePrimaryUrl}
-        secondaryStreamUrl={splitStreamUrl}
-        favoriteIds={favoriteIds}
-        isLowRam={isLowRam}
-        largeButtons={largeButtons}
-        reducedMotion={reducedMotion}
-        onSelectChannel={handleMiniGuideSelect}
-        onOpenSplitChannel={handleOpenSplitDirectly}
-        onTogglePin={handleTogglePinChannel}
-        onClose={() => setMiniGuideOpen(false)}
-      />
+      {/* Slide-Over Live TV Guide (Mounted ONLY while open — zero playback overhead!) */}
+      {miniGuideOpen && (
+        <LiveMiniGuide
+          isOpen={miniGuideOpen}
+          mode={miniGuideMode}
+          appTheme={appTheme}
+          channels={allChannels}
+          currentStreamUrl={safePrimaryUrl}
+          secondaryStreamUrl={splitStreamUrl}
+          favoriteIds={favoriteIds}
+          isLowRam={isLowRam}
+          largeButtons={largeButtons}
+          reducedMotion={reducedMotion}
+          onSelectChannel={handleMiniGuideSelect}
+          onOpenSplitChannel={handleOpenSplitDirectly}
+          onTogglePin={handleTogglePinChannel}
+          onClose={() => setMiniGuideOpen(false)}
+        />
+      )}
     </div>
   );
 }
