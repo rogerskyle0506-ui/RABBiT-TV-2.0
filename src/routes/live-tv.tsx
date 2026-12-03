@@ -80,8 +80,14 @@ import {
   getChannelDescription,
   getChannelRichMeta,
   formatEpisodeCode,
-  computeProgramProgressPct,
 } from '@/lib/channel-descriptions';
+import {
+  LIVE_EPG_UPDATED_EVENT,
+  syncLiveEpgGuide,
+  getChannelNowNext,
+  formatGuideTimeRange,
+  formatEndsAtLabel,
+} from '@/lib/live-epg-service';
 import { channelCategories } from '@/lib/channel-categories';
 import { AppWallpaper } from '@/components/AppWallpaper';
 import { recordWatchHistory } from '@/lib/watch-history';
@@ -1271,6 +1277,7 @@ const ChannelCard = memo(function ChannelCard({
   isPinned,
   lastScannedAt,
   clockFormat = '12h',
+  epgTick = 0,
   onTogglePin,
   onHideChannel,
   onInspectChannel,
@@ -1287,6 +1294,7 @@ const ChannelCard = memo(function ChannelCard({
   isPinned: boolean;
   lastScannedAt?: number;
   clockFormat?: '12h' | '24h';
+  epgTick?: number;
   onTogglePin: (channelId: string, channelTitle: string) => void;
   onHideChannel: (channelId: string, channelTitle: string) => void;
   onInspectChannel: (channel: LiveChannel) => void;
@@ -1313,9 +1321,14 @@ const ChannelCard = memo(function ChannelCard({
       getChannelDescription(channel.name || channel.title, channel),
     [channel]
   );
-  const nowProg = channel.currentProgram;
-  const nowProgressPct = computeProgramProgressPct(nowProg);
+  const guide = useMemo(
+    () => getChannelNowNext(channel, epgTick || Date.now()),
+    [channel, epgTick]
+  );
+  const nowProg = guide.now;
+  const nowProgressPct = nowProg && nowProg.endMs > nowProg.startMs ? nowProg.progressPct : null;
   const nowEpCode = formatEpisodeCode(nowProg);
+  const endsAtLabel = formatEndsAtLabel(nowProg, clockFormat);
   const scannedLabel = formatExactScanTimestamp(
     lastScannedAt ?? channel.lastScannedAt ?? channel.healthCheckedAt,
     clockFormat
@@ -1491,20 +1504,20 @@ const ChannelCard = memo(function ChannelCard({
               </div>
             )}
             {nowProg?.title && (
-              <div className="rounded-lg bg-black/70 border border-white/10 px-2 py-1 text-left space-y-0.5">
+              <div className="rounded-lg bg-black/75 border border-emerald-500/30 px-2 py-1.5 text-left space-y-0.5">
                 <p className="text-[9.5px] font-black text-emerald-300 truncate">
-                  ON NOW: {nowProg.title}
+                  ● {nowProg.title}
                   {nowEpCode ? ` (${nowEpCode})` : ''}
                 </p>
-                {nowProg.episodeTitle && (
-                  <p className="text-[9px] text-zinc-300 truncate">
-                    {nowProg.episodeTitle}
+                {endsAtLabel && (
+                  <p className="text-[8.5px] font-bold text-zinc-300 truncate tabular-nums">
+                    {endsAtLabel}
                   </p>
                 )}
                 {nowProgressPct !== null && (
                   <div className="h-1 w-full rounded-full bg-white/15 overflow-hidden">
                     <div
-                      className="h-full bg-emerald-400 transition-all"
+                      className="h-full bg-emerald-400"
                       style={{ width: `${nowProgressPct}%` }}
                     />
                   </div>
@@ -1574,6 +1587,7 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
   isPinned,
   lastScannedAt,
   clockFormat,
+  epgTick,
   isLowRam,
   tokens,
   onTogglePin,
@@ -1586,6 +1600,7 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
   isPinned: boolean;
   lastScannedAt?: number;
   clockFormat: '12h' | '24h';
+  epgTick: number;
   isLowRam: boolean;
   tokens: LiveTvThemeTokens;
   onTogglePin: (channelId: string, channelTitle: string) => void;
@@ -1598,21 +1613,18 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
     ? (channel.streamUrl || channel.url).trim()
     : '';
   const safeLogo = isSafeHttpUrl(channel.logo) ? channel.logo!.trim() : '';
-  const nowProg = channel.currentProgram;
-  const nextProg = channel.nextProgram;
-  const progressPct = computeProgramProgressPct(nowProg);
+  const guide = useMemo(
+    () => getChannelNowNext(channel, epgTick || Date.now()),
+    [channel, epgTick]
+  );
+  const nowProg = guide.now;
+  const nextProg = guide.next;
+  const progressPct = nowProg && nowProg.endMs > nowProg.startMs ? nowProg.progressPct : null;
   const nowEpCode = formatEpisodeCode(nowProg);
   const nextEpCode = formatEpisodeCode(nextProg);
-
-  const fmtSlotTime = (iso?: string) => {
-    if (!iso) return null;
-    const ms = Date.parse(iso);
-    if (Number.isNaN(ms)) return null;
-    return formatAppTime(new Date(ms), clockFormat);
-  };
-
-  const nowStartStr = fmtSlotTime(nowProg?.startTime);
-  const nextStartStr = fmtSlotTime(nextProg?.startTime);
+  const nowRangeStr = formatGuideTimeRange(nowProg, clockFormat);
+  const endsAtStr = formatEndsAtLabel(nowProg, clockFormat);
+  const nextRangeStr = formatGuideTimeRange(nextProg, clockFormat);
   const scannedLabel = formatExactScanTimestamp(
     lastScannedAt ?? channel.lastScannedAt ?? channel.healthCheckedAt,
     clockFormat
@@ -1702,12 +1714,19 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
       <div className="relative z-10 flex-1 min-w-0 space-y-2 text-left">
         {nowProg?.title ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            <div className="rounded-xl border border-emerald-500/30 bg-black/70 px-3 py-2 space-y-1 min-w-0">
+            <div className="rounded-xl border border-emerald-500/35 bg-black/75 px-3 py-2 space-y-1 min-w-0">
               <div className="flex items-center justify-between gap-2 text-[9.5px] font-black uppercase tracking-wider text-emerald-300">
-                <span>● On Now{nowStartStr ? ` • ${nowStartStr}` : ''}</span>
-                {nowEpCode && <span className="text-zinc-300">{nowEpCode}</span>}
+                <span className="truncate">
+                  ● On Now{nowRangeStr ? ` • ${nowRangeStr}` : ''}
+                </span>
+                {endsAtStr && (
+                  <span className="text-zinc-200 shrink-0 tabular-nums">{endsAtStr}</span>
+                )}
               </div>
-              <p className="text-xs font-black text-white truncate">{nowProg.title}</p>
+              <p className="text-xs font-black text-white truncate">
+                {nowProg.title}
+                {nowEpCode ? ` (${nowEpCode})` : ''}
+              </p>
               {nowProg.episodeTitle && (
                 <p className="text-[10.5px] font-semibold text-zinc-300 truncate">
                   {nowProg.episodeTitle}
@@ -1717,7 +1736,7 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
                 <p className="text-[10px] text-zinc-400 line-clamp-1">{nowProg.synopsis}</p>
               )}
               {progressPct !== null && (
-                <div className="h-1 w-full rounded-full bg-white/15 overflow-hidden">
+                <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
                   <div
                     className="h-full bg-emerald-400"
                     style={{ width: `${progressPct}%` }}
@@ -1727,10 +1746,12 @@ const TruTvGuideRow = memo(function TruTvGuideRow({
             </div>
 
             {nextProg?.title && (
-              <div className="rounded-xl border border-white/12 bg-black/55 px-3 py-2 space-y-1 min-w-0">
+              <div className="rounded-xl border border-white/12 bg-black/60 px-3 py-2 space-y-1 min-w-0">
                 <div className="flex items-center justify-between gap-2 text-[9.5px] font-black uppercase tracking-wider text-zinc-400">
-                  <span>Up Next{nextStartStr ? ` • ${nextStartStr}` : ''}</span>
-                  {nextEpCode && <span>{nextEpCode}</span>}
+                  <span className="truncate">
+                    Up Next{nextRangeStr ? ` • ${nextRangeStr}` : ''}
+                  </span>
+                  {nextEpCode && <span className="shrink-0">{nextEpCode}</span>}
                 </div>
                 <p className="text-xs font-bold text-zinc-100 truncate">{nextProg.title}</p>
                 {nextProg.episodeTitle && (
@@ -1933,20 +1954,64 @@ const ChannelDetailModal = memo(function ChannelDetailModal({
           </div>
         )}
 
-        {channel.currentProgram?.title && (
-          <div className="rounded-2xl border border-emerald-400/35 bg-emerald-950/25 p-3 space-y-1 text-left text-xs">
-            <p className="text-[10px] font-black uppercase tracking-wider text-emerald-300">
-              ● Currently Airing
-            </p>
-            <p className="font-black text-white">{channel.currentProgram.title}</p>
-            {channel.currentProgram.episodeTitle && (
-              <p className="text-zinc-200 text-[11px]">{channel.currentProgram.episodeTitle}</p>
-            )}
-            {channel.currentProgram.synopsis && (
-              <p className="text-zinc-400 text-[11px]">{channel.currentProgram.synopsis}</p>
-            )}
-          </div>
-        )}
+        {(() => {
+          const guide = getChannelNowNext(channel, Date.now());
+          if (!guide.now && guide.upcoming.length === 0) return null;
+          return (
+            <div className="space-y-2 text-left">
+              {guide.now?.title && (
+                <div className="rounded-2xl border border-emerald-400/40 bg-emerald-950/25 p-3 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                    <span>
+                      ● On Now {formatGuideTimeRange(guide.now, clockFormat) ? `• ${formatGuideTimeRange(guide.now, clockFormat)}` : ''}
+                    </span>
+                    {formatEndsAtLabel(guide.now, clockFormat) && (
+                      <span className="text-zinc-200 tabular-nums">
+                        {formatEndsAtLabel(guide.now, clockFormat)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-black text-white text-sm">{guide.now.title}</p>
+                  {guide.now.episodeTitle && (
+                    <p className="text-zinc-200 text-[11px] font-semibold">{guide.now.episodeTitle}</p>
+                  )}
+                  {guide.now.synopsis && (
+                    <p className="text-zinc-300 text-[11px] leading-snug">{guide.now.synopsis}</p>
+                  )}
+                  {guide.now.endMs > guide.now.startMs && (
+                    <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-400"
+                        style={{ width: `${guide.now.progressPct}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {guide.upcoming.length > 0 && (
+                <div className="rounded-2xl border border-white/12 bg-black/65 p-3 space-y-1.5 text-xs">
+                  <p className="text-[10px] font-black uppercase tracking-wider text-zinc-400">
+                    📅 Upcoming Schedule
+                  </p>
+                  <div className="space-y-1">
+                    {guide.upcoming.slice(0, 5).map((slot, idx) => (
+                      <div
+                        key={`${slot.startMs}-${idx}`}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-white/5 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <span className="font-bold text-white truncate">{slot.title}</span>
+                        <span className="text-[10px] font-mono text-zinc-400 shrink-0 tabular-nums">
+                          {formatGuideTimeRange(slot, clockFormat) || ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {backups.length > 0 && (
           <div className="space-y-1.5 text-left">
@@ -2621,9 +2686,16 @@ function LiveTvComponent() {
   const [verifiedMeta, setVerifiedMeta] = useState(() => getVerifiedCatalogMeta());
   const [clockFormat, setClockFormatState] = useState<'12h' | '24h'>(() => getClockFormat());
 
-  const [rawChannels, setRawChannels] = useState<LiveChannel[]>([]);
+  // Synchronous Frame-0 hydration from cached verified pool (eliminates spinner lag!)
+  const [rawChannels, setRawChannels] = useState<LiveChannel[]>(() =>
+    getVerifiedPlayableChannels({
+      respectKidsMode: true,
+      includeCheckingWhenUnverified: true,
+    })
+  );
   const [healthMap, setHealthMap] = useState<Record<string, ExtendedHealthStatus>>({});
   const [scanTimeMap, setScanTimeMap] = useState<Record<string, number>>({});
+  const [epgTick, setEpgTick] = useState<number>(() => Date.now());
   const isProbingRef = useRef<boolean>(false);
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
     getFavoriteChannelIds()
@@ -2635,8 +2707,8 @@ function LiveTvComponent() {
   const [catalogRevision, setCatalogRevision] = useState<number>(0);
   const [pinToast, setPinToast] = useState<string | null>(null);
 
-  const [loading, setLoading] = useState<boolean>(true);
-  const [hydratingCatalog, setHydratingCatalog] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(() => rawChannels.length === 0);
+  const [hydratingCatalog, setHydratingCatalog] = useState<boolean>(() => rawChannels.length === 0);
   const [probing, setProbing] = useState<boolean>(false);
   const [probeProgress, setProbeProgress] = useState<{ done: number; total: number }>({
     done: 0,
@@ -2704,12 +2776,20 @@ function LiveTvComponent() {
     };
   }, []);
 
-  // Keep live guide clock updated every 15s
+  // Keep live guide clock & EPG progress bars updated smoothly (non-blocking)
   useEffect(() => {
+    const onEpgUpdated = () => setEpgTick(Date.now());
+    window.addEventListener(LIVE_EPG_UPDATED_EVENT, onEpgUpdated);
+    void syncLiveEpgGuide(false);
+
     const interval = window.setInterval(() => {
       setGuideClock(formatAppTime(new Date(), getClockFormat()));
-    }, 15000);
-    return () => window.clearInterval(interval);
+      setEpgTick(Date.now());
+    }, 30000);
+    return () => {
+      window.removeEventListener(LIVE_EPG_UPDATED_EVENT, onEpgUpdated);
+      window.clearInterval(interval);
+    };
   }, []);
 
   // Persist buffered 4-hour scan timestamps cleanly on pagehide / unmount so zero progress is ever lost
@@ -2981,21 +3061,36 @@ function LiveTvComponent() {
 
   const loadChannelsInstantly = useCallback(
     async (opts?: { syncSnapshot?: boolean }) => {
-      setLoading(true);
-      setHydratingCatalog(true);
-      try {
-        // FULL HYDRATION BARRIER: awaits verified 12h snapshot + 24h dynamic FAST/FTA
-        // + OTA overrides + active language feeds BEFORE reading counts or scanning.
-        // Eliminates the 90 -> 1800 -> 2300 partial-count race completely!
-        await hydrateFullLiveCatalog({
-          selectedLanguages: getSelectedLiveLanguages(),
-          force: Boolean(opts?.syncSnapshot),
-        });
+      const originalCategory =
+        selectedCategory === 'All'
+          ? 'All'
+          : reverseCategoryMapping[selectedCategory] || selectedCategory;
 
-        const originalCategory =
-          selectedCategory === 'All'
-            ? 'All'
-            : reverseCategoryMapping[selectedCategory] || selectedCategory;
+      // Instant Frame-0 paint if we already have cached channels for this market
+      const immediatePool = getVerifiedPlayableChannels({
+        region: originalCategory,
+        respectKidsMode: true,
+        includeCheckingWhenUnverified: true,
+      });
+
+      if (immediatePool.length > 0 && !opts?.syncSnapshot) {
+        setRawChannels(immediatePool);
+        setLoading(false);
+        setHydratingCatalog(false);
+      } else {
+        setLoading(immediatePool.length === 0);
+        setHydratingCatalog(true);
+      }
+
+      try {
+        // Hydrate full catalog + EPG in parallel without freezing an already-rendered list!
+        await Promise.all([
+          hydrateFullLiveCatalog({
+            selectedLanguages: getSelectedLiveLanguages(),
+            force: Boolean(opts?.syncSnapshot),
+          }),
+          syncLiveEpgGuide(Boolean(opts?.syncSnapshot)),
+        ]);
 
         const verifiedPool = getVerifiedPlayableChannels({
           region: originalCategory,
@@ -3241,7 +3336,7 @@ function LiveTvComponent() {
         if (b.id === 'All') return 1;
         return b.count - a.count;
       });
-  }, [categories, rawChannels, healthMap]);
+  }, [categories, rawChannels.length, catalogRevision]);
 
   // Pinned Favorites shelf matching current loaded channels
   const pinnedChannels = useMemo(() => {
@@ -3998,6 +4093,7 @@ function LiveTvComponent() {
                     isPinned={true}
                     lastScannedAt={scanTimeMap[key]}
                     clockFormat={clockFormat}
+                    epgTick={epgTick}
                     onTogglePin={handleTogglePin}
                     onHideChannel={handleHideChannel}
                     onInspectChannel={setInspectedChannel}
@@ -4168,6 +4264,7 @@ function LiveTvComponent() {
                         isPinned={favoriteIdSet.has(key)}
                         lastScannedAt={scanTimeMap[key]}
                         clockFormat={clockFormat}
+                        epgTick={epgTick}
                         isLowRam={isLowRam}
                         tokens={tokens}
                         onTogglePin={handleTogglePin}
@@ -4193,6 +4290,7 @@ function LiveTvComponent() {
                         isPinned={favoriteIdSet.has(key)}
                         lastScannedAt={scanTimeMap[key]}
                         clockFormat={clockFormat}
+                        epgTick={epgTick}
                         onTogglePin={handleTogglePin}
                         onHideChannel={handleHideChannel}
                         onInspectChannel={setInspectedChannel}
