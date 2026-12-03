@@ -457,10 +457,34 @@ export async function getOrganizedStations() {
 }
 
 // ──────────────────────────────────────────────
-// Background Audio Manager (RAM-Safe + Auto-Reconnect + MediaSession)
+// Real-Time Web Audio Equalizer Sample Type
+// ──────────────────────────────────────────────
+export interface EqualizerSample {
+  levels: number[];
+  isRealAudio: boolean;
+}
+
+// ──────────────────────────────────────────────
+// Background Audio Manager (Real FFT Audio-Reactive EQ + Auto-CORS Fallback + RAM-Safe)
 // ──────────────────────────────────────────────
 class BackgroundAudioManager {
-  private audio: HTMLAudioElement | null = null;
+  // Primary CORS-enabled <audio> element wired to Web Audio AnalyserNode for real FFT spectrum
+  private corsAudio: HTMLAudioElement | null = null;
+  // Direct fallback <audio> element (no crossOrigin) for legacy Shoutcast streams without CORS headers
+  private fallbackAudio: HTMLAudioElement | null = null;
+  private usingCors: boolean = true;
+  private nonCorsUrls: Set<string> = new Set();
+
+  // Web Audio API FFT pipeline (lazily initialized on CORS playback)
+  private audioCtx: AudioContext | null = null;
+  private sourceNode: MediaElementAudioSourceNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private freqBuffer: Uint8Array | null = null;
+  private smoothedBands: number[] = [];
+  private zeroEnergyFrames: number = 0;
+  private corsSilentFallback: boolean = false;
+  private fallbackPhase: number = 0;
+
   private currentUrl: string = "";
   private activePlaying: boolean = false;
   private muted: boolean = false;
@@ -472,10 +496,16 @@ class BackgroundAudioManager {
 
   constructor() {
     if (typeof window !== "undefined") {
-      this.audio = new Audio();
-      this.audio.loop = true;
-      this.audio.preload = "none";
-      this.audio.dataset.bgAudio = "true";
+      this.corsAudio = new Audio();
+      this.corsAudio.crossOrigin = "anonymous";
+      this.corsAudio.loop = true;
+      this.corsAudio.preload = "none";
+      this.corsAudio.dataset.bgAudio = "true";
+
+      this.fallbackAudio = new Audio();
+      this.fallbackAudio.loop = true;
+      this.fallbackAudio.preload = "none";
+      this.fallbackAudio.dataset.bgAudio = "true";
 
       const savedVol = localStorage.getItem("rabtv_bg_volume");
       const parsedVol =
@@ -483,11 +513,38 @@ class BackgroundAudioManager {
       this.targetVolume = isNaN(parsedVol)
         ? DEFAULT_RADIO_VOLUME
         : Math.max(0, Math.min(1, parsedVol));
-      this.audio.volume = this.targetVolume;
+      this.corsAudio.volume = this.targetVolume;
+      this.fallbackAudio.volume = this.targetVolume;
 
-      // Auto-recover dropped streams on Wi-Fi hiccups
-      this.audio.addEventListener("error", () => this.scheduleReconnect());
-      this.audio.addEventListener("playing", () => {
+      // Primary CORS element listeners -> auto-fallback to non-CORS element on CORS rejection!
+      this.corsAudio.addEventListener("error", () => {
+        if (!this.usingCors) return;
+        const url = this.currentUrl;
+        if (url && !this.nonCorsUrls.has(url)) {
+          this.switchCurrentStreamToFallback(url);
+          return;
+        }
+        this.scheduleReconnect();
+      });
+      this.corsAudio.addEventListener("playing", () => {
+        if (!this.usingCors) return;
+        this.reconnectAttempts = 0;
+        this.isReconnecting = false;
+        this.activePlaying = true;
+        this.zeroEnergyFrames = 0;
+        this.corsSilentFallback = false;
+        this.ensureAnalyserConnected();
+        this.updateMediaSession(this.getCurrentStation());
+        this.emitUpdate();
+      });
+
+      // Fallback non-CORS element listeners
+      this.fallbackAudio.addEventListener("error", () => {
+        if (this.usingCors) return;
+        this.scheduleReconnect();
+      });
+      this.fallbackAudio.addEventListener("playing", () => {
+        if (this.usingCors) return;
         this.reconnectAttempts = 0;
         this.isReconnecting = false;
         this.activePlaying = true;
@@ -496,13 +553,99 @@ class BackgroundAudioManager {
       });
 
       window.addEventListener("online", () => {
-        if (this.activePlaying && !this.muted && this.audio?.paused) {
+        const active = this.getActiveAudio();
+        if (this.activePlaying && !this.muted && active?.paused) {
           this.reconnectAttempts = 0;
           this.play();
         }
       });
 
+      // Keep AudioContext unlocked on user gesture so AnalyserNode always reads live FFT
+      const unlockCtx = () => {
+        if (this.audioCtx && this.audioCtx.state === "suspended") {
+          void this.audioCtx.resume().catch(() => {});
+        }
+      };
+      window.addEventListener("pointerdown", unlockCtx, { passive: true });
+      window.addEventListener("keydown", unlockCtx, { passive: true });
+
       this.registerMediaSessionHandlers();
+    }
+  }
+
+  private getActiveAudio(): HTMLAudioElement | null {
+    return this.usingCors ? this.corsAudio : this.fallbackAudio;
+  }
+
+  private ensureAnalyserConnected(): boolean {
+    if (typeof window === "undefined" || !this.usingCors || !this.corsAudio) {
+      return false;
+    }
+    try {
+      if (!this.audioCtx) {
+        const AudioCtxCtor =
+          window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtxCtor) return false;
+        this.audioCtx = new AudioCtxCtor();
+      }
+      if (!this.sourceNode && this.audioCtx) {
+        this.sourceNode = this.audioCtx.createMediaElementSource(this.corsAudio);
+        this.analyser = this.audioCtx.createAnalyser();
+        this.analyser.fftSize = 512; // 256 frequency bins (~86–94Hz per bin -> crisp bass & vocals)
+        this.analyser.smoothingTimeConstant = 0.72;
+        this.analyser.minDecibels = -88;
+        this.analyser.maxDecibels = -18;
+        this.freqBuffer = new Uint8Array(this.analyser.frequencyBinCount);
+        this.sourceNode.connect(this.analyser);
+        this.analyser.connect(this.audioCtx.destination);
+      }
+      if (this.audioCtx.state === "suspended") {
+        void this.audioCtx.resume().catch(() => {});
+      }
+      return Boolean(this.analyser && this.freqBuffer);
+    } catch {
+      return false;
+    }
+  }
+
+  private releaseElementSocket(el: HTMLAudioElement | null) {
+    if (!el) return;
+    try {
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    } catch {
+      // ignore teardown errors
+    }
+  }
+
+  private releaseAudioSocket() {
+    this.releaseElementSocket(this.corsAudio);
+    this.releaseElementSocket(this.fallbackAudio);
+    this.currentUrl = "";
+  }
+
+  private switchCurrentStreamToFallback(url: string) {
+    if (!this.fallbackAudio) return;
+    this.nonCorsUrls.add(url);
+    this.usingCors = false;
+    this.releaseElementSocket(this.corsAudio);
+    this.fallbackAudio.volume = this.muted ? 0 : this.targetVolume;
+    this.fallbackAudio.src = url;
+    this.currentUrl = url;
+    if (!this.muted) {
+      this.fallbackAudio
+        .play()
+        .then(() => {
+          this.activePlaying = true;
+          this.reconnectAttempts = 0;
+          this.fadeInToTargetVolume();
+          this.updateMediaSession(this.getCurrentStation());
+          this.emitUpdate();
+        })
+        .catch(() => {
+          this.scheduleReconnect();
+        });
     }
   }
 
@@ -563,10 +706,11 @@ class BackgroundAudioManager {
   }
 
   private scheduleReconnect() {
+    const active = this.getActiveAudio();
     if (
       !this.activePlaying ||
       this.muted ||
-      !this.audio ||
+      !active ||
       typeof window === "undefined"
     ) {
       return;
@@ -583,12 +727,13 @@ class BackgroundAudioManager {
 
     if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer);
     this.reconnectTimer = window.setTimeout(() => {
-      if (!this.activePlaying || this.muted || !this.audio) return;
+      const el = this.getActiveAudio();
+      if (!this.activePlaying || this.muted || !el) return;
       const station = this.getCurrentStation();
-      this.audio.src = station.url;
+      el.src = station.url;
       this.currentUrl = station.url;
-      this.audio.load();
-      this.audio.play().catch(() => {
+      el.load();
+      el.play().catch(() => {
         this.isReconnecting = false;
       });
     }, delayMs);
@@ -596,35 +741,36 @@ class BackgroundAudioManager {
   }
 
   private fadeInToTargetVolume() {
-    if (!this.audio || typeof window === "undefined") return;
+    const active = this.getActiveAudio();
+    if (!active || typeof window === "undefined") return;
     if (this.fadeTimer) {
       window.clearInterval(this.fadeTimer);
       this.fadeTimer = null;
     }
 
     const goal = this.muted ? 0 : this.targetVolume;
-    // Skip animation timer on Reduced Motion / Low-RAM mode for zero CPU overhead
     if (
       goal <= 0.02 ||
       getReducedMotion() ||
       getHardwareLimits().effectiveMode === "low"
     ) {
-      this.audio.volume = goal;
+      active.volume = goal;
       return;
     }
 
-    this.audio.volume = 0.01;
+    active.volume = 0.01;
     let step = 0;
     const totalSteps = 8;
     this.fadeTimer = window.setInterval(() => {
-      if (!this.audio || !this.activePlaying || this.muted) {
+      const cur = this.getActiveAudio();
+      if (!cur || !this.activePlaying || this.muted) {
         if (this.fadeTimer) window.clearInterval(this.fadeTimer);
         this.fadeTimer = null;
         return;
       }
       step++;
       const nextVol = Math.min(goal, (goal * step) / totalSteps);
-      this.audio.volume = nextVol;
+      cur.volume = nextVol;
       if (step >= totalSteps) {
         if (this.fadeTimer) window.clearInterval(this.fadeTimer);
         this.fadeTimer = null;
@@ -633,18 +779,108 @@ class BackgroundAudioManager {
   }
 
   /**
-   * Releases the underlying HTTP audio socket & buffer to save RAM on 1–2GB sticks.
+   * Samples real-time audio spectrum bands (logarithmically mapped from bass
+   * to treble) directly from the active radio stream's Web Audio AnalyserNode.
+   * Gracefully falls back to a smooth harmonic wave only if a station blocks CORS.
    */
-  private releaseAudioSocket() {
-    if (!this.audio) return;
-    try {
-      this.audio.pause();
-      this.audio.removeAttribute("src");
-      this.audio.load();
-      this.currentUrl = "";
-    } catch {
-      // ignore teardown errors
+  sampleEqualizerBands(bandCount = 14): EqualizerSample {
+    const count = Math.max(4, Math.min(32, Math.floor(bandCount)));
+    if (this.smoothedBands.length !== count) {
+      this.smoothedBands = new Array(count).fill(0.08);
     }
+
+    const active = this.getActiveAudio();
+    if (!this.activePlaying || this.muted || !active || active.paused) {
+      for (let i = 0; i < count; i++) {
+        this.smoothedBands[i] = Math.max(0.08, this.smoothedBands[i] * 0.78);
+      }
+      return { levels: [...this.smoothedBands], isRealAudio: false };
+    }
+
+    // Attempt live FFT sampling when playing via CORS-enabled element
+    if (this.usingCors && this.corsAudio && !this.corsSilentFallback) {
+      this.ensureAnalyserConnected();
+      if (
+        this.analyser &&
+        this.freqBuffer &&
+        this.audioCtx &&
+        this.audioCtx.state === "running"
+      ) {
+        this.analyser.getByteFrequencyData(this.freqBuffer);
+
+        let totalEnergy = 0;
+        for (let k = 1; k < 160 && k < this.freqBuffer.length; k++) {
+          totalEnergy += this.freqBuffer[k];
+        }
+
+        if (totalEnergy > 24) {
+          this.zeroEnergyFrames = 0;
+          const minBin = 1;
+          const maxBin = Math.min(this.freqBuffer.length - 1, 168);
+
+          for (let b = 0; b < count; b++) {
+            // Logarithmic frequency bands: bass on left, vocals/mids in center, hi-hats on right
+            const t0 = b / count;
+            const t1 = (b + 1) / count;
+            const startBin = Math.max(
+              minBin,
+              Math.floor(minBin * Math.pow(maxBin / minBin, t0))
+            );
+            const endBin = Math.max(
+              startBin + 1,
+              Math.ceil(minBin * Math.pow(maxBin / minBin, t1))
+            );
+
+            let peak = 0;
+            let sum = 0;
+            let n = 0;
+            for (let k = startBin; k < endBin && k < this.freqBuffer.length; k++) {
+              const v = this.freqBuffer[k];
+              if (v > peak) peak = v;
+              sum += v;
+              n++;
+            }
+            const avg = n > 0 ? sum / n : 0;
+            // Blend 65% peak + 35% average with gentle high-frequency perceptual tilt
+            const tilt = 0.96 + (b / Math.max(1, count - 1)) * 0.42;
+            const rawNorm = ((peak * 0.65 + avg * 0.35) / 255) * tilt;
+            const clamped = Math.max(0.08, Math.min(1.0, rawNorm));
+
+            // Fast attack on beats, smooth gravity decay on release (authentic VU feel)
+            const prev = this.smoothedBands[b];
+            this.smoothedBands[b] =
+              clamped > prev ? prev * 0.25 + clamped * 0.75 : prev * 0.74 + clamped * 0.26;
+          }
+
+          return { levels: [...this.smoothedBands], isRealAudio: true };
+        }
+
+        // Guard against Android WebViews that silently zero out redirected CORS streams
+        if (this.corsAudio.currentTime > 1.5) {
+          this.zeroEnergyFrames++;
+          if (this.zeroEnergyFrames > 120) {
+            this.corsSilentFallback = true;
+          }
+        }
+      }
+    }
+
+    // Smooth musical fallback only for stations whose server blocks CORS headers
+    this.fallbackPhase += 0.14;
+    const p = this.fallbackPhase;
+    const beat = Math.pow(Math.max(0, Math.sin(p * 1.35)), 3);
+    for (let i = 0; i < count; i++) {
+      const normIdx = i / Math.max(1, count - 1);
+      const bassWeight = Math.max(0, 1 - normIdx * 1.45);
+      const wave =
+        0.22 +
+        bassWeight * beat * 0.62 +
+        Math.abs(Math.sin(p * (0.9 + normIdx * 1.3) + i * 0.65)) * 0.36;
+      const target = Math.max(0.1, Math.min(0.95, wave));
+      const prev = this.smoothedBands[i];
+      this.smoothedBands[i] = prev * 0.62 + target * 0.38;
+    }
+    return { levels: [...this.smoothedBands], isRealAudio: false };
   }
 
   getAllStations(): RadioStation[] {
@@ -688,7 +924,6 @@ class BackgroundAudioManager {
       }
     }
 
-    // User-selected station
     if (typeof window !== "undefined") {
       const savedUrl = localStorage.getItem("rabtv_radio_url");
       if (savedUrl) {
@@ -699,7 +934,6 @@ class BackgroundAudioManager {
       }
     }
 
-    // Default to Heart Dance inside 2000s
     return resolveDefaultHeartDanceStation();
   }
 
@@ -714,17 +948,26 @@ class BackgroundAudioManager {
       sessionStorage.setItem(SESSION_USER_STATION_OVERRIDE_KEY, "true");
     }
 
+    const active = this.getActiveAudio();
     const shouldResume =
-      this.activePlaying || Boolean(this.audio && !this.audio.paused);
+      this.activePlaying || Boolean(active && !active.paused);
 
     this.clearTimers();
     this.reconnectAttempts = 0;
+    this.zeroEnergyFrames = 0;
+    this.corsSilentFallback = false;
 
-    if (this.audio) {
-      this.audio.src = url;
+    const preferCors = !this.nonCorsUrls.has(url);
+    this.usingCors = preferCors;
+    this.releaseElementSocket(preferCors ? this.fallbackAudio : this.corsAudio);
+
+    const target = this.getActiveAudio();
+    if (target) {
+      target.src = url;
       this.currentUrl = url;
       if (shouldResume && !this.muted) {
-        this.audio
+        if (this.usingCors) this.ensureAnalyserConnected();
+        target
           .play()
           .then(() => {
             this.activePlaying = true;
@@ -732,8 +975,10 @@ class BackgroundAudioManager {
             this.updateMediaSession(this.getCurrentStation());
             this.emitUpdate();
           })
-          .catch((err) => {
-            console.warn("Failed to play selected stream:", err);
+          .catch(() => {
+            if (this.usingCors && !this.nonCorsUrls.has(url)) {
+              this.switchCurrentStreamToFallback(url);
+            }
           });
       } else {
         this.emitUpdate();
@@ -771,16 +1016,31 @@ class BackgroundAudioManager {
   }
 
   play() {
-    if (!this.audio || this.muted) return;
+    if (this.muted) return;
     const station = this.getSeasonalStation();
+    const preferCors = !this.nonCorsUrls.has(station.url);
 
-    if (this.currentUrl !== station.url || !this.audio.src) {
-      this.audio.src = station.url;
-      this.currentUrl = station.url;
+    if (this.usingCors !== preferCors) {
+      this.releaseElementSocket(preferCors ? this.fallbackAudio : this.corsAudio);
+      this.usingCors = preferCors;
     }
 
-    if (this.audio.paused) {
-      this.audio
+    const active = this.getActiveAudio();
+    if (!active) return;
+
+    if (this.currentUrl !== station.url || !active.src) {
+      active.src = station.url;
+      this.currentUrl = station.url;
+      this.zeroEnergyFrames = 0;
+      this.corsSilentFallback = false;
+    }
+
+    if (this.usingCors) {
+      this.ensureAnalyserConnected();
+    }
+
+    if (active.paused) {
+      active
         .play()
         .then(() => {
           this.activePlaying = true;
@@ -790,6 +1050,14 @@ class BackgroundAudioManager {
           this.emitUpdate();
         })
         .catch((err) => {
+          if (
+            this.usingCors &&
+            !this.nonCorsUrls.has(station.url) &&
+            err?.name !== "NotAllowedError"
+          ) {
+            this.switchCurrentStreamToFallback(station.url);
+            return;
+          }
           console.warn("Autoplay blocked or stream connection failed:", err);
         });
     }
@@ -799,7 +1067,6 @@ class BackgroundAudioManager {
     this.clearTimers();
     this.activePlaying = false;
     this.isReconnecting = false;
-    // Release open stream buffer to protect 1–2GB Fire TV / Android TV stick RAM
     this.releaseAudioSocket();
     if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
       try {
@@ -813,20 +1080,19 @@ class BackgroundAudioManager {
 
   mute() {
     this.muted = true;
-    if (this.audio) {
-      this.audio.volume = 0;
-      if (!this.audio.paused) {
-        this.releaseAudioSocket();
-      }
+    if (this.corsAudio) this.corsAudio.volume = 0;
+    if (this.fallbackAudio) this.fallbackAudio.volume = 0;
+    const active = this.getActiveAudio();
+    if (active && !active.paused) {
+      this.releaseAudioSocket();
     }
     this.emitUpdate();
   }
 
   unmute() {
     this.muted = false;
-    if (this.audio) {
-      this.audio.volume = this.targetVolume;
-    }
+    if (this.corsAudio) this.corsAudio.volume = this.targetVolume;
+    if (this.fallbackAudio) this.fallbackAudio.volume = this.targetVolume;
     if (this.activePlaying) {
       this.play();
     }
@@ -856,8 +1122,9 @@ class BackgroundAudioManager {
     if (typeof window !== "undefined") {
       localStorage.setItem("rabtv_bg_volume", clamped.toString());
     }
-    if (this.audio && !this.muted) {
-      this.audio.volume = clamped;
+    if (!this.muted) {
+      if (this.corsAudio) this.corsAudio.volume = clamped;
+      if (this.fallbackAudio) this.fallbackAudio.volume = clamped;
     }
     this.emitUpdate();
   }
