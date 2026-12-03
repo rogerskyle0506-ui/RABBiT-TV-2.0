@@ -1,16 +1,28 @@
 // patches/index.tsx
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState, memo } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, memo } from "react";
+import { createPortal } from "react-dom";
 import type { MediaItem } from "@/lib/tmdb-scraper";
 import { scrapeCategoryContent } from "@/lib/tmdb-scraper";
 import {
   CardSize,
   AppTheme,
+  PosterShape,
   getSavedCardSize,
+  saveCardSize,
   getSavedTheme,
   getSavedUserAge,
   isAllowedForAge,
   getPosterDimensions,
+  getHardwareLimits,
+  getReducedMotion,
+  getLargeButtons,
+  getGlowIntensity,
+  getPosterShape,
+  getShowPosterBadges,
+  getClockFormat,
+  getUiClickSounds,
+  playSoftUiClick,
 } from "@/lib/settings";
 import { getRawWatchHistory, isTitleDisliked } from "@/lib/watch-history";
 import { isTitleBroken } from "@/lib/broken-links";
@@ -33,7 +45,6 @@ import {
   type PersonalizedSportAlert,
   type PersonalizedSportsCarouselBundle,
   type SportsOnDemandGenreId,
-  type LiveSportCategoryId,
 } from "@/lib/sports-hub";
 import {
   ADMIN_STORE_UPDATED_EVENT,
@@ -42,7 +53,21 @@ import {
 } from "@/lib/admin-store";
 import { isUserChatLauncherVisible } from "@/lib/chat-moderation";
 import { triggerOpenUserChat } from "@/lib/user-chat-service";
-import React from "react";
+import {
+  getVerifiedPlayableChannels,
+  LIVE_CATALOG_UPDATED_EVENT,
+  type LiveChannel,
+} from "@/lib/live-feed-service";
+import {
+  LIVE_EPG_UPDATED_EVENT,
+  syncLiveEpgGuide,
+  getChannelNowNext,
+  formatEndsAtLabel,
+} from "@/lib/live-epg-service";
+const BUTTON_WRAPPER_URL =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/buttonwrapper.png";
+const REAL_SURPRISE_ME_BTN_URL =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/real_surprisemmebutton.png";
 
 const navTabs = [
   "Home",
@@ -63,6 +88,9 @@ const genreCategories = [
   "Comedy",
   "Sci-Fi",
   "Horror",
+  "Thriller",
+  "Animation",
+  "Documentary",
 ];
 
 const providerCategories = [
@@ -72,6 +100,115 @@ const providerCategories = [
   "Disney+",
 ] as const;
 
+type CatalogSortMode = "featured" | "rating" | "newest" | "az";
+type MoodPresetId =
+  | "none"
+  | "hot"
+  | "top_rated"
+  | "fresh"
+  | "classics"
+  | "feel_good"
+  | "mind_benders";
+
+interface MoodPresetSpec {
+  id: MoodPresetId;
+  label: string;
+  icon: string;
+  description: string;
+  tmdbParams: Record<string, string>;
+}
+
+const MOOD_PRESETS: MoodPresetSpec[] = [
+  {
+    id: "none",
+    label: "Standard Feed",
+    icon: "📺",
+    description: "Your regular catalog view",
+    tmdbParams: {},
+  },
+  {
+    id: "hot",
+    label: "Tonight's Hot",
+    icon: "🔥",
+    description: "Trending crowd-pleasers blowing up right now",
+    tmdbParams: { sort_by: "popularity.desc", "vote_average.gte": "6.5", "vote_count.gte": "150" },
+  },
+  {
+    id: "top_rated",
+    label: "Top Rated 7.5+",
+    icon: "🏆",
+    description: "Critically acclaimed hits rated 7.5 and up",
+    tmdbParams: { sort_by: "vote_average.desc", "vote_average.gte": "7.5", "vote_count.gte": "400" },
+  },
+  {
+    id: "fresh",
+    label: "Fresh Releases",
+    icon: "🆕",
+    description: "Recent releases from the past 2 years",
+    tmdbParams: {
+      sort_by: "primary_release_date.desc",
+      "primary_release_date.gte": `${new Date().getFullYear() - 2}-01-01`,
+      "vote_count.gte": "30",
+    },
+  },
+  {
+    id: "classics",
+    label: "80s & 90s Classics",
+    icon: "📼",
+    description: "Retro legends from 1980–1999",
+    tmdbParams: {
+      sort_by: "popularity.desc",
+      "primary_release_date.gte": "1980-01-01",
+      "primary_release_date.lte": "1999-12-31",
+      "vote_average.gte": "6.8",
+      "vote_count.gte": "250",
+    },
+  },
+  {
+    id: "feel_good",
+    label: "Feel-Good",
+    icon: "🍿",
+    description: "Comedies, adventures & easy-watch favorites",
+    tmdbParams: {
+      with_genres: "35,12,10751",
+      sort_by: "popularity.desc",
+      "vote_average.gte": "6.5",
+      "vote_count.gte": "150",
+    },
+  },
+  {
+    id: "mind_benders",
+    label: "Mind-Benders",
+    icon: "🧠",
+    description: "Sci-fi, mystery & twist-heavy thrillers",
+    tmdbParams: {
+      with_genres: "878,9648,53",
+      sort_by: "vote_average.desc",
+      "vote_average.gte": "7.0",
+      "vote_count.gte": "300",
+    },
+  },
+];
+
+interface MovieNightVibe {
+  id: string;
+  label: string;
+  icon: string;
+  genres: string;
+  tagline: string;
+}
+
+const MOVIE_NIGHT_VIBES: MovieNightVibe[] = [
+  { id: "action", label: "Action & Adrenaline", icon: "💥", genres: "28,12", tagline: "Explosive blockbusters & high-stakes thrills" },
+  { id: "comedy", label: "Laugh Out Loud", icon: "😂", genres: "35", tagline: "Crowd-pleasing comedies & buddy classics" },
+  { id: "horror", label: "Late-Night Chills", icon: "👻", genres: "27,53", tagline: "Edge-of-your-seat scares & suspense" },
+  { id: "scifi", label: "Sci-Fi & Mystery", icon: "🛸", genres: "878,9648", tagline: "Big worlds, plot twists & smart thrillers" },
+  { id: "date", label: "Date Night", icon: "❤️", genres: "10749,18,35", tagline: "Charming romance, sharp drama & feel-good picks" },
+  { id: "family", label: "Family Popcorn", icon: "👪", genres: "10751,16,12", tagline: "All-ages animated & adventure hits" },
+  { id: "crime", label: "Crime & Heists", icon: "🕵️", genres: "80,53", tagline: "Gritty thrillers, mob sagas & clever capers" },
+  { id: "wild", label: "Anything Great", icon: "🎲", genres: "", tagline: "Top-rated crowd-pleasers across every genre" },
+];
+
 const IMG_IDX_PILL_TRACK =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-track-background.jpg";
 const IMG_IDX_PILL_ACTIVE =
@@ -80,6 +217,16 @@ const IMG_IDX_PILL_INACTIVE =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg";
 const IMG_IDX_MOVIE_CLUB_BANNER =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-club-header-panel.jpg";
+const IMG_IDX_TOP_TRAY =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-top-tray-bg.jpg";
+const IMG_IDX_CATALOG_VAULT =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-catalog-vault-bg.jpg";
+const IMG_IDX_BROWSE_SHEET =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-browse-sheet-bg.jpg";
+const IMG_IDX_SECTION_BANNER =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-section-banner.jpg";
+const IMG_IDX_PLAY_BTN =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg";
 
 const PROVIDER_LOGO_CONFIG: {
   id: (typeof providerCategories)[number];
@@ -119,18 +266,96 @@ const PROVIDER_LOGO_CONFIG: {
   },
 ];
 
-const PROVIDER_BAR_STYLES = `
-  :root, html[data-theme="violet"] { --rabtv-idx-plate-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02); }
-  html[data-theme="red"] { --rabtv-idx-plate-filter: hue-rotate(0deg) saturate(1.08) brightness(1.0); }
-  html[data-theme="midnight"] { --rabtv-idx-plate-filter: hue-rotate(-132deg) saturate(1.14) brightness(1.04); }
-  html[data-theme="emerald"] { --rabtv-idx-plate-filter: hue-rotate(154deg) saturate(1.10) brightness(1.02); }
-  html[data-theme="amber"] { --rabtv-idx-plate-filter: hue-rotate(28deg) saturate(1.14) brightness(1.04); }
-  html[data-theme="cyan"] { --rabtv-idx-plate-filter: hue-rotate(-154deg) saturate(1.12) brightness(1.04); }
+const INDEX_OVERHAUL_STYLES = `
+  :root, html[data-theme="violet"] {
+    --rabtv-idx-plate-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02);
+    --idx-bg-base: rgba(9, 7, 18, 0.94);
+    --idx-bg-elevated: rgba(24, 16, 46, 0.88);
+    --idx-bg-recessed: rgba(12, 9, 24, 0.86);
+    --idx-bg-modal: rgba(13, 10, 26, 0.97);
+    --idx-border-subtle: rgba(139, 92, 246, 0.30);
+    --idx-border-accent: rgba(167, 139, 250, 0.60);
+    --idx-border-strong: rgba(196, 181, 253, 0.88);
+    --idx-accent: rgb(167, 139, 250);
+    --idx-accent-grad: linear-gradient(135deg, rgb(124, 58, 237), rgb(147, 51, 234), rgb(79, 70, 229));
+    --idx-glow: 0 0 24px rgba(139, 92, 246, 0.34);
+    --idx-text-accent: rgb(216, 180, 254);
+  }
+  html[data-theme="red"] {
+    --rabtv-idx-plate-filter: hue-rotate(0deg) saturate(1.08) brightness(1.0);
+    --idx-bg-base: rgba(12, 8, 9, 0.94);
+    --idx-bg-elevated: rgba(38, 13, 16, 0.88);
+    --idx-bg-recessed: rgba(18, 9, 11, 0.86);
+    --idx-bg-modal: rgba(18, 9, 11, 0.97);
+    --idx-border-subtle: rgba(239, 68, 68, 0.30);
+    --idx-border-accent: rgba(248, 113, 113, 0.60);
+    --idx-border-strong: rgba(252, 165, 165, 0.88);
+    --idx-accent: rgb(248, 113, 113);
+    --idx-accent-grad: linear-gradient(135deg, rgb(220, 38, 38), rgb(225, 29, 72), rgb(234, 88, 12));
+    --idx-glow: 0 0 24px rgba(239, 68, 68, 0.34);
+    --idx-text-accent: rgb(252, 165, 165);
+  }
+  html[data-theme="midnight"] {
+    --rabtv-idx-plate-filter: hue-rotate(-132deg) saturate(1.14) brightness(1.04);
+    --idx-bg-base: rgba(7, 11, 22, 0.94);
+    --idx-bg-elevated: rgba(15, 28, 56, 0.88);
+    --idx-bg-recessed: rgba(10, 17, 34, 0.86);
+    --idx-bg-modal: rgba(10, 17, 34, 0.97);
+    --idx-border-subtle: rgba(59, 130, 246, 0.32);
+    --idx-border-accent: rgba(56, 189, 248, 0.60);
+    --idx-border-strong: rgba(125, 211, 252, 0.88);
+    --idx-accent: rgb(56, 189, 248);
+    --idx-accent-grad: linear-gradient(135deg, rgb(37, 99, 235), rgb(8, 145, 178), rgb(2, 132, 199));
+    --idx-glow: 0 0 24px rgba(56, 189, 248, 0.34);
+    --idx-text-accent: rgb(125, 211, 252);
+  }
+  html[data-theme="emerald"] {
+    --rabtv-idx-plate-filter: hue-rotate(154deg) saturate(1.10) brightness(1.02);
+    --idx-bg-base: rgba(6, 15, 12, 0.94);
+    --idx-bg-elevated: rgba(12, 40, 31, 0.88);
+    --idx-bg-recessed: rgba(9, 24, 19, 0.86);
+    --idx-bg-modal: rgba(9, 24, 19, 0.97);
+    --idx-border-subtle: rgba(16, 185, 129, 0.32);
+    --idx-border-accent: rgba(52, 211, 153, 0.60);
+    --idx-border-strong: rgba(110, 231, 183, 0.88);
+    --idx-accent: rgb(52, 211, 153);
+    --idx-accent-grad: linear-gradient(135deg, rgb(5, 150, 105), rgb(13, 148, 136), rgb(22, 163, 74));
+    --idx-glow: 0 0 24px rgba(16, 185, 129, 0.34);
+    --idx-text-accent: rgb(110, 231, 183);
+  }
+  html[data-theme="amber"] {
+    --rabtv-idx-plate-filter: hue-rotate(28deg) saturate(1.14) brightness(1.04);
+    --idx-bg-base: rgba(16, 12, 7, 0.94);
+    --idx-bg-elevated: rgba(44, 30, 12, 0.88);
+    --idx-bg-recessed: rgba(24, 17, 8, 0.86);
+    --idx-bg-modal: rgba(24, 17, 8, 0.97);
+    --idx-border-subtle: rgba(245, 158, 11, 0.32);
+    --idx-border-accent: rgba(251, 191, 36, 0.60);
+    --idx-border-strong: rgba(253, 224, 71, 0.88);
+    --idx-accent: rgb(251, 191, 36);
+    --idx-accent-grad: linear-gradient(135deg, rgb(245, 158, 11), rgb(217, 119, 6), rgb(202, 138, 4));
+    --idx-glow: 0 0 24px rgba(245, 158, 11, 0.34);
+    --idx-text-accent: rgb(252, 211, 77);
+  }
+  html[data-theme="cyan"] {
+    --rabtv-idx-plate-filter: hue-rotate(-154deg) saturate(1.12) brightness(1.04);
+    --idx-bg-base: rgba(6, 14, 18, 0.94);
+    --idx-bg-elevated: rgba(12, 36, 46, 0.88);
+    --idx-bg-recessed: rgba(9, 22, 29, 0.86);
+    --idx-bg-modal: rgba(9, 22, 29, 0.97);
+    --idx-border-subtle: rgba(6, 182, 212, 0.32);
+    --idx-border-accent: rgba(34, 211, 238, 0.60);
+    --idx-border-strong: rgba(103, 232, 249, 0.88);
+    --idx-accent: rgb(34, 211, 238);
+    --idx-accent-grad: linear-gradient(135deg, rgb(8, 145, 178), rgb(13, 148, 136), rgb(37, 99, 235));
+    --idx-glow: 0 0 24px rgba(34, 211, 238, 0.34);
+    --idx-text-accent: rgb(103, 232, 249);
+  }
 
   .rabtv-idx-prov-track {
     position: relative;
     overflow: hidden;
-    background-color: rgba(12, 10, 9, 0.88);
+    background-color: var(--idx-bg-recessed);
     contain: layout paint;
   }
   .rabtv-idx-prov-track-bg {
@@ -149,7 +374,7 @@ const PROVIDER_BAR_STYLES = `
   .rabtv-idx-prov-wrap {
     position: relative;
     overflow: hidden;
-    background-color: #0c0a09;
+    background-color: var(--idx-bg-base);
     contain: layout paint;
     transition: transform 220ms ease, opacity 220ms ease, box-shadow 220ms ease;
   }
@@ -161,14 +386,185 @@ const PROVIDER_BAR_STYLES = `
     pointer-events: none;
     z-index: 0;
   }
+
+  /* Armored Theme-Synced Containers for Index Features */
+  .rabtv-idx-tray {
+    position: relative;
+    overflow: hidden;
+    border-radius: 20px;
+    border: 1px solid var(--idx-border-subtle);
+    background: var(--idx-bg-recessed);
+    contain: layout paint;
+  }
+  .rabtv-idx-tray--rich {
+    border-color: transparent;
+    box-shadow: var(--idx-glow);
+  }
+  .rabtv-idx-plate-art {
+    position: absolute;
+    inset: 0;
+    background-size: 100% 100%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    opacity: 0.90;
+    filter: var(--rabtv-idx-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rabtv-idx-plate-scrim {
+    position: absolute;
+    inset: 6px 12px;
+    border-radius: 12px;
+    background: var(--idx-bg-base);
+    opacity: 0.62;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .rabtv-idx-vault {
+    position: relative;
+    overflow: hidden;
+    border-radius: 26px;
+    border: 1.5px solid var(--idx-border-subtle);
+    background: var(--idx-bg-base);
+    contain: layout paint;
+  }
+  .rabtv-idx-vault-art-top {
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    height: min(560px, 100%);
+    background-size: 100% auto;
+    background-position: top center;
+    background-repeat: no-repeat;
+    opacity: 0.65;
+    filter: var(--rabtv-idx-plate-filter);
+    -webkit-mask-image: linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.75) 55%, transparent 100%);
+    mask-image: linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.75) 55%, transparent 100%);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .rabtv-idx-section-hdr {
+    position: relative;
+    width: 100%;
+    min-height: clamp(50px, 11vw, 72px);
+    padding: 10px clamp(20px, 6%, 44px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-radius: 18px;
+    overflow: hidden;
+    background-color: var(--idx-bg-base);
+    border: 1px solid var(--idx-border-subtle);
+    contain: layout paint;
+  }
+  .rabtv-idx-section-hdr-bg {
+    position: absolute;
+    inset: 0;
+    background-size: cover;
+    background-position: right center;
+    opacity: 0.75;
+    filter: var(--rabtv-idx-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+  @media (min-width: 640px) {
+    .rabtv-idx-section-hdr-bg {
+      background-size: 100% 100%;
+      background-position: center center;
+    }
+  }
+  .rabtv-idx-section-hdr-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, var(--idx-bg-base) 0%, var(--idx-bg-recessed) 60%, transparent 100%);
+    pointer-events: none;
+    z-index: 1;
+  }
+  .rabtv-idx-modal {
+    position: relative;
+    overflow: hidden;
+    background: var(--idx-bg-modal);
+    border: 1.5px solid var(--idx-border-strong);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.90), var(--idx-glow);
+    contain: layout paint;
+  }
+  .rabtv-idx-modal-scrim {
+    position: absolute;
+    inset: 12px;
+    border-radius: 18px;
+    background: var(--idx-bg-base);
+    opacity: 0.80;
+    pointer-events: none;
+    z-index: 1;
+  }
 `;
 
+const MY_LIST_STORAGE_KEY = "rabtv_my_list";
+const FAVORITES_STORAGE_KEY = "rabtv_favorites";
+const TMDB_API_KEY = import.meta.env.VITE_TMDB_API_KEY as string;
+const TMDB_BASE_URL = "https://api.themoviedb.org/3/";
+
+function getDetailsSearch(item: MediaItem): { id: string; type: "movie" | "tv" } {
+  const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
+  const type: "movie" | "tv" =
+    item.mediaType === "tv" || String(item.id).toLowerCase().startsWith("tv-")
+      ? "tv"
+      : "movie";
+  return { id: cleanId, type };
+}
+
+function getHeroBackdropUrl(item: MediaItem): string {
+  const anyItem = item as any;
+  const rawBackdrop = anyItem.backdrop || anyItem.backdrop_path || anyItem.backdropPath;
+  if (typeof rawBackdrop === "string" && rawBackdrop.trim()) {
+    if (rawBackdrop.startsWith("http")) return rawBackdrop;
+    return `https://image.tmdb.org/t/p/w1280${rawBackdrop}`;
+  }
+  if (item.image && item.image.includes("/t/p/w500/")) {
+    return item.image.replace("/t/p/w500/", "/t/p/w1280/");
+  }
+  return item.image;
+}
+
+function readStoredList(key: string): MediaItem[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function toggleItemInStorageList(
+  key: string,
+  item: MediaItem
+): { added: boolean; list: MediaItem[] } {
+  const current = readStoredList(key);
+  const targetClean = String(item.id).replace(/^(movie|tv)-/i, "");
+  const exists = current.some(
+    (x) => String(x.id).replace(/^(movie|tv)-/i, "") === targetClean
+  );
+  let next: MediaItem[];
+  if (exists) {
+    next = current.filter(
+      (x) => String(x.id).replace(/^(movie|tv)-/i, "") !== targetClean
+    );
+  } else {
+    next = [item, ...current].slice(0, 150);
+  }
+  try {
+    localStorage.setItem(key, JSON.stringify(next));
+    window.dispatchEvent(new Event("rabtv_catalog_updated"));
+  } catch {
+    // ignore storage quota errors
+  }
+  return { added: !exists, list: next };
+}
+
 /**
- * Centered Provider Logo Switcher:
- * - Renders All Streams (triple logo), Netflix, Prime Video, and Disney+ in
- *   their own separate armored logo wrappers.
- * - Automatically glides the currently selected source to the exact CENTER of
- *   the bar on tap, arrow step, or viewport resize.
+ * Centered Provider Logo Switcher
  */
 const ProviderLogoBar = memo(function ProviderLogoBar({
   activeProvider,
@@ -230,15 +626,13 @@ const ProviderLogoBar = memo(function ProviderLogoBar({
               : "ring-2 ring-violet-400/90 shadow-[0_0_20px_rgba(139,92,246,0.5)]";
 
   return (
-    <div className="rabtv-idx-prov-track w-full max-w-3xl rounded-2xl border border-white/12 px-2 py-2 flex items-center gap-1.5 shadow-xl">
-      <style>{PROVIDER_BAR_STYLES}</style>
+    <div className="rabtv-idx-prov-track w-full max-w-4xl rounded-2xl border border-white/12 px-2 py-2 flex items-center gap-1.5 shadow-xl">
       <div
         className="rabtv-idx-prov-track-bg"
         aria-hidden="true"
         style={{ backgroundImage: `url(${IMG_IDX_PILL_TRACK})` }}
       />
 
-      {/* Previous Source Arrow */}
       <button
         type="button"
         onClick={() => stepProvider(-1)}
@@ -248,12 +642,10 @@ const ProviderLogoBar = memo(function ProviderLogoBar({
         ‹
       </button>
 
-      {/* Auto-Centered Horizontal Logo Strip */}
       <div
         ref={scrollRef}
         className="rabtv-idx-prov-scroll relative z-10 flex-1 min-w-0 flex items-center gap-2.5 sm:gap-3 overflow-x-auto scrollbar-none py-1 px-1"
       >
-        {/* Symmetric side spacers ensure even the 1st & last icon snap to exact center */}
         <div className="shrink-0 w-[34%] sm:w-[38%]" aria-hidden="true" />
 
         {PROVIDER_LOGO_CONFIG.map((prov) => {
@@ -313,7 +705,6 @@ const ProviderLogoBar = memo(function ProviderLogoBar({
         <div className="shrink-0 w-[34%] sm:w-[38%]" aria-hidden="true" />
       </div>
 
-      {/* Next Source Arrow */}
       <button
         type="button"
         onClick={() => stepProvider(1)}
@@ -326,24 +717,15 @@ const ProviderLogoBar = memo(function ProviderLogoBar({
   );
 });
 
-const MY_LIST_STORAGE_KEY = "rabtv_my_list";
-const FAVORITES_STORAGE_KEY = "rabtv_favorites";
-const TMDB_API_KEY = import.meta.env.VITE_TMDB_API_KEY as string;
-const TMDB_BASE_URL = "https://api.themoviedb.org/3/";
-
-function getDetailsSearch(item: MediaItem): { id: string; type: "movie" | "tv" } {
-  const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
-  const type: "movie" | "tv" =
-    item.mediaType === "tv" || String(item.id).toLowerCase().startsWith("tv-")
-      ? "tv"
-      : "movie";
-  return { id: cleanId, type };
-}
-
 export function MediaCard({
   item,
   cardSize: propCardSize,
   appTheme: propAppTheme,
+  inMyList,
+  inFavorites,
+  onQuickToggleList,
+  onQuickToggleFav,
+  onQuickPreview,
 }: {
   item: MediaItem;
   cardSize?: CardSize;
@@ -351,17 +733,23 @@ export function MediaCard({
   posterAppearance?: any;
   posterWidth?: string;
   largeButtons?: boolean;
+  inMyList?: boolean;
+  inFavorites?: boolean;
+  onQuickToggleList?: (item: MediaItem) => void;
+  onQuickToggleFav?: (item: MediaItem) => void;
+  onQuickPreview?: (item: MediaItem) => void;
 }) {
-  const [cardSize, setCardSize] = useState<CardSize>("large");
-  const [appTheme, setAppTheme] = useState<AppTheme>("violet");
+  const [cardSize, setCardSize] = useState<CardSize>(() => getSavedCardSize());
+  const [appTheme, setAppTheme] = useState<AppTheme>(() => getSavedTheme());
+  const [posterShape, setPosterShapeState] = useState<PosterShape>(() => getPosterShape());
+  const [showBadges, setShowBadges] = useState<boolean>(() => getShowPosterBadges());
 
   useEffect(() => {
-    setCardSize(getSavedCardSize());
-    setAppTheme(getSavedTheme());
-
     const handleSettingsUpdate = () => {
       setCardSize(getSavedCardSize());
       setAppTheme(getSavedTheme());
+      setPosterShapeState(getPosterShape());
+      setShowBadges(getShowPosterBadges());
     };
 
     window.addEventListener("rabtv_settings_updated", handleSettingsUpdate);
@@ -369,8 +757,9 @@ export function MediaCard({
       window.removeEventListener("rabtv_settings_updated", handleSettingsUpdate);
   }, []);
 
+  const effectiveTheme = propAppTheme || appTheme;
   const cardThemeStyles = useMemo(() => {
-    switch (appTheme) {
+    switch (effectiveTheme) {
       case "red":
         return {
           bg: "bg-gradient-to-b from-red-950/70 via-zinc-900 to-black",
@@ -409,7 +798,7 @@ export function MediaCard({
           ring: "focus-within:ring-violet-400 focus:ring-violet-400",
         };
     }
-  }, [appTheme]);
+  }, [effectiveTheme]);
 
   const effectiveSize = propCardSize || cardSize;
   const dimensions = getPosterDimensions(effectiveSize);
@@ -419,39 +808,119 @@ export function MediaCard({
     id: detailsSearch.id,
   });
   const cardBrokenFlag = isTitleBroken(detailsSearch.id) || isTitleBroken(item.id);
+  const radiusClass =
+    posterShape === "sharp"
+      ? "rounded-lg"
+      : posterShape === "extra"
+        ? "rounded-[28px]"
+        : "rounded-2xl";
 
   if (effectiveSize === "small") {
     return (
-      <Link
-        to="/details"
-        search={detailsSearch}
-        onClick={() => recordSportsFromTitle(`${item.title} ${item.genre || ""}`, 1.5)}
-        className={`group flex ${dimensions.card} ${cardThemeStyles.bg} border ${cardThemeStyles.border} focus:outline-none focus:ring-4 ${cardThemeStyles.ring} hover:scale-105 overflow-hidden relative rounded-xl transition w-full shadow-lg bg-black`}
+      <div
+        className={`group flex ${dimensions.card} ${cardThemeStyles.bg} border ${cardThemeStyles.border} focus-within:ring-4 ${cardThemeStyles.ring} hover:scale-105 overflow-hidden relative ${radiusClass} transition w-full shadow-lg bg-black`}
       >
-        <img
-          src={item.image}
-          alt={item.title}
-          className="absolute inset-0 h-full w-full object-cover object-center"
-          loading="lazy"
-        />
-        <CoverArtStatusTint
-          mediaKey={cardStatusKey}
-          isBrokenFallback={cardBrokenFlag}
-          compact={true}
-        />
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent p-1.5 text-center z-10">
-          <p className="text-[10px] font-bold text-white truncate px-1 rounded bg-black/60 backdrop-blur-sm border border-white/10">
-            {item.title}
-          </p>
-        </div>
-      </Link>
+        <Link
+          to="/details"
+          search={detailsSearch}
+          onClick={() => recordSportsFromTitle(`${item.title} ${item.genre || ""}`, 1.5)}
+          className="absolute inset-0 z-10 focus:outline-none"
+        >
+          <img
+            src={item.image}
+            alt={item.title}
+            className="absolute inset-0 h-full w-full object-cover object-center"
+            loading="lazy"
+          />
+          <CoverArtStatusTint
+            mediaKey={cardStatusKey}
+            isBrokenFallback={cardBrokenFlag}
+            compact={true}
+          />
+          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent p-1.5 text-center z-10">
+            <p className="text-[10px] font-bold text-white truncate px-1 rounded bg-black/60 border border-white/10">
+              {item.title}
+            </p>
+          </div>
+        </Link>
+        {onQuickPreview && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickPreview(item);
+            }}
+            title="Quick Preview & Trailer"
+            aria-label={`Preview ${item.title}`}
+            className="absolute top-1.5 right-1.5 z-20 h-6 w-6 rounded-full bg-black/80 hover:bg-black border border-white/25 text-[10px] text-white flex items-center justify-center cursor-pointer"
+          >
+            👁
+          </button>
+        )}
+      </div>
     );
   }
 
   return (
     <div
-      className={`group relative flex w-full flex-col overflow-hidden rounded-2xl ${cardThemeStyles.bg} border ${cardThemeStyles.border} shadow-xl transition hover:-translate-y-1 ${cardThemeStyles.ring} ${dimensions.card}`}
+      className={`group relative flex w-full flex-col overflow-hidden ${radiusClass} ${cardThemeStyles.bg} border ${cardThemeStyles.border} shadow-xl transition hover:-translate-y-1 ${cardThemeStyles.ring} ${dimensions.card}`}
     >
+      {/* Interactive Top-Right Quick Actions (+ My List, ★ Fav, 👁 Preview) */}
+      {(onQuickPreview || onQuickToggleList || onQuickToggleFav) && (
+        <div className="absolute top-2 right-2 z-20 flex items-center gap-1">
+          {onQuickToggleList && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuickToggleList(item);
+              }}
+              title={inMyList ? "Remove from Watch Later" : "Save to Watch Later"}
+              aria-label={inMyList ? `Remove ${item.title} from Watch Later` : `Add ${item.title} to Watch Later`}
+              className={`h-7 w-7 rounded-full border text-xs font-black flex items-center justify-center cursor-pointer transition ${
+                inMyList
+                  ? "bg-emerald-600/90 border-emerald-300 text-white"
+                  : "bg-black/75 hover:bg-black border-white/20 text-zinc-200 hover:text-white"
+              }`}
+            >
+              {inMyList ? "✓" : "+"}
+            </button>
+          )}
+          {onQuickToggleFav && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuickToggleFav(item);
+              }}
+              title={inFavorites ? "Remove from Favorites" : "Add to Favorites"}
+              aria-label={inFavorites ? `Unfavorite ${item.title}` : `Favorite ${item.title}`}
+              className={`h-7 w-7 rounded-full border text-xs font-black flex items-center justify-center cursor-pointer transition ${
+                inFavorites
+                  ? "bg-amber-500/90 border-amber-200 text-black"
+                  : "bg-black/75 hover:bg-black border-white/20 text-zinc-200 hover:text-amber-300"
+              }`}
+            >
+              {inFavorites ? "★" : "☆"}
+            </button>
+          )}
+          {onQuickPreview && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuickPreview(item);
+              }}
+              title="Quick Preview & Trailer"
+              aria-label={`Quick preview ${item.title}`}
+              className="h-7 w-7 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs text-white flex items-center justify-center cursor-pointer transition"
+            >
+              👁
+            </button>
+          )}
+        </div>
+      )}
+
       <Link
         to="/details"
         search={detailsSearch}
@@ -469,29 +938,31 @@ export function MediaCard({
           isBrokenFallback={cardBrokenFlag}
           compact={false}
         />
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent p-2.5 z-10">
-          <div className="flex items-center justify-between mb-1">
-            <span className="rounded-full bg-black/60 px-2 py-0.5 text-[9px] uppercase tracking-[0.18em] text-slate-200 truncate max-w-[70%] backdrop-blur-sm border border-white/10">
-              {item.genre ?? "TV"}
-            </span>
-            {item.year ? (
-              <span className="text-[10px] text-slate-300 font-medium">{item.year}</span>
-            ) : null}
-          </div>
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent p-2.5 z-10">
+          {showBadges && (
+            <div className="flex items-center justify-between mb-1">
+              <span className="rounded-full bg-black/65 px-2 py-0.5 text-[9px] uppercase tracking-[0.18em] text-slate-200 truncate max-w-[70%] border border-white/10">
+                {item.genre ?? "TV"}
+              </span>
+              {item.year ? (
+                <span className="text-[10px] text-slate-300 font-medium">{item.year}</span>
+              ) : null}
+            </div>
+          )}
           <h4 className={`font-bold text-white drop-shadow truncate ${dimensions.text}`}>
             {item.title}
           </h4>
-          {item.rating && (
+          {showBadges && item.rating && (
             <p className="mt-0.5 text-xs text-yellow-300 font-semibold drop-shadow">⭐ {item.rating}</p>
           )}
         </div>
       </Link>
 
-      <div className="p-2 bg-black/90 border-t border-white/10 flex items-center justify-between z-20">
+      <div className="p-2 bg-black/90 border-t border-white/10 flex items-center gap-1.5 z-20">
         <Link
           to="/details"
           search={detailsSearch}
-          className={`w-full text-center rounded-full bg-gradient-to-r from-black/80 via-black to-black/80 border border-white/10 py-1 text-[10px] font-bold text-white shadow-inner hover:bg-white/20 transition focus:outline-none focus:ring-2 ${cardThemeStyles.ring}`}
+          className={`flex-1 text-center rounded-full bg-gradient-to-r from-black/80 via-black to-black/80 border border-white/15 py-1 text-[10px] font-bold text-white shadow-inner hover:bg-white/20 transition focus:outline-none focus:ring-2 ${cardThemeStyles.ring}`}
         >
           WATCH →
         </Link>
@@ -501,13 +972,56 @@ export function MediaCard({
 }
 
 const MemoizedMediaCard = memo(
-  function MemoizedMediaCard({ item }: { item: MediaItem }) {
-    return <MediaCard item={item} />;
+  function MemoizedMediaCard({
+    item,
+    cardSize,
+    appTheme,
+    inMyList,
+    inFavorites,
+    onQuickToggleList,
+    onQuickToggleFav,
+    onQuickPreview,
+  }: {
+    item: MediaItem;
+    cardSize: CardSize;
+    appTheme: AppTheme;
+    inMyList: boolean;
+    inFavorites: boolean;
+    onQuickToggleList: (item: MediaItem) => void;
+    onQuickToggleFav: (item: MediaItem) => void;
+    onQuickPreview: (item: MediaItem) => void;
+  }) {
+    return (
+      <MediaCard
+        item={item}
+        cardSize={cardSize}
+        appTheme={appTheme}
+        inMyList={inMyList}
+        inFavorites={inFavorites}
+        onQuickToggleList={onQuickToggleList}
+        onQuickToggleFav={onQuickToggleFav}
+        onQuickPreview={onQuickPreview}
+      />
+    );
   },
-  (prevProps, nextProps) => prevProps.item.id === nextProps.item.id
+  (prev, next) =>
+    prev.item.id === next.item.id &&
+    prev.cardSize === next.cardSize &&
+    prev.appTheme === next.appTheme &&
+    prev.inMyList === next.inMyList &&
+    prev.inFavorites === next.inFavorites
 );
 
 MemoizedMediaCard.displayName = "MemoizedMediaCard";
+
+interface QuickPreviewDetails {
+  runtimeLabel?: string;
+  genres: string[];
+  cast: string[];
+  trailerKey?: string;
+  tagline?: string;
+  overview: string;
+}
 
 export const Route = createFileRoute("/")({
   component: Home,
@@ -537,6 +1051,13 @@ function Home() {
   const [chatVisible, setChatVisible] = useState<boolean>(() =>
     isUserChatLauncherVisible()
   );
+  const [isLowRam, setIsLowRam] = useState<boolean>(
+    () => getHardwareLimits().effectiveMode === "low"
+  );
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => getReducedMotion());
+  const [largeButtons, setLargeButtons] = useState<boolean>(() => getLargeButtons());
+  const [glowOff, setGlowOff] = useState<boolean>(() => getGlowIntensity() === "off");
+  const [clockFormat, setClockFormatState] = useState<"12h" | "24h">(() => getClockFormat());
 
   useEffect(() => {
     if (search.tab && navTabs.includes(search.tab as NavTab)) {
@@ -545,8 +1066,12 @@ function Home() {
   }, [search.tab]);
 
   const [selectedGenre, setSelectedGenre] = useState<string>("Trending");
-  
-  // Independent provider filter state (using separate storage key to prevent global feed conflicts)
+  const [moodPreset, setMoodPreset] = useState<MoodPresetId>("none");
+  const [moodItems, setMoodItems] = useState<MediaItem[]>([]);
+  const [loadingMood, setLoadingMood] = useState<boolean>(false);
+  const [catalogSort, setCatalogSort] = useState<CatalogSortMode>("featured");
+  const [quickFilter, setQuickFilter] = useState<string>("");
+
   const [providerFilter, setProviderFilter] = useState<string>(() => {
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("rabtv_provider_filter") || "All (Default)";
@@ -576,7 +1101,12 @@ function Home() {
     });
   }, [remoteBranding.movieClubEnabled, remoteBranding.liveTvEnabled]);
 
+  const tapClick = () => {
+    if (getUiClickSounds()) playSoftUiClick();
+  };
+
   const handleTabSelect = (tab: NavTab) => {
+    tapClick();
     if (tab === "Live TV & Sports") {
       navigate({ to: "/live-tv" });
       return;
@@ -589,6 +1119,7 @@ function Home() {
   };
 
   const handleProviderSelect = (provider: string) => {
+    tapClick();
     setProviderFilter(provider);
     if (typeof window !== "undefined") {
       localStorage.setItem("rabtv_provider_filter", provider);
@@ -599,15 +1130,27 @@ function Home() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [appTheme, setAppTheme] = useState<AppTheme>("violet");
-  const [userAge, setUserAge] = useState<number>(18);
+  const [appTheme, setAppTheme] = useState<AppTheme>(() => getSavedTheme());
+  const [userAge, setUserAge] = useState<number>(() => getSavedUserAge());
   const [myListSubTab, setMyListSubTab] = useState<"all" | "in_progress" | "mylist" | "favorites">("all");
   const [savedMyList, setSavedMyList] = useState<MediaItem[]>([]);
   const [savedFavorites, setSavedFavorites] = useState<MediaItem[]>([]);
   const [historyItems, setHistoryItems] = useState<MediaItem[]>([]);
   const [suggestedItems, setSuggestedItems] = useState<MediaItem[]>([]);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
+  // Hero Carousel State (Full Cinematic Scale + Auto-Cycle Pause/Resume)
   const [currentHeroIndex, setCurrentHeroIndex] = useState(0);
+  const [heroPaused, setHeroPaused] = useState(false);
+
+  // Live TV Quick-Tune Strip on Home
+  const [livePreviewChannels, setLivePreviewChannels] = useState<LiveChannel[]>(() =>
+    getVerifiedPlayableChannels({ respectKidsMode: true }).slice(0, 6)
+  );
+  const [epgTick, setEpgTick] = useState<number>(() => Date.now());
+
+  // Personalized Sports Carousel & Alerts
   const [sportsCarousel, setSportsCarousel] =
     useState<PersonalizedSportsCarouselBundle>({
       watchedSports: [],
@@ -618,11 +1161,44 @@ function Home() {
   const [activeAlertIndex, setActiveAlertIndex] = useState(0);
   const [affinityTick, setAffinityTick] = useState(0);
 
+  // RESTORED FEATURE 1: Movie Night Planner Modal State
+  const [movieNightOpen, setMovieNightOpen] = useState(false);
+  const [mnVibe, setMnVibe] = useState<string>("action");
+  const [mnRuntime, setMnRuntime] = useState<"any" | "short" | "standard" | "epic">("any");
+  const [mnEra, setMnEra] = useState<"any" | "2020s" | "2010s" | "classic">("any");
+  const [mnMinRating, setMnMinRating] = useState<"6.0" | "7.0" | "7.5">("7.0");
+  const [mnLineup, setMnLineup] = useState<MediaItem[]>([]);
+  const [mnLoading, setMnLoading] = useState(false);
+
+  // RESTORED FEATURE 2: Surprise Me Roulette Modal State
+  const [surpriseOpen, setSurpriseOpen] = useState(false);
+  const [surpriseSpinning, setSurpriseSpinning] = useState(false);
+  const [surprisePick, setSurprisePick] = useState<MediaItem | null>(null);
+  const [surpriseType, setSurpriseType] = useState<"any" | "movie" | "tv">("any");
+
+  // NEW INTERACTIVE FEATURE: Quick-Peek & Trailer Preview Modal State
+  const [previewItem, setPreviewItem] = useState<MediaItem | null>(null);
+  const [previewMeta, setPreviewMeta] = useState<QuickPreviewDetails | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [showTrailerFrame, setShowTrailerFrame] = useState(false);
+
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const [cardSize, setCardSize] = useState<CardSize>("large");
+  const [cardSize, setCardSize] = useState<CardSize>(() => getSavedCardSize());
   const [canScrollDown, setCanScrollDown] = useState(false);
   const [showScrollReminder, setShowScrollReminder] = useState(false);
+
+  const flashToast = useCallback((msg: string) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToastMsg(msg);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const checkVerticalScroll = () => {
@@ -643,7 +1219,7 @@ function Home() {
   }, [items, loading]);
 
   useEffect(() => {
-    let inactivityTimer: NodeJS.Timeout;
+    let inactivityTimer: ReturnType<typeof setTimeout>;
 
     const resetInactivityTimer = () => {
       clearTimeout(inactivityTimer);
@@ -671,10 +1247,10 @@ function Home() {
     };
   }, [canScrollDown]);
 
-  const loadSavedListsAndTheme = () => {
+  const loadSavedListsAndTheme = useCallback(() => {
     try {
-      const listData = JSON.parse(localStorage.getItem(MY_LIST_STORAGE_KEY) || "[]");
-      const favData = JSON.parse(localStorage.getItem(FAVORITES_STORAGE_KEY) || "[]");
+      const listData = readStoredList(MY_LIST_STORAGE_KEY);
+      const favData = readStoredList(FAVORITES_STORAGE_KEY);
 
       const rawHistory = getRawWatchHistory();
       const mappedHistory: MediaItem[] = rawHistory.map((h) => {
@@ -711,19 +1287,22 @@ function Home() {
       setAppTheme(getSavedTheme());
       setCardSize(getSavedCardSize());
       setUserAge(getSavedUserAge());
+      setIsLowRam(getHardwareLimits().effectiveMode === "low");
+      setReducedMotion(getReducedMotion());
+      setLargeButtons(getLargeButtons());
+      setGlowOff(getGlowIntensity() === "off");
+      setClockFormatState(getClockFormat());
       setRemoteBranding(getCachedBrandingConfig());
       setChatVisible(isUserChatLauncherVisible());
     } catch (err) {
       console.error("Error reading saved lists/theme/age", err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void fetchStreamStatusMap(false);
+    void syncLiveEpgGuide(false);
     loadSavedListsAndTheme();
-    const handleSettingsUpdate = () => {
-      loadSavedListsAndTheme();
-    };
 
     const handleGlobalFeedUpdate = (e: Event) => {
       const customEvent = e as CustomEvent;
@@ -732,26 +1311,39 @@ function Home() {
       }
     };
 
+    const refreshLiveStrip = () => {
+      setLivePreviewChannels(
+        getVerifiedPlayableChannels({ respectKidsMode: true }).slice(0, 6)
+      );
+      setEpgTick(Date.now());
+    };
+
     window.addEventListener("rabtv_catalog_updated", loadSavedListsAndTheme);
     window.addEventListener("rabtv_watch_history_updated", loadSavedListsAndTheme);
-    window.addEventListener("rabtv_settings_updated", handleSettingsUpdate);
-    window.addEventListener(ADMIN_STORE_UPDATED_EVENT, handleSettingsUpdate);
+    window.addEventListener("rabtv_settings_updated", loadSavedListsAndTheme);
+    window.addEventListener("rabtv_ram_mode_updated", loadSavedListsAndTheme);
+    window.addEventListener(ADMIN_STORE_UPDATED_EVENT, loadSavedListsAndTheme);
     window.addEventListener("rabtv_global_feed_updated", handleGlobalFeedUpdate as EventListener);
     window.addEventListener("rabtv_broken_links_updated", loadSavedListsAndTheme);
+    window.addEventListener(LIVE_CATALOG_UPDATED_EVENT, refreshLiveStrip);
+    window.addEventListener(LIVE_EPG_UPDATED_EVENT, refreshLiveStrip);
 
     return () => {
       window.removeEventListener("rabtv_catalog_updated", loadSavedListsAndTheme);
       window.removeEventListener("rabtv_watch_history_updated", loadSavedListsAndTheme);
-      window.removeEventListener("rabtv_settings_updated", handleSettingsUpdate);
-      window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, handleSettingsUpdate);
+      window.removeEventListener("rabtv_settings_updated", loadSavedListsAndTheme);
+      window.removeEventListener("rabtv_ram_mode_updated", loadSavedListsAndTheme);
+      window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, loadSavedListsAndTheme);
       window.removeEventListener("rabtv_global_feed_updated", handleGlobalFeedUpdate as EventListener);
       window.removeEventListener("rabtv_broken_links_updated", loadSavedListsAndTheme);
+      window.removeEventListener(LIVE_CATALOG_UPDATED_EVENT, refreshLiveStrip);
+      window.removeEventListener(LIVE_EPG_UPDATED_EVENT, refreshLiveStrip);
     };
-  }, []);
+  }, [loadSavedListsAndTheme]);
 
   useEffect(() => {
     setPage(1);
-  }, [activeTab, selectedGenre, globalFeedOverride, providerFilter]);
+  }, [activeTab, selectedGenre, globalFeedOverride, providerFilter, moodPreset]);
 
   useEffect(() => {
     const onAffinity = () => setAffinityTick((t) => t + 1);
@@ -763,7 +1355,21 @@ function Home() {
     };
   }, []);
 
-  // Load Personalized Sports Carousel Slots & Live/Tonight Game Alerts strictly for watched sports
+  // Escape closes any open interactive modal cleanly
+  useEffect(() => {
+    if (!movieNightOpen && !surpriseOpen && !previewItem) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (previewItem) setPreviewItem(null);
+        else if (surpriseOpen) setSurpriseOpen(false);
+        else if (movieNightOpen) setMovieNightOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [movieNightOpen, surpriseOpen, previewItem]);
+
+  // Personalized Sports Carousel & Alerts
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
@@ -802,6 +1408,7 @@ function Home() {
     };
   }, [affinityTick]);
 
+  // Standard Catalog Loader
   useEffect(() => {
     let active = true;
 
@@ -820,9 +1427,6 @@ function Home() {
       const scraperCategory = activeTab === "TV Shows" ? "Series" : activeTab;
       const activeGlobalFeed =
         globalFeedOverride && globalFeedOverride !== "All (Default)" ? globalFeedOverride : undefined;
-      
-      // Triple-source ("All (Default)") selects ALL on-demand media across every source,
-      // letting Active Tab, Genre, and Global Region/Language filters narrow results further.
       const effectiveSubFeed =
         providerFilter && providerFilter !== "All (Default)" ? providerFilter : activeGlobalFeed;
 
@@ -853,12 +1457,86 @@ function Home() {
     };
   }, [activeTab, page, selectedGenre, globalFeedOverride, providerFilter]);
 
+  // Interactive Mood Preset Loader (Discover by Mood/Era directly on Index!)
+  useEffect(() => {
+    if (moodPreset === "none" || !TMDB_API_KEY) {
+      setMoodItems([]);
+      setLoadingMood(false);
+      return;
+    }
+    const spec = MOOD_PRESETS.find((m) => m.id === moodPreset);
+    if (!spec) return;
+
+    let active = true;
+    setLoadingMood(true);
+
+    const mediaEndpoint = activeTab === "TV Shows" ? "discover/tv" : "discover/movie";
+    const qs = new URLSearchParams({
+      api_key: TMDB_API_KEY,
+      language: "en-US",
+      include_adult: "false",
+      page: String(page),
+      ...spec.tmdbParams,
+    });
+    if (mediaEndpoint === "discover/tv" && qs.has("primary_release_date.gte")) {
+      qs.set("first_air_date.gte", qs.get("primary_release_date.gte")!);
+      qs.delete("primary_release_date.gte");
+    }
+    if (mediaEndpoint === "discover/tv" && qs.has("primary_release_date.lte")) {
+      qs.set("first_air_date.lte", qs.get("primary_release_date.lte")!);
+      qs.delete("primary_release_date.lte");
+    }
+    if (mediaEndpoint === "discover/tv" && qs.get("sort_by") === "primary_release_date.desc") {
+      qs.set("sort_by", "first_air_date.desc");
+    }
+
+    fetch(`${TMDB_BASE_URL}${mediaEndpoint}?${qs.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.results) return;
+        const mType: "movie" | "tv" = mediaEndpoint === "discover/tv" ? "tv" : "movie";
+        const mapped: MediaItem[] = [];
+        for (const row of data.results) {
+          if (!row?.id || !row?.poster_path) continue;
+          const title = row.title || row.name;
+          if (!title) continue;
+          mapped.push({
+            id: `${mType}-${row.id}`,
+            title,
+            description: row.overview || "",
+            image: `https://image.tmdb.org/t/p/w500${row.poster_path}`,
+            backdrop: row.backdrop_path
+              ? `https://image.tmdb.org/t/p/w1280${row.backdrop_path}`
+              : undefined,
+            href: `/details?id=${row.id}&type=${mType}`,
+            genre: spec.label,
+            year: (row.release_date || row.first_air_date || "").slice(0, 4),
+            rating: row.vote_average ? Number(row.vote_average).toFixed(1) : undefined,
+            mediaType: mType,
+            releaseDate: row.release_date || row.first_air_date,
+          } as MediaItem);
+        }
+        setMoodItems(mapped);
+        setTotalPages(Math.min(20, Number(data.total_pages) || 1));
+      })
+      .catch(() => {
+        if (active) setMoodItems([]);
+      })
+      .finally(() => {
+        if (active) setLoadingMood(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [moodPreset, activeTab, page]);
+
+  // Smart Suggestions for My List
   useEffect(() => {
     let active = true;
     async function fetchSmartSuggestions() {
-      if (activeTab !== "My List") return;
+      if (activeTab !== "My List" || !TMDB_API_KEY) return;
       try {
-        const apiKey = TMDB_API_KEY;
         const seedItems = [
           ...savedFavorites,
           ...savedMyList,
@@ -880,15 +1558,14 @@ function Home() {
 
         let targetGenreIds: number[] = [28, 12];
         if (totalGenresLogged > 0) {
-          const sortedGenres = Object.entries(genreCounts)
+          targetGenreIds = Object.entries(genreCounts)
             .sort((a, b) => b[1] - a[1])
-            .map(([id]) => Number(id));
-          targetGenreIds = sortedGenres.slice(0, 3);
+            .map(([id]) => Number(id))
+            .slice(0, 3);
         }
 
-        const genreQueryParam = targetGenreIds.join(",");
         const res = await fetch(
-          `${TMDB_BASE_URL}discover/movie?api_key=${apiKey}&with_genres=${genreQueryParam}&sort_by=popularity.desc&vote_average.gte=6.0&page=1`
+          `${TMDB_BASE_URL}discover/movie?api_key=${TMDB_API_KEY}&with_genres=${targetGenreIds.join(",")}&sort_by=popularity.desc&vote_average.gte=6.0&page=1`
         );
         const data = await res.json();
         const pool: MediaItem[] = [];
@@ -897,7 +1574,6 @@ function Home() {
           const tmdbId = String(item.id);
           const title = item.title || item.name;
           if (!title || !item.poster_path) continue;
-
           if (
             isTitleDisliked(tmdbId) ||
             isTitleDisliked(`movie-${tmdbId}`) ||
@@ -948,6 +1624,310 @@ function Home() {
     };
   }, [activeTab, savedFavorites, savedMyList, historyItems, userAge]);
 
+  // Fast O(1) saved-state lookup sets for instant card badge sync
+  const myListIdSet = useMemo(
+    () => new Set(savedMyList.map((x) => String(x.id).replace(/^(movie|tv)-/i, ""))),
+    [savedMyList]
+  );
+  const favIdSet = useMemo(
+    () => new Set(savedFavorites.map((x) => String(x.id).replace(/^(movie|tv)-/i, ""))),
+    [savedFavorites]
+  );
+  const watchedIdSet = useMemo(
+    () => new Set(historyItems.map((h) => String((h as any).mediaId ?? h.id).replace(/^(movie|tv)-/i, ""))),
+    [historyItems]
+  );
+
+  const handleQuickToggleList = useCallback(
+    (item: MediaItem) => {
+      tapClick();
+      const res = toggleItemInStorageList(MY_LIST_STORAGE_KEY, item);
+      setSavedMyList(res.list);
+      flashToast(
+        res.added
+          ? `🔖 Saved "${item.title}" to Watch Later!`
+          : `Removed "${item.title}" from Watch Later.`
+      );
+    },
+    [flashToast]
+  );
+
+  const handleQuickToggleFav = useCallback(
+    (item: MediaItem) => {
+      tapClick();
+      const res = toggleItemInStorageList(FAVORITES_STORAGE_KEY, item);
+      setSavedFavorites(res.list);
+      flashToast(
+        res.added
+          ? `⭐ Added "${item.title}" to Favorites!`
+          : `Removed "${item.title}" from Favorites.`
+      );
+    },
+    [flashToast]
+  );
+
+  // Quick-Peek & Official Trailer Modal Loader
+  const handleOpenQuickPreview = useCallback((item: MediaItem) => {
+    tapClick();
+    setPreviewItem(item);
+    setPreviewMeta(null);
+    setShowTrailerFrame(false);
+    setLoadingPreview(true);
+
+    const { id, type } = getDetailsSearch(item);
+    if (!TMDB_API_KEY || !id) {
+      setPreviewMeta({
+        genres: item.genre ? [item.genre] : [],
+        cast: [],
+        overview: item.description || "Open full details to watch or explore cast & episodes.",
+      });
+      setLoadingPreview(false);
+      return;
+    }
+
+    fetch(
+      `${TMDB_BASE_URL}${type}/${encodeURIComponent(id)}?api_key=${TMDB_API_KEY}&append_to_response=videos,credits`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data) {
+          setPreviewMeta({
+            genres: item.genre ? [item.genre] : [],
+            cast: [],
+            overview: item.description || "",
+          });
+          return;
+        }
+        const vids: any[] = Array.isArray(data.videos?.results) ? data.videos.results : [];
+        const trailer =
+          vids.find((v) => v.site === "YouTube" && v.type === "Trailer" && v.official) ||
+          vids.find((v) => v.site === "YouTube" && v.type === "Trailer") ||
+          vids.find((v) => v.site === "YouTube");
+
+        const mins = Number(data.runtime || data.episode_run_time?.[0] || 0);
+        const runtimeLabel =
+          mins > 0
+            ? mins >= 60
+              ? `${Math.floor(mins / 60)}h ${mins % 60}m`
+              : `${mins}m`
+            : data.number_of_seasons
+              ? `${data.number_of_seasons} Season${data.number_of_seasons === 1 ? "" : "s"}`
+              : undefined;
+
+        setPreviewMeta({
+          runtimeLabel,
+          genres: Array.isArray(data.genres)
+            ? data.genres.map((g: any) => String(g.name)).slice(0, 4)
+            : [],
+          cast: Array.isArray(data.credits?.cast)
+            ? data.credits.cast.slice(0, 5).map((c: any) => String(c.name))
+            : [],
+          trailerKey: trailer?.key ? String(trailer.key) : undefined,
+          tagline: data.tagline ? String(data.tagline) : undefined,
+          overview: String(data.overview || item.description || ""),
+        });
+      })
+      .catch(() => {
+        setPreviewMeta({
+          genres: item.genre ? [item.genre] : [],
+          cast: [],
+          overview: item.description || "",
+        });
+      })
+      .finally(() => setLoadingPreview(false));
+  }, []);
+
+  // RESTORED FEATURE 1: Movie Night Curated 3-Title Lineup Generator
+  const rollMovieNightLineup = useCallback(
+    async (
+      vibeId = mnVibe,
+      runtime = mnRuntime,
+      era = mnEra,
+      minRating = mnMinRating
+    ) => {
+      setMnLoading(true);
+      const vibe = MOVIE_NIGHT_VIBES.find((v) => v.id === vibeId) || MOVIE_NIGHT_VIBES[0];
+
+      try {
+        if (!TMDB_API_KEY) {
+          const fallback = items
+            .filter((x) => !isTitleDisliked(x.id) && !isTitleBroken(x.id))
+            .sort(() => Math.random() - 0.5)
+            .slice(0, 3);
+          setMnLineup(fallback);
+          return;
+        }
+
+        const randPage = Math.floor(Math.random() * 4) + 1;
+        const qs = new URLSearchParams({
+          api_key: TMDB_API_KEY,
+          language: "en-US",
+          include_adult: "false",
+          sort_by: "popularity.desc",
+          "vote_average.gte": minRating,
+          "vote_count.gte": "120",
+          page: String(randPage),
+        });
+        if (vibe.genres) qs.set("with_genres", vibe.genres);
+        if (runtime === "short") qs.set("with_runtime.lte", "100");
+        else if (runtime === "standard") {
+          qs.set("with_runtime.gte", "95");
+          qs.set("with_runtime.lte", "130");
+        } else if (runtime === "epic") qs.set("with_runtime.gte", "130");
+
+        if (era === "2020s") qs.set("primary_release_date.gte", "2020-01-01");
+        else if (era === "2010s") {
+          qs.set("primary_release_date.gte", "2010-01-01");
+          qs.set("primary_release_date.lte", "2019-12-31");
+        } else if (era === "classic") {
+          qs.set("primary_release_date.gte", "1975-01-01");
+          qs.set("primary_release_date.lte", "2005-12-31");
+        }
+        if (userAge < 13) {
+          qs.set("certification_country", "US");
+          qs.set("certification.lte", "PG");
+        }
+
+        const res = await fetch(`${TMDB_BASE_URL}discover/movie?${qs.toString()}`);
+        const data = await res.json();
+        const raw: any[] = Array.isArray(data?.results) ? data.results : [];
+        const cleanPool: MediaItem[] = [];
+
+        for (const r of raw) {
+          if (!r?.id || !r?.poster_path || !r?.title) continue;
+          const sid = String(r.id);
+          if (
+            watchedIdSet.has(sid) ||
+            isTitleDisliked(sid) ||
+            isTitleDisliked(`movie-${sid}`) ||
+            isTitleBroken(sid) ||
+            isTitleBroken(`movie-${sid}`)
+          ) {
+            continue;
+          }
+          cleanPool.push({
+            id: `movie-${sid}`,
+            title: String(r.title),
+            description: String(r.overview || ""),
+            image: `https://image.tmdb.org/t/p/w500${r.poster_path}`,
+            backdrop: r.backdrop_path
+              ? `https://image.tmdb.org/t/p/w1280${r.backdrop_path}`
+              : undefined,
+            href: `/details?id=${sid}&type=movie`,
+            genre: vibe.label,
+            year: String(r.release_date || "").slice(0, 4),
+            rating: r.vote_average ? Number(r.vote_average).toFixed(1) : undefined,
+            mediaType: "movie",
+            releaseDate: r.release_date,
+          } as MediaItem);
+        }
+
+        const shuffled = cleanPool.sort(() => Math.random() - 0.5).slice(0, 3);
+        setMnLineup(
+          shuffled.length > 0
+            ? shuffled
+            : items.slice(0, 3)
+        );
+      } catch {
+        setMnLineup(items.slice(0, 3));
+      } finally {
+        setMnLoading(false);
+      }
+    },
+    [mnVibe, mnRuntime, mnEra, mnMinRating, items, userAge, watchedIdSet]
+  );
+
+  const openMovieNightModal = () => {
+    tapClick();
+    setMovieNightOpen(true);
+    if (mnLineup.length === 0) {
+      void rollMovieNightLineup();
+    }
+  };
+
+  // RESTORED FEATURE 2: Surprise Me Roulette Spinner
+  const spinSurpriseMe = useCallback(
+    async (kind: "any" | "movie" | "tv" = surpriseType) => {
+      tapClick();
+      setSurpriseOpen(true);
+      setSurpriseSpinning(true);
+
+      try {
+        const pool: MediaItem[] = [];
+
+        if (TMDB_API_KEY) {
+          const targetKind =
+            kind === "any" ? (Math.random() > 0.35 ? "movie" : "tv") : kind;
+          const randPage = Math.floor(Math.random() * 8) + 1;
+          const qs = new URLSearchParams({
+            api_key: TMDB_API_KEY,
+            language: "en-US",
+            include_adult: "false",
+            sort_by: "popularity.desc",
+            "vote_average.gte": "6.7",
+            "vote_count.gte": "150",
+            page: String(randPage),
+          });
+          if (userAge < 13 && targetKind === "movie") {
+            qs.set("certification_country", "US");
+            qs.set("certification.lte", "PG");
+          }
+          const res = await fetch(`${TMDB_BASE_URL}discover/${targetKind}?${qs.toString()}`);
+          const data = await res.json();
+          for (const r of data?.results || []) {
+            if (!r?.id || !r?.poster_path) continue;
+            const title = r.title || r.name;
+            if (!title) continue;
+            const sid = String(r.id);
+            if (
+              watchedIdSet.has(sid) ||
+              isTitleDisliked(sid) ||
+              isTitleBroken(sid)
+            ) {
+              continue;
+            }
+            pool.push({
+              id: `${targetKind}-${sid}`,
+              title: String(title),
+              description: String(r.overview || ""),
+              image: `https://image.tmdb.org/t/p/w500${r.poster_path}`,
+              backdrop: r.backdrop_path
+                ? `https://image.tmdb.org/t/p/w1280${r.backdrop_path}`
+                : undefined,
+              href: `/details?id=${sid}&type=${targetKind}`,
+              genre: targetKind === "tv" ? "TV SERIES" : "SURPRISE PICK",
+              year: String(r.release_date || r.first_air_date || "").slice(0, 4),
+              rating: r.vote_average ? Number(r.vote_average).toFixed(1) : undefined,
+              mediaType: targetKind,
+              releaseDate: r.release_date || r.first_air_date,
+            } as MediaItem);
+          }
+        }
+
+        const usable =
+          pool.length > 0
+            ? pool
+            : items.filter((i) => !isTitleDisliked(i.id) && !isTitleBroken(i.id));
+
+        const chosen =
+          usable.length > 0
+            ? usable[Math.floor(Math.random() * usable.length)]
+            : null;
+
+        if (!isLowRam && !reducedMotion) {
+          await new Promise((r) => setTimeout(r, 340));
+        }
+        setSurprisePick(chosen);
+      } catch {
+        const fallback = items[Math.floor(Math.random() * Math.max(1, items.length))] || null;
+        setSurprisePick(fallback);
+      } finally {
+        setSurpriseSpinning(false);
+      }
+    },
+    [surpriseType, items, userAge, watchedIdSet, isLowRam, reducedMotion]
+  );
+
   const inProgressHistory = useMemo(
     () => historyItems.filter((i: any) => !i.confirmedCompleted && (i.progressPercent ?? 0) < 100),
     [historyItems]
@@ -980,20 +1960,23 @@ function Home() {
 
       const normalizedTitle = (item.title ?? "").trim().toLowerCase();
       const uniqueKey = normalizedTitle || String(item.id);
-
-      if (!map.has(uniqueKey)) {
-        map.set(uniqueKey, item);
-      }
+      if (!map.has(uniqueKey)) map.set(uniqueKey, item);
     }
     return Array.from(map.values());
   }, [myListSubTab, savedMyList, savedFavorites, inProgressHistory, userAge]);
 
   const filteredItems = useMemo(() => {
-    const baseList = activeTab === "My List" ? savedCatalogItems : items;
+    const baseList =
+      activeTab === "My List"
+        ? savedCatalogItems
+        : moodPreset !== "none" && moodItems.length > 0
+          ? moodItems
+          : items;
     const now = Date.now();
     const oneWeekMs = 7 * 24 * 60 * 60 * 1000;
+    const q = quickFilter.trim().toLowerCase();
 
-    return baseList.filter((item) => {
+    const clean = baseList.filter((item) => {
       if (isTitleDisliked(item.id) || isTitleBroken(item.id)) return false;
       if (!isAllowedForAge((item as any).certification, item.genre, userAge)) return false;
 
@@ -1005,27 +1988,47 @@ function Home() {
         }
       }
 
+      if (q) {
+        const hay = `${item.title || ""} ${item.genre || ""} ${item.year || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+
       return true;
     });
-  }, [items, activeTab, savedCatalogItems, userAge]);
+
+    if (catalogSort === "rating") {
+      return [...clean].sort(
+        (a, b) => parseFloat(b.rating || "0") - parseFloat(a.rating || "0")
+      );
+    }
+    if (catalogSort === "newest") {
+      return [...clean].sort(
+        (a, b) => parseInt(b.year || "0", 10) - parseInt(a.year || "0", 10)
+      );
+    }
+    if (catalogSort === "az") {
+      return [...clean].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    return clean;
+  }, [items, moodPreset, moodItems, activeTab, savedCatalogItems, userAge, quickFilter, catalogSort]);
 
   const heroSourceList = useMemo(() => {
     if (activeTab === "My List") {
       return suggestedItems.length > 0 ? suggestedItems : savedCatalogItems;
     }
+    if (moodPreset !== "none" && moodItems.length > 0) {
+      return moodItems;
+    }
     return items;
-  }, [activeTab, suggestedItems, savedCatalogItems, items]);
+  }, [activeTab, suggestedItems, savedCatalogItems, moodPreset, moodItems, items]);
 
   const heroItems = useMemo(() => {
-    const watchedIds = new Set(
-      historyItems.map((h) => String(h.mediaId ?? h.id).replace(/^(movie|tv)-/i, ""))
-    );
     const now = Date.now();
     const oneWeekMs = 7 * 24 * 60 * 60 * 1000;
 
     return heroSourceList.filter((item) => {
       const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
-      if (watchedIds.has(cleanId)) return false;
+      if (watchedIdSet.has(cleanId)) return false;
       if (isTitleDisliked(item.id) || isTitleDisliked(cleanId)) return false;
 
       const releaseDateStr = (item as any).releaseDate || (item as any).release_date || (item as any).first_air_date;
@@ -1035,10 +2038,9 @@ function Home() {
           return false;
         }
       }
-
       return true;
     });
-  }, [heroSourceList, historyItems]);
+  }, [heroSourceList, watchedIdSet]);
 
   type HeroCarouselSlide =
     | { kind: "media"; key: string; item: MediaItem }
@@ -1072,7 +2074,6 @@ function Home() {
       item,
     }));
 
-    // On the Sports On Demand tab, showcase live + on-demand sports in the carousel
     if (activeTab === "Sports On Demand") {
       const combinedSports: HeroCarouselSlide[] = [];
       const maxLen = Math.max(liveSlides.length, odSlides.length);
@@ -1083,7 +2084,6 @@ function Home() {
       return combinedSports.length > 0 ? combinedSports : mediaSlides;
     }
 
-    // On Home & other tabs, inject ONLY the user's watched sports into extra carousel slots!
     if (liveSlides.length === 0 && odSlides.length === 0) {
       return mediaSlides;
     }
@@ -1095,7 +2095,6 @@ function Home() {
       if (odSlides[i]) extraSports.push(odSlides[i]);
     }
 
-    // Interleave a personalized sport slot every 2 regular media slides (plus slot #1 if a watched sport is LIVE right now!)
     const interleaved: HeroCarouselSlide[] = [];
     let sportCursor = 0;
 
@@ -1119,17 +2118,17 @@ function Home() {
 
   useEffect(() => {
     setCurrentHeroIndex(0);
-  }, [carouselSlides.length, activeTab]);
+  }, [carouselSlides.length, activeTab, moodPreset]);
 
   useEffect(() => {
-    if (carouselSlides.length <= 1) return;
+    if (carouselSlides.length <= 1 || heroPaused || reducedMotion) return;
 
     const interval = setInterval(() => {
       setCurrentHeroIndex((prevIndex) => (prevIndex + 1) % carouselSlides.length);
-    }, 5500);
+    }, 6000);
 
     return () => clearInterval(interval);
-  }, [carouselSlides.length]);
+  }, [carouselSlides.length, heroPaused, reducedMotion]);
 
   const gridColsClass = useMemo(() => {
     if (cardSize === "small") {
@@ -1149,7 +2148,7 @@ function Home() {
         btnActive:
           "bg-gradient-to-r from-violet-600 via-purple-600 to-indigo-600 text-white shadow-lg shadow-violet-600/30",
         accentText: "text-violet-300",
-        borderGlow: "border-violet-500/30",
+        borderGlow: "border-violet-500/35",
       },
       red: {
         bg: "bg-gradient-to-br from-zinc-950/70 via-red-950/35 to-black/80",
@@ -1157,7 +2156,7 @@ function Home() {
         btnActive:
           "bg-gradient-to-r from-red-600 via-rose-600 to-orange-600 text-white shadow-lg shadow-red-600/30",
         accentText: "text-red-400",
-        borderGlow: "border-red-500/30",
+        borderGlow: "border-red-500/35",
       },
       midnight: {
         bg: "bg-gradient-to-br from-slate-950/70 via-blue-950/35 to-slate-950/80",
@@ -1165,7 +2164,7 @@ function Home() {
         btnActive:
           "bg-gradient-to-r from-blue-600 via-cyan-600 to-sky-600 text-white shadow-lg shadow-blue-600/30",
         accentText: "text-sky-300",
-        borderGlow: "border-sky-500/30",
+        borderGlow: "border-sky-500/35",
       },
       emerald: {
         bg: "bg-gradient-to-br from-slate-950/70 via-emerald-950/35 to-slate-950/80",
@@ -1173,7 +2172,7 @@ function Home() {
         btnActive:
           "bg-gradient-to-r from-emerald-600 via-teal-600 to-green-600 text-white shadow-lg shadow-emerald-600/30",
         accentText: "text-emerald-300",
-        borderGlow: "border-emerald-500/30",
+        borderGlow: "border-emerald-500/35",
       },
       amber: {
         bg: "bg-gradient-to-br from-stone-950/70 via-yellow-950/35 to-neutral-950/80",
@@ -1181,7 +2180,7 @@ function Home() {
         btnActive:
           "bg-gradient-to-r from-amber-500 via-amber-600 to-yellow-600 text-white shadow-lg shadow-amber-600/30",
         accentText: "text-amber-300",
-        borderGlow: "border-amber-500/30",
+        borderGlow: "border-amber-500/35",
       },
       cyan: {
         bg: "bg-gradient-to-br from-slate-950/70 via-cyan-950/35 to-slate-950/80",
@@ -1189,7 +2188,7 @@ function Home() {
         btnActive:
           "bg-gradient-to-r from-cyan-600 via-teal-600 to-blue-600 text-white shadow-lg shadow-cyan-600/30",
         accentText: "text-cyan-300",
-        borderGlow: "border-cyan-500/30",
+        borderGlow: "border-cyan-500/35",
       },
     }[appTheme] ?? {
       bg: "bg-gradient-to-br from-slate-950/70 via-purple-950/35 to-slate-950/80",
@@ -1197,7 +2196,7 @@ function Home() {
       btnActive:
         "bg-gradient-to-r from-violet-600 via-purple-600 to-indigo-600 text-white shadow-lg shadow-violet-600/30",
       accentText: "text-violet-300",
-      borderGlow: "border-violet-500/30",
+      borderGlow: "border-violet-500/35",
     };
 
   const getPrimaryBgColor = (theme: AppTheme) => {
@@ -1236,6 +2235,13 @@ function Home() {
     }
   };
 
+  const handleCardSizeSwitch = (sz: CardSize) => {
+    tapClick();
+    saveCardSize(sz);
+    setCardSize(sz);
+    window.dispatchEvent(new Event("rabtv_settings_updated"));
+  };
+
   const safeHeroIndex =
     carouselSlides.length > 0 ? currentHeroIndex % carouselSlides.length : 0;
   const activeSlide = carouselSlides.length > 0 ? carouselSlides[safeHeroIndex] : null;
@@ -1249,9 +2255,11 @@ function Home() {
 
   return (
     <main className={`min-h-screen ${themeStyles.bg} text-slate-100 transition-colors duration-300 pb-20 relative`}>
+      <style>{INDEX_OVERHAUL_STYLES}</style>
       <AppWallpaper />
       <div className="relative z-10">
-        <div className="sticky top-0 z-30 mb-4 mt-2 px-3 py-2.5 bg-black/70 backdrop-blur-xl border-b border-white/10 shadow-lg">
+        {/* Sticky Navigation Pill Bar */}
+        <div className="sticky top-0 z-30 mb-4 mt-2 px-3 py-2.5 bg-black/75 backdrop-blur-xl border-b border-white/10 shadow-lg">
           <div className="mx-auto flex max-w-7xl items-center justify-center text-center">
             <div className="w-full flex justify-center">
               <ScrollPillBar
@@ -1265,11 +2273,18 @@ function Home() {
           </div>
         </div>
 
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 overflow-x-hidden flex flex-col items-center">
-          {/* PERSONALIZED LIVE & UPCOMING SPORTS ALERT BANNER (Only for Sports This Viewer Watches!) */}
+        {/* Floating Quick Action Toast */}
+        {toastMsg && (
+          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-2xl border border-white/25 bg-black/92 px-4 py-2.5 text-xs font-black text-white shadow-2xl">
+            {toastMsg}
+          </div>
+        )}
+
+        <div className="mx-auto max-w-7xl px-3 sm:px-6 overflow-x-hidden flex flex-col items-center space-y-5">
+          {/* PERSONALIZED LIVE & UPCOMING SPORTS ALERT BANNER */}
           {activeAlert && (activeTab === "Home" || activeTab === "Sports On Demand") && (
             <div
-              className={`mb-3.5 w-full max-w-5xl rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xl ${
+              className={`w-full rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xl ${
                 activeAlert.isLiveNow
                   ? "bg-gradient-to-r from-red-950/92 via-zinc-950/92 to-amber-950/85 border-red-400/70"
                   : "bg-gradient-to-r from-zinc-950/92 via-slate-950/90 to-cyan-950/85 border-amber-400/55"
@@ -1317,7 +2332,7 @@ function Home() {
                       : themeStyles.btnActive
                   }`}
                 >
-                  {activeAlert.isLiveNow ? "▶ Watch Live" : "📡 View Stream"}
+                  {activeAlert.isLiveNow ? "▶ Watch Live" : "📡 View Game"}
                 </button>
                 {sportAlerts.length > 1 && (
                   <button
@@ -1343,26 +2358,23 @@ function Home() {
             </div>
           )}
 
-          {/* EXPANDED PERSONALIZED HERO CAROUSEL (Standard Titles + Watched Live Games + Watched Sports On Demand) */}
+          {/* ====================================================================
+              RESTORED FULL-SCALE CINEMATIC HERO BANNER (Full max-w-7xl + Tall Theater Stage!)
+              ==================================================================== */}
           {activeSlide ? (
-            <div className="relative mb-4 w-full max-w-5xl">
+            <div className="relative w-full">
               {activeSlide.kind === "media" ? (
-                <Link
-                  to="/details"
-                  search={getDetailsSearch(activeSlide.item)}
-                  onClick={() =>
-                    recordSportsFromTitle(
-                      `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
-                      1.5
-                    )
-                  }
-                  className={`w-full overflow-hidden rounded-[24px] border ${themeStyles.borderGlow} bg-gradient-to-br ${themeStyles.cardGradient} shadow-2xl relative h-[320px] sm:h-[360px] flex flex-col group focus:outline-none focus:ring-4 ${themeStyles.borderGlow}`}
+                <div
+                  className={`w-full overflow-hidden rounded-[26px] border-2 ${themeStyles.borderGlow} bg-gradient-to-br ${themeStyles.cardGradient} ${
+                    glowOff ? "shadow-xl" : "shadow-[0_24px_70px_rgba(0,0,0,0.9)]"
+                  } relative h-[410px] sm:h-[490px] lg:h-[550px] flex flex-col justify-end group`}
                 >
+                  {/* Full-Bleed Crisp Hero Backdrop */}
                   <div className="absolute inset-0 w-full h-full overflow-hidden bg-black">
                     <img
-                      src={activeSlide.item.image}
+                      src={getHeroBackdropUrl(activeSlide.item)}
                       alt={activeSlide.item.title}
-                      className="absolute inset-0 h-full w-full object-fill object-center opacity-95 transition duration-500 group-hover:scale-105"
+                      className="absolute inset-0 h-full w-full object-cover object-center opacity-95 transition duration-700 group-hover:scale-[1.03]"
                     />
                     <CoverArtStatusTint
                       mediaKey={buildStreamStatusKey({
@@ -1372,41 +2384,86 @@ function Home() {
                       isBrokenFallback={isTitleBroken(activeSlide.item.id)}
                       showPill={true}
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#050b16]/90 via-black/30 to-transparent"></div>
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/15" />
+                    <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/25 to-transparent" />
                   </div>
 
-                  <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4 flex flex-col justify-end z-10">
-                    <div className="bg-black/65 backdrop-blur-md p-3 sm:p-3.5 rounded-2xl border border-white/10 flex flex-col space-y-1 shadow-2xl text-left">
-                      <div
-                        className={`flex items-center gap-2 text-[10px] uppercase tracking-[0.24em] ${themeStyles.accentText}`}
+                  {/* Interactive Hero Spotlight Content + Quick Action Buttons */}
+                  <div className="relative z-10 p-4 sm:p-7 lg:p-9 max-w-3xl text-left space-y-2.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`rounded-full border border-white/20 bg-black/75 px-3 py-1 text-[10px] font-black uppercase tracking-[0.22em] ${themeStyles.accentText}`}
                       >
-                        <span className="truncate max-w-[240px]">
-                          {activeSlide.item.genre ?? "Entertainment"}
+                        ★ Featured • {activeSlide.item.genre ?? "Entertainment"}
+                      </span>
+                      {activeSlide.item.rating && (
+                        <span className="rounded-full border border-yellow-400/45 bg-black/75 px-2.5 py-1 text-[10.5px] font-black text-yellow-300">
+                          ⭐ {activeSlide.item.rating}
                         </span>
-                      </div>
+                      )}
+                      {activeSlide.item.year && (
+                        <span className="rounded-full border border-white/15 bg-black/70 px-2.5 py-1 text-[10.5px] font-bold text-slate-200">
+                          {activeSlide.item.year}
+                        </span>
+                      )}
+                    </div>
 
-                      <div className="flex items-center flex-wrap gap-2 min-w-0">
-                        <h2 className="text-base sm:text-lg font-black text-white leading-snug truncate max-w-full">
-                          {activeSlide.item.title}
-                        </h2>
-                        {activeSlide.item.rating && (
-                          <span className="rounded-full border border-yellow-400/40 bg-gradient-to-r from-amber-500/20 to-yellow-500/10 px-2 py-0.5 uppercase tracking-[0.2em] text-yellow-200 text-[10px] font-semibold shrink-0">
-                            ⭐ {activeSlide.item.rating}
-                          </span>
-                        )}
-                        {activeSlide.item.year && (
-                          <span className="text-[11px] text-slate-300 font-medium shrink-0">
-                            {activeSlide.item.year}
-                          </span>
-                        )}
-                      </div>
+                    <h2 className="text-2xl sm:text-4xl lg:text-5xl font-black text-white leading-tight drop-shadow-[0_4px_14px_rgba(0,0,0,0.95)] line-clamp-2">
+                      {activeSlide.item.title}
+                    </h2>
 
-                      <p className="text-xs leading-relaxed text-slate-300 line-clamp-1">
-                        {activeSlide.item.description}
-                      </p>
+                    <p className="text-xs sm:text-sm lg:text-base leading-relaxed text-slate-200/95 line-clamp-2 sm:line-clamp-3 drop-shadow max-w-2xl">
+                      {activeSlide.item.description}
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Link
+                        to="/details"
+                        search={getDetailsSearch(activeSlide.item)}
+                        onClick={() =>
+                          recordSportsFromTitle(
+                            `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
+                            1.5
+                          )
+                        }
+                        className={`inline-flex items-center gap-2 rounded-2xl px-5 sm:px-6 ${
+                          largeButtons ? "py-3.5 text-sm" : "py-2.5 text-xs sm:text-sm"
+                        } font-black uppercase tracking-wider text-white transition hover:scale-105 ${themeStyles.btnActive}`}
+                      >
+                        <span>▶</span>
+                        <span>Watch Now</span>
+                      </Link>
+
+                      <button
+                        type="button"
+                        onClick={() => handleOpenQuickPreview(activeSlide.item)}
+                        className={`inline-flex items-center gap-1.5 rounded-2xl border border-white/25 bg-black/75 hover:bg-white/15 px-4 ${
+                          largeButtons ? "py-3.5 text-sm" : "py-2.5 text-xs sm:text-sm"
+                        } font-extrabold text-white cursor-pointer transition`}
+                      >
+                        <span>🎬 Trailer & Info</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleQuickToggleList(activeSlide.item)}
+                        className={`inline-flex items-center gap-1.5 rounded-2xl border px-4 ${
+                          largeButtons ? "py-3.5 text-sm" : "py-2.5 text-xs sm:text-sm"
+                        } font-extrabold cursor-pointer transition ${
+                          myListIdSet.has(String(activeSlide.item.id).replace(/^(movie|tv)-/i, ""))
+                            ? "bg-emerald-600/85 border-emerald-300 text-white"
+                            : "border-white/25 bg-black/75 hover:bg-white/15 text-zinc-100"
+                        }`}
+                      >
+                        <span>
+                          {myListIdSet.has(String(activeSlide.item.id).replace(/^(movie|tv)-/i, ""))
+                            ? "✓ In My List"
+                            : "+ My List"}
+                        </span>
+                      </button>
                     </div>
                   </div>
-                </Link>
+                </div>
               ) : activeSlide.kind === "live_sport" ? (
                 <button
                   type="button"
@@ -1420,11 +2477,11 @@ function Home() {
                       } as any,
                     })
                   }
-                  className={`w-full text-left overflow-hidden rounded-[24px] border-2 ${
+                  className={`w-full text-left overflow-hidden rounded-[26px] border-2 ${
                     activeSlide.match.isLive
-                      ? "border-red-400/80 shadow-[0_0_32px_rgba(239,68,68,0.3)]"
+                      ? "border-red-400/80 shadow-[0_0_36px_rgba(239,68,68,0.32)]"
                       : "border-amber-400/70"
-                  } bg-gradient-to-br from-zinc-950 via-slate-950 to-black shadow-2xl relative h-[320px] sm:h-[360px] flex flex-col justify-between p-4 sm:p-6 group cursor-pointer focus:outline-none focus:ring-4 ${themeStyles.borderGlow}`}
+                  } bg-gradient-to-br from-zinc-950 via-slate-950 to-black shadow-2xl relative h-[410px] sm:h-[490px] lg:h-[550px] flex flex-col justify-between p-5 sm:p-8 group cursor-pointer focus:outline-none focus:ring-4 ${themeStyles.borderGlow}`}
                 >
                   {activeSlide.match.posterUrl && (
                     <img
@@ -1435,242 +2492,490 @@ function Home() {
                   )}
                   <div className="absolute inset-0 bg-gradient-to-t from-black/92 via-black/55 to-black/70 pointer-events-none" />
 
-                  <div className="relative z-10 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="relative z-10 flex items-center justify-between gap-2 flex-wrap pr-28">
                     <span
-                      className={`rounded-full px-3 py-1 text-[10.5px] font-black uppercase tracking-widest ${
+                      className={`rounded-full px-3.5 py-1 text-[11px] font-black uppercase tracking-widest ${
                         activeSlide.match.isLive
                           ? "bg-red-600 text-white animate-pulse"
                           : "bg-amber-500/25 border border-amber-400/60 text-amber-200"
                       }`}
                     >
-                      {activeSlide.match.isLive ? "● LIVE GAME STREAM" : "⏰ UPCOMING GAME"}
+                      {activeSlide.match.isLive ? "● LIVE GAME & STATS" : "⏰ TODAY'S GAME"}
                     </span>
-                    <span className="rounded-full bg-black/80 border border-cyan-400/45 px-3 py-1 text-[10.5px] font-extrabold text-cyan-200">
-                      {activeSlide.match.sportIcon} {activeSlide.match.sportLabel} •{" "}
-                      {activeSlide.match.sources.length} Source Hub
-                      {activeSlide.match.sources.length === 1 ? "" : "s"}
+                    <span className="rounded-full bg-black/80 border border-cyan-400/45 px-3 py-1 text-[11px] font-extrabold text-cyan-200">
+                      {activeSlide.match.sportIcon} {activeSlide.match.sportLabel}
                     </span>
                   </div>
 
-                  {/* Center Matchup Visual */}
-                  <div className="relative z-10 flex items-center justify-center gap-4 sm:gap-8 py-3">
+                  <div className="relative z-10 flex items-center justify-center gap-6 sm:gap-12 py-4">
                     {activeSlide.match.homeTeam && activeSlide.match.awayTeam ? (
                       <>
-                        <div className="flex flex-col items-center gap-1.5 max-w-[38%]">
-                          {activeSlide.match.homeTeam.badgeUrl && (
-                            <img
-                              src={activeSlide.match.homeTeam.badgeUrl}
-                              alt=""
-                              className="h-14 w-14 sm:h-20 sm:w-20 object-contain drop-shadow-xl"
-                            />
-                          )}
-                          <span className="text-xs sm:text-base font-black text-white text-center line-clamp-1">
-                            {activeSlide.match.homeTeam.name}
-                          </span>
-                        </div>
-                        <span className="text-lg sm:text-2xl font-black text-amber-300">
-                          VS
-                        </span>
-                        <div className="flex flex-col items-center gap-1.5 max-w-[38%]">
+                        <div className="flex flex-col items-center gap-2 max-w-[38%]">
                           {activeSlide.match.awayTeam.badgeUrl && (
                             <img
                               src={activeSlide.match.awayTeam.badgeUrl}
                               alt=""
-                              className="h-14 w-14 sm:h-20 sm:w-20 object-contain drop-shadow-xl"
+                              className="h-16 w-16 sm:h-24 sm:w-24 object-contain drop-shadow-xl"
                             />
                           )}
-                          <span className="text-xs sm:text-base font-black text-white text-center line-clamp-1">
+                          <span className="text-sm sm:text-xl font-black text-white text-center line-clamp-1">
                             {activeSlide.match.awayTeam.name}
+                          </span>
+                        </div>
+                        <span className="text-xl sm:text-3xl font-black text-amber-300">
+                          VS
+                        </span>
+                        <div className="flex flex-col items-center gap-2 max-w-[38%]">
+                          {activeSlide.match.homeTeam.badgeUrl && (
+                            <img
+                              src={activeSlide.match.homeTeam.badgeUrl}
+                              alt=""
+                              className="h-16 w-16 sm:h-24 sm:w-24 object-contain drop-shadow-xl"
+                            />
+                          )}
+                          <span className="text-sm sm:text-xl font-black text-white text-center line-clamp-1">
+                            {activeSlide.match.homeTeam.name}
                           </span>
                         </div>
                       </>
                     ) : (
-                      <div className="text-center space-y-1">
-                        <span className="text-4xl">{activeSlide.match.sportIcon}</span>
-                        <h2 className="text-xl sm:text-2xl font-black text-white">
+                      <div className="text-center space-y-2">
+                        <span className="text-5xl">{activeSlide.match.sportIcon}</span>
+                        <h2 className="text-2xl sm:text-4xl font-black text-white">
                           {activeSlide.match.title}
                         </h2>
                       </div>
                     )}
                   </div>
 
-                  <div className="relative z-10 bg-black/75 backdrop-blur-md p-3 sm:p-3.5 rounded-2xl border border-white/15 flex flex-wrap items-center justify-between gap-2">
+                  <div className="relative z-10 bg-black/75 backdrop-blur-md p-4 rounded-2xl border border-white/15 flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-[10px] font-black uppercase tracking-widest text-amber-300">
+                      <p className="text-[10.5px] font-black uppercase tracking-widest text-amber-300">
                         Picked Because You Watch {activeSlide.match.sportLabel}
                       </p>
-                      <h2 className="text-sm sm:text-lg font-black text-white truncate">
+                      <h2 className="text-base sm:text-xl font-black text-white truncate">
                         {activeSlide.match.title}
                       </h2>
                     </div>
-                    <span className="rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 px-4 py-2 text-xs font-black uppercase text-white shrink-0">
-                      ▶ Watch Multi-Server →
+                    <span className="rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 px-5 py-2.5 text-xs font-black uppercase text-white shrink-0">
+                      ▶ Open Game Center →
                     </span>
                   </div>
                 </button>
               ) : (
-                <Link
-                  to="/details"
-                  search={{
-                    id: String(activeSlide.item.id),
-                    type: activeSlide.item.media_type,
-                  }}
-                  onClick={() =>
-                    recordSportWatch(
-                      activeSlide.item.sportId,
-                      2,
-                      activeSlide.item.title
-                    )
-                  }
-                  className={`w-full overflow-hidden rounded-[24px] border ${themeStyles.borderGlow} bg-gradient-to-br ${themeStyles.cardGradient} shadow-2xl relative h-[320px] sm:h-[360px] flex flex-col group focus:outline-none focus:ring-4 ${themeStyles.borderGlow}`}
+                <div
+                  className={`w-full overflow-hidden rounded-[26px] border-2 ${themeStyles.borderGlow} bg-gradient-to-br ${themeStyles.cardGradient} shadow-2xl relative h-[410px] sm:h-[490px] lg:h-[550px] flex flex-col justify-end group`}
                 >
                   <div className="absolute inset-0 w-full h-full overflow-hidden bg-black">
                     {activeSlide.item.posterUrl && (
                       <img
                         src={
                           activeSlide.item.backdrop_path
-                            ? `https://image.tmdb.org/t/p/w780${activeSlide.item.backdrop_path}`
+                            ? `https://image.tmdb.org/t/p/w1280${activeSlide.item.backdrop_path}`
                             : activeSlide.item.posterUrl
                         }
                         alt={activeSlide.item.title}
                         className="absolute inset-0 h-full w-full object-cover object-center opacity-90 transition duration-500 group-hover:scale-105"
                       />
                     )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#050b16]/92 via-black/35 to-transparent"></div>
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/15" />
                   </div>
 
-                  <div className="absolute top-3 left-3 z-10">
-                    <span className="rounded-full bg-black/80 border border-amber-400/60 px-3 py-1 text-[10px] font-black uppercase tracking-wider text-amber-200">
+                  <div className="relative z-10 p-4 sm:p-7 lg:p-9 max-w-3xl text-left space-y-2.5">
+                    <span className="inline-block rounded-full bg-black/80 border border-amber-400/60 px-3 py-1 text-[10.5px] font-black uppercase tracking-wider text-amber-200">
                       {activeSlide.item.sportIcon} {activeSlide.item.sportLabel} On Demand • For You
                     </span>
+                    <h2 className="text-2xl sm:text-4xl font-black text-white leading-tight drop-shadow">
+                      {activeSlide.item.title}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-200 line-clamp-2">
+                      {activeSlide.item.overview || `Watch ${activeSlide.item.sportLabel} on demand`}
+                    </p>
+                    <Link
+                      to="/details"
+                      search={{
+                        id: String(activeSlide.item.id),
+                        type: activeSlide.item.media_type,
+                      }}
+                      onClick={() =>
+                        recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title)
+                      }
+                      className={`inline-flex items-center gap-2 rounded-2xl px-6 py-2.5 text-xs sm:text-sm font-black uppercase text-white transition hover:scale-105 ${themeStyles.btnActive}`}
+                    >
+                      ▶ Watch Now
+                    </Link>
                   </div>
-
-                  <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4 flex flex-col justify-end z-10">
-                    <div className="bg-black/68 backdrop-blur-md p-3 sm:p-3.5 rounded-2xl border border-white/10 flex flex-col space-y-1 shadow-2xl text-left">
-                      <div className="flex items-center flex-wrap gap-2 min-w-0">
-                        <h2 className="text-base sm:text-lg font-black text-white leading-snug truncate max-w-full">
-                          {activeSlide.item.title}
-                        </h2>
-                        {activeSlide.item.vote_average > 0 && (
-                          <span className="rounded-full border border-yellow-400/40 bg-gradient-to-r from-amber-500/20 to-yellow-500/10 px-2 py-0.5 text-yellow-200 text-[10px] font-semibold shrink-0">
-                            ⭐ {activeSlide.item.vote_average.toFixed(1)}
-                          </span>
-                        )}
-                        {activeSlide.item.year && (
-                          <span className="text-[11px] text-slate-300 font-medium shrink-0">
-                            {activeSlide.item.year}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs leading-relaxed text-slate-300 line-clamp-1">
-                        {activeSlide.item.overview || `Watch ${activeSlide.item.sportLabel} on demand`}
-                      </p>
-                    </div>
-                  </div>
-                </Link>
+                </div>
               )}
 
-              {/* Carousel Navigation Arrows & Expanded Slot Counter */}
+              {/* Carousel Controls: Prev / Pause-Resume / Counter / Next + Dot Indicators */}
               {carouselSlides.length > 1 && (
-                <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    aria-label="Previous featured slide"
-                    onClick={() =>
-                      setCurrentHeroIndex(
-                        (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
-                      )
-                    }
-                    className="h-7 w-7 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                  >
-                    ◀
-                  </button>
-                  <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-1 text-[10px] font-extrabold text-zinc-200">
-                    {safeHeroIndex + 1} / {carouselSlides.length}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Next featured slide"
-                    onClick={() =>
-                      setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
-                    }
-                    className="h-7 w-7 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
-                  >
-                    ▶
-                  </button>
-                </div>
+                <>
+                  <div className="absolute top-4 right-4 z-20 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-label={heroPaused ? "Resume hero slideshow" : "Pause hero slideshow"}
+                      onClick={() => setHeroPaused((p) => !p)}
+                      className="h-8 w-8 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                      title={heroPaused ? "Resume auto-cycle" : "Pause auto-cycle"}
+                    >
+                      {heroPaused ? "▶" : "❚❚"}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Previous featured slide"
+                      onClick={() =>
+                        setCurrentHeroIndex(
+                          (prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length
+                        )
+                      }
+                      className="h-8 w-8 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                    >
+                      ◀
+                    </button>
+                    <span className="rounded-full bg-black/75 border border-white/15 px-2.5 py-1 text-[10.5px] font-extrabold text-zinc-200 tabular-nums">
+                      {safeHeroIndex + 1} / {carouselSlides.length}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Next featured slide"
+                      onClick={() =>
+                        setCurrentHeroIndex((prev) => (prev + 1) % carouselSlides.length)
+                      }
+                      className="h-8 w-8 rounded-full bg-black/75 hover:bg-black border border-white/20 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                    >
+                      ▶
+                    </button>
+                  </div>
+
+                  {/* Clickable Slide Dot Strip */}
+                  <div className="flex items-center justify-center gap-1.5 mt-2.5">
+                    {carouselSlides.slice(0, 12).map((sl, idx) => {
+                      const active = idx === safeHeroIndex;
+                      return (
+                        <button
+                          key={sl.key}
+                          type="button"
+                          onClick={() => setCurrentHeroIndex(idx)}
+                          aria-label={`Jump to featured slide ${idx + 1}`}
+                          className={`h-2 rounded-full transition-all cursor-pointer ${
+                            active
+                              ? "w-7 bg-white shadow"
+                              : "w-2 bg-white/30 hover:bg-white/60"
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                </>
               )}
             </div>
           ) : (
             <section
-              className={`mb-4 w-full max-w-5xl overflow-hidden rounded-[24px] border ${themeStyles.borderGlow} bg-gradient-to-br ${themeStyles.cardGradient} shadow-2xl relative h-[320px] sm:h-[360px] flex flex-col items-center justify-center`}
+              className={`w-full overflow-hidden rounded-[26px] border-2 ${themeStyles.borderGlow} bg-gradient-to-br ${themeStyles.cardGradient} shadow-2xl relative h-[360px] sm:h-[440px] flex flex-col items-center justify-center`}
             >
-              <div className="text-slate-300 text-center px-4">
+              <div className="text-slate-300 text-center px-4 text-sm font-bold">
                 {loading ? `Loading ${activeTab}...` : error ?? "No media found in this section."}
               </div>
             </section>
           )}
 
-          {/* RESTORED MOVIE CLUB & MESSENGER QUICK-ACCESS BANNER ON HOME */}
-          {activeTab === "Home" && remoteBranding.movieClubEnabled !== false && (
-            <div className={`relative mb-4 w-full max-w-5xl overflow-hidden rounded-2xl border ${themeStyles.borderGlow} bg-black/75 px-4 py-3 shadow-xl`}>
-              <div
-                className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-30"
-                style={{
-                  backgroundImage: `url(${IMG_IDX_MOVIE_CLUB_BANNER})`,
-                  filter: "var(--rabtv-idx-plate-filter)",
-                }}
-                aria-hidden="true"
-              />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/85 via-black/65 to-black/75" aria-hidden="true" />
-              <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="min-w-0 text-left">
-                  <p className="text-xs sm:text-sm font-black text-white flex items-center gap-1.5">
-                    <span>🎬 RABBiT TV Movie Club</span>
-                    <span className="rounded-full bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 text-[9.5px] font-black uppercase text-amber-200">
-                      Community
-                    </span>
-                  </p>
-                  <p className="text-[11px] text-zinc-300 leading-snug">
-                    Browse member watchlists, rate titles, add Watch Buddy friends &amp; plan movie nights.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {/* ====================================================================
+              RESTORED INTERACTIVE ACTION DECK: 🍿 MOVIE NIGHT + 🎲 SURPRISE ME
+              ==================================================================== */}
+          {activeTab !== "Sports On Demand" && (
+            <section
+              className={`rabtv-idx-tray ${
+                isLowRam ? "p-3" : "rabtv-idx-tray--rich px-4 sm:px-6 py-3.5"
+              } w-full`}
+            >
+              {!isLowRam && (
+                <>
+                  <div
+                    className="rabtv-idx-plate-art"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_IDX_TOP_TRAY})` }}
+                  />
+                  <div className="rabtv-idx-plate-scrim" aria-hidden="true" />
+                </>
+              )}
+
+              <div className="relative z-10 flex flex-col lg:flex-row items-center justify-between gap-3">
+                {/* Restored Studded Dual-Wrapper with Movie Night & Real Surprise Me Artwork */}
+                <div className="rabtv-dual-wrapper shrink-0">
+                  <div
+                    className="rabtv-wrap-bg"
+                    style={{ backgroundImage: `url(${BUTTON_WRAPPER_URL})` }}
+                    aria-hidden="true"
+                  />
                   <button
                     type="button"
-                    onClick={() => navigate({ to: "/community" as any })}
+                    onClick={openMovieNightModal}
+                    className="rabtv-wrap-pill-btn font-black text-white bg-black/80 hover:bg-white/15 border border-white/25 cursor-pointer"
+                    title="Build a curated 3-movie lineup by mood, era & runtime"
+                  >
+                    <span>🍿 Movie Night</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void spinSurpriseMe("any")}
+                    aria-label="Surprise Me Roulette"
+                    title="Spin the Surprise Me Roulette for a random unwatched pick"
+                    className="rabtv-wrap-art-btn rabtv-wrap-art-btn--surprise"
+                  >
+                    <img
+                      src={REAL_SURPRISE_ME_BTN_URL}
+                      alt="Surprise Me"
+                      decoding="async"
+                    />
+                  </button>
+                </div>
+
+                {/* Quick Interactive Launchers (Movie Night, Surprise Me, Movie Club, Messenger) */}
+                <div className="flex flex-wrap items-center justify-center lg:justify-end gap-2 flex-1">
+                  <button
+                    type="button"
+                    onClick={openMovieNightModal}
                     className={`rounded-xl px-4 py-2 text-xs font-black text-white cursor-pointer transition hover:scale-105 ${themeStyles.btnActive}`}
                   >
-                    🎬 Open Movie Club →
+                    🍿 Plan Movie Night
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => void spinSurpriseMe("any")}
+                    className="rounded-xl border border-amber-400/55 bg-amber-950/60 hover:bg-amber-800/70 px-4 py-2 text-xs font-black text-amber-100 cursor-pointer transition hover:scale-105"
+                  >
+                    🎲 Surprise Me Spin
+                  </button>
+                  {remoteBranding.movieClubEnabled !== false && (
+                    <button
+                      type="button"
+                      onClick={() => navigate({ to: "/community" as any })}
+                      className="rounded-xl border border-white/20 bg-black/75 hover:bg-white/15 px-3.5 py-2 text-xs font-black text-white cursor-pointer transition hover:scale-105"
+                    >
+                      🎬 Movie Club
+                    </button>
+                  )}
                   {chatVisible && (
                     <button
                       type="button"
                       onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
-                      className="rounded-xl border border-white/20 bg-black/75 hover:bg-white/15 px-3.5 py-2 text-xs font-black text-cyan-200 hover:text-white cursor-pointer transition hover:scale-105"
+                      className="rounded-xl border border-cyan-400/40 bg-black/75 hover:bg-cyan-950/70 px-3.5 py-2 text-xs font-black text-cyan-200 cursor-pointer transition hover:scale-105"
                     >
                       💬 Messenger
                     </button>
                   )}
                 </div>
               </div>
-            </div>
+            </section>
           )}
 
+          {/* ====================================================================
+              RESTORED CONTINUE WATCHING RAIL ON HOME (With Live Progress Bars!)
+              ==================================================================== */}
+          {activeTab === "Home" && inProgressHistory.length > 0 && (
+            <section className="w-full space-y-2.5">
+              <div className="rabtv-idx-section-hdr shadow-lg">
+                <div
+                  className="rabtv-idx-section-hdr-bg"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_IDX_SECTION_BANNER})` }}
+                />
+                <div className="rabtv-idx-section-hdr-scrim" aria-hidden="true" />
+                <h3 className="relative z-10 text-sm sm:text-lg font-black text-white truncate">
+                  ⏳ Continue Watching ({inProgressHistory.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("My List");
+                    setMyListSubTab("in_progress");
+                  }}
+                  className="relative z-10 rounded-full bg-black/75 border border-white/20 px-3 py-1 text-[11px] font-extrabold text-white hover:bg-white/15 cursor-pointer shrink-0"
+                >
+                  View All →
+                </button>
+              </div>
+
+              <div className="flex items-stretch gap-3 overflow-x-auto scrollbar-none pb-1.5">
+                {inProgressHistory.slice(0, 12).map((h: any) => {
+                  const pct = Math.max(4, Math.min(99, Number(h.progressPercent) || 12));
+                  return (
+                    <Link
+                      key={`cw-${h.id}`}
+                      to="/details"
+                      search={getDetailsSearch(h)}
+                      className={`group shrink-0 w-44 sm:w-52 rounded-2xl border ${themeStyles.borderGlow} bg-black/85 overflow-hidden shadow-xl transition hover:-translate-y-0.5 flex flex-col`}
+                    >
+                      <div className="relative h-28 sm:h-32 w-full bg-black overflow-hidden">
+                        <img
+                          src={h.image}
+                          alt={h.title}
+                          loading="lazy"
+                          className="h-full w-full object-cover object-center group-hover:scale-105 transition duration-300"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-transparent" />
+                        <span className="absolute top-2 right-2 rounded-full bg-black/80 border border-white/20 px-2 py-0.5 text-[9.5px] font-black text-white tabular-nums">
+                          {pct}%
+                        </span>
+                        <span className="absolute bottom-2 right-2 h-8 w-8 rounded-full bg-white/95 text-black text-xs font-black flex items-center justify-center shadow-lg">
+                          ▶
+                        </span>
+                      </div>
+                      <div className="p-2.5 space-y-1.5 text-left">
+                        <p className="text-xs font-black text-white truncate">{h.title}</p>
+                        <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${pct}%`,
+                              background: "var(--idx-accent-grad)",
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* ====================================================================
+              NEW ON-AIR LIVE TV QUICK-TUNE STRIP ON HOME (With Live Show & End Time!)
+              ==================================================================== */}
+          {activeTab === "Home" &&
+            remoteBranding.liveTvEnabled !== false &&
+            livePreviewChannels.length > 0 && (
+              <section className="w-full space-y-2.5">
+                <div className="rabtv-idx-section-hdr shadow-lg">
+                  <div
+                    className="rabtv-idx-section-hdr-bg"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_IDX_SECTION_BANNER})` }}
+                  />
+                  <div className="rabtv-idx-section-hdr-scrim" aria-hidden="true" />
+                  <h3 className="relative z-10 text-sm sm:text-lg font-black text-white truncate">
+                    📡 On Air Now — Quick Live TV
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => navigate({ to: "/live-tv" })}
+                    className="relative z-10 rounded-full bg-black/75 border border-white/20 px-3 py-1 text-[11px] font-extrabold text-white hover:bg-white/15 cursor-pointer shrink-0"
+                  >
+                    Full Guide →
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  {livePreviewChannels.map((ch) => {
+                    const guide = getChannelNowNext(ch, epgTick);
+                    const endsStr = formatEndsAtLabel(guide.now, clockFormat);
+                    return (
+                      <Link
+                        key={`idx-ltv-${ch.channelId}`}
+                        to="/live-player"
+                        search={{
+                          url: ch.streamUrl || ch.url,
+                          title: ch.displayTitle || ch.title,
+                          logo: ch.logo || "",
+                          channelId: ch.channelId,
+                        }}
+                        className={`rounded-2xl border ${themeStyles.borderGlow} bg-black/80 hover:bg-black/95 p-2.5 text-left transition hover:-translate-y-0.5 flex flex-col justify-between gap-2`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="h-9 w-11 shrink-0 rounded-lg bg-black border border-white/15 p-1 flex items-center justify-center overflow-hidden">
+                            {ch.logo ? (
+                              <img
+                                src={ch.logo}
+                                alt={ch.displayTitle || ch.title}
+                                loading="lazy"
+                                className="max-h-full max-w-full object-contain"
+                              />
+                            ) : (
+                              <span className="text-[9px] font-black text-emerald-300">LIVE</span>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[11px] font-black text-white truncate">
+                              {ch.displayTitle || ch.title}
+                            </p>
+                            <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-emerald-300">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                              LIVE
+                            </span>
+                          </div>
+                        </div>
+
+                        {guide.now?.title ? (
+                          <div className="space-y-0.5">
+                            <p className="text-[10px] font-bold text-zinc-100 truncate">
+                              {guide.now.title}
+                            </p>
+                            {endsStr && (
+                              <p className="text-[9px] text-zinc-400 truncate tabular-nums">
+                                {endsStr}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-[9.5px] text-zinc-400 truncate">
+                            {ch.region?.marketLabel || ch.category || "Live Broadcast"}
+                          </p>
+                        )}
+                      </Link>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+          {/* GENRES, INTERACTIVE MOOD PRESETS & CENTERED PROVIDER LOGO BAR */}
           {activeTab !== "My List" && activeTab !== "Sports On Demand" && (
-            <section className="mb-4 space-y-2.5 flex flex-col items-center justify-center text-center w-full">
+            <section className="space-y-3 flex flex-col items-center justify-center text-center w-full">
+              {/* Genre Scroll Bar */}
               <div className="flex justify-center w-full">
-                <div className="w-full max-w-3xl flex justify-center">
+                <div className="w-full max-w-4xl flex justify-center">
                   <ScrollPillBar
                     options={genreCategories.map((genre) => ({ id: genre, label: genre }))}
                     activeId={selectedGenre}
-                    onSelect={(id) => setSelectedGenre(id)}
+                    onSelect={(id) => {
+                      setMoodPreset("none");
+                      setSelectedGenre(id);
+                    }}
                     appTheme={appTheme}
                     getPrimaryBgColor={getPrimaryBgColor}
                   />
                 </div>
               </div>
 
+              {/* New Interactive Mood & Era Quick-Vibe Chips */}
+              <div className="flex flex-wrap items-center justify-center gap-1.5 w-full max-w-4xl">
+                {MOOD_PRESETS.map((m) => {
+                  const active = moodPreset === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        tapClick();
+                        setMoodPreset(active && m.id !== "none" ? "none" : m.id);
+                      }}
+                      title={m.description}
+                      className={`rounded-full border px-3 py-1.5 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                        active
+                          ? `${themeStyles.btnActive} border-transparent`
+                          : "bg-black/70 border-white/15 text-zinc-200 hover:border-white/40 hover:text-white"
+                      }`}
+                    >
+                      <span>{m.icon}</span>
+                      <span>{m.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Centered Provider Logo Switcher */}
               <div className="flex justify-center w-full">
                 <ProviderLogoBar
                   activeProvider={providerFilter}
@@ -1681,12 +2986,13 @@ function Home() {
             </section>
           )}
 
+          {/* MY LIST SUB-TABS */}
           {activeTab === "My List" && (
-            <section className="mb-4 flex flex-wrap items-center justify-center gap-2 border-b border-white/10 pb-3 px-2 text-center w-full max-w-4xl mx-auto">
+            <section className="flex flex-wrap items-center justify-center gap-2 border-b border-white/10 pb-3 px-2 text-center w-full max-w-4xl mx-auto">
               <button
                 type="button"
                 onClick={() => setMyListSubTab("all")}
-                className={`rounded-xl px-4 py-2 text-xs font-bold transition border ${
+                className={`rounded-xl px-4 py-2 text-xs font-bold transition border cursor-pointer ${
                   myListSubTab === "all"
                     ? themeStyles.btnActive
                     : `bg-gradient-to-r ${themeStyles.cardGradient} text-slate-200 ${themeStyles.borderGlow} hover:brightness-125`
@@ -1698,7 +3004,7 @@ function Home() {
               <button
                 type="button"
                 onClick={() => setMyListSubTab("in_progress")}
-                className={`rounded-xl px-4 py-2 text-xs font-bold transition border ${
+                className={`rounded-xl px-4 py-2 text-xs font-bold transition border cursor-pointer ${
                   myListSubTab === "in_progress"
                     ? "bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 text-white shadow-lg shadow-cyan-600/30 border-cyan-400/30"
                     : `bg-gradient-to-r ${themeStyles.cardGradient} text-slate-200 ${themeStyles.borderGlow} hover:brightness-125`
@@ -1710,7 +3016,7 @@ function Home() {
               <button
                 type="button"
                 onClick={() => setMyListSubTab("mylist")}
-                className={`rounded-xl px-4 py-2 text-xs font-bold transition border ${
+                className={`rounded-xl px-4 py-2 text-xs font-bold transition border cursor-pointer ${
                   myListSubTab === "mylist"
                     ? themeStyles.btnActive
                     : `bg-gradient-to-r ${themeStyles.cardGradient} text-slate-200 ${themeStyles.borderGlow} hover:brightness-125`
@@ -1722,7 +3028,7 @@ function Home() {
               <button
                 type="button"
                 onClick={() => setMyListSubTab("favorites")}
-                className={`rounded-xl px-4 py-2 text-xs font-bold transition border ${
+                className={`rounded-xl px-4 py-2 text-xs font-bold transition border cursor-pointer ${
                   myListSubTab === "favorites"
                     ? "bg-gradient-to-r from-amber-500 via-amber-600 to-yellow-600 text-white shadow-lg shadow-amber-600/30 border-amber-400/30"
                     : `bg-gradient-to-r ${themeStyles.cardGradient} text-slate-200 ${themeStyles.borderGlow} hover:brightness-125`
@@ -1733,8 +3039,9 @@ function Home() {
             </section>
           )}
 
+          {/* MAIN CATALOG VAULT OR SPORTS ON DEMAND */}
           {activeTab === "Sports On Demand" ? (
-            <div className="mb-6 px-1 w-full max-w-7xl">
+            <div className="w-full">
               <SportsOnDemandPanel
                 appTheme={appTheme}
                 cardSize={cardSize}
@@ -1748,38 +3055,157 @@ function Home() {
               />
             </div>
           ) : (
-          <section className="mb-6 px-1 w-full max-w-7xl">
-            <div className="mb-3 flex items-center justify-between px-2">
-              <h3 className="text-lg font-bold text-white">
-                {activeTab === "My List" ? "Saved Catalog" : `${activeTab} Catalog`}
-              </h3>
-              <span className={`text-xs font-medium ${themeStyles.accentText}`}>
-                {filteredItems.length} titles available
-              </span>
-            </div>
+            <section
+              className={`rabtv-idx-vault w-full ${
+                isLowRam ? "p-3 sm:p-4" : "p-4 sm:p-6"
+              } space-y-4`}
+            >
+              {!isLowRam && (
+                <div
+                  className="rabtv-idx-vault-art-top"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_IDX_CATALOG_VAULT})` }}
+                />
+              )}
 
-            {filteredItems.length > 0 ? (
-              <div className={gridColsClass}>
-                {filteredItems.map((item) => (
-                  <MemoizedMediaCard item={item} key={item.id} />
-                ))}
+              {/* Catalog Header + Interactive Sort, Quick Filter & S/M/L Card Size Switcher */}
+              <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 flex-wrap text-left">
+                  <h3 className="text-lg sm:text-xl font-black text-white">
+                    {activeTab === "My List"
+                      ? "Saved Catalog"
+                      : moodPreset !== "none"
+                        ? `${MOOD_PRESETS.find((m) => m.id === moodPreset)?.icon || ""} ${
+                            MOOD_PRESETS.find((m) => m.id === moodPreset)?.label
+                          }`
+                        : `${activeTab} Catalog`}
+                  </h3>
+                  <span className={`text-xs font-extrabold ${themeStyles.accentText}`}>
+                    ({filteredItems.length} titles)
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Instant In-Page Filter */}
+                  <div className="relative flex-1 sm:flex-none sm:w-44">
+                    <input
+                      type="search"
+                      dir="ltr"
+                      value={quickFilter}
+                      onChange={(e) => setQuickFilter(e.target.value)}
+                      placeholder="Filter this page..."
+                      style={{ direction: "ltr", unicodeBidi: "plaintext", textAlign: "left" }}
+                      className="w-full h-9 rounded-xl border border-white/15 bg-black/75 px-3 pr-7 text-xs font-bold text-white placeholder-zinc-400 focus:outline-none focus:border-white/45"
+                    />
+                    {quickFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setQuickFilter("")}
+                        aria-label="Clear filter"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-black text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Quick Sort Dropdown */}
+                  <select
+                    value={catalogSort}
+                    onChange={(e) => setCatalogSort(e.target.value as CatalogSortMode)}
+                    aria-label="Sort catalog titles"
+                    className="h-9 rounded-xl border border-white/15 bg-black/80 px-2.5 text-xs font-extrabold text-white focus:outline-none cursor-pointer"
+                  >
+                    <option value="featured" className="bg-zinc-950 text-white">
+                      Sort: Featured
+                    </option>
+                    <option value="rating" className="bg-zinc-950 text-white">
+                      Sort: Top Rated
+                    </option>
+                    <option value="newest" className="bg-zinc-950 text-white">
+                      Sort: Newest
+                    </option>
+                    <option value="az" className="bg-zinc-950 text-white">
+                      Sort: A–Z
+                    </option>
+                  </select>
+
+                  {/* 1-Tap Poster Density Switcher (S / M / L) */}
+                  <div className="inline-flex items-center rounded-xl border border-white/15 bg-black/80 p-0.5">
+                    {(["small", "medium", "large"] as CardSize[]).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => handleCardSizeSwitch(sz)}
+                        title={`Poster size: ${sz}`}
+                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black uppercase cursor-pointer transition ${
+                          cardSize === sz
+                            ? themeStyles.btnActive
+                            : "text-zinc-300 hover:text-white"
+                        }`}
+                      >
+                        {sz[0].toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
-            ) : (
-              <div
-                className={`rounded-[20px] bg-gradient-to-r ${themeStyles.cardGradient} border ${themeStyles.borderGlow} p-6 text-center mx-2`}
-              >
-                <p className="text-sm text-slate-300">
-                  {activeTab === "My List"
-                    ? "No saved titles in this section yet. Open any movie or show to save it!"
-                    : loading
-                    ? `Loading ${activeTab} content...`
-                    : error ?? "No titles available in this view."}
-                </p>
-              </div>
-            )}
-          </section>
+
+              {loading || loadingMood ? (
+                <div className="relative z-10 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <div
+                      key={i}
+                      className="h-64 rounded-2xl border border-white/10 bg-black/60 animate-pulse"
+                    />
+                  ))}
+                </div>
+              ) : filteredItems.length > 0 ? (
+                <div className={`relative z-10 ${gridColsClass}`}>
+                  {filteredItems.map((item) => {
+                    const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
+                    return (
+                      <MemoizedMediaCard
+                        key={item.id}
+                        item={item}
+                        cardSize={cardSize}
+                        appTheme={appTheme}
+                        inMyList={myListIdSet.has(cleanId)}
+                        inFavorites={favIdSet.has(cleanId)}
+                        onQuickToggleList={handleQuickToggleList}
+                        onQuickToggleFav={handleQuickToggleFav}
+                        onQuickPreview={handleOpenQuickPreview}
+                      />
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  className={`relative z-10 rounded-[20px] bg-gradient-to-r ${themeStyles.cardGradient} border ${themeStyles.borderGlow} p-6 text-center space-y-2`}
+                >
+                  <p className="text-sm text-slate-300">
+                    {activeTab === "My List"
+                      ? "No saved titles in this section yet. Tap + or ★ on any movie or show to save it!"
+                      : error ?? "No titles match this filter."}
+                  </p>
+                  {(quickFilter || moodPreset !== "none") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickFilter("");
+                        setMoodPreset("none");
+                      }}
+                      className={`rounded-xl px-4 py-2 text-xs font-black text-white cursor-pointer ${themeStyles.btnActive}`}
+                    >
+                      ↺ Reset Filters
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
           )}
 
+          {/* Scroll Reminder */}
           {canScrollDown && showScrollReminder && (
             <div
               className="fixed bottom-4 left-0 right-0 z-50 flex items-center justify-center pointer-events-none animate-flash-twice"
@@ -1797,64 +3223,85 @@ function Home() {
                   animation: flashTwice 8s ease-in-out forwards;
                 }
               `}</style>
-              <div className="flex flex-col items-center gap-0.5 bg-black/10 backdrop-blur-md px-4 py-2 rounded-xl border border-white/10 shadow-2xl">
-                <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-white opacity-100">
+              <div className="flex flex-col items-center gap-0.5 bg-black/40 backdrop-blur-md px-4 py-2 rounded-xl border border-white/10 shadow-2xl">
+                <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-white">
                   More Content Below
                 </span>
-                <span className={`text-xl font-black animate-slow-glow ${getThemeArrowColor(appTheme)} opacity-100`}>
+                <span className={`text-xl font-black ${getThemeArrowColor(appTheme)}`}>
                   ⌄
                 </span>
               </div>
             </div>
           )}
 
+          {/* Suggested For You Shelf on My List */}
           {activeTab === "My List" && suggestedItems.length > 0 && (
-            <section className="mb-8 px-1 pt-4 border-t border-white/10 w-full max-w-7xl">
+            <section className="px-1 pt-4 border-t border-white/10 w-full">
               <div className="mb-3 flex items-center justify-between px-2">
                 <h3 className="text-lg font-bold text-white flex items-center gap-2">
                   <span>✨ Suggested For You</span>
                 </h3>
                 <span className={`text-xs font-medium ${themeStyles.accentText}`}>
-                  Curated based on your favorites & history genres
+                  Curated based on your favorites &amp; history genres
                 </span>
               </div>
               <div className={gridColsClass}>
-                {suggestedItems.map((item) => (
-                  <MemoizedMediaCard item={item} key={`suggested-${item.id}`} />
-                ))}
+                {suggestedItems.map((item) => {
+                  const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
+                  return (
+                    <MemoizedMediaCard
+                      key={`suggested-${item.id}`}
+                      item={item}
+                      cardSize={cardSize}
+                      appTheme={appTheme}
+                      inMyList={myListIdSet.has(cleanId)}
+                      inFavorites={favIdSet.has(cleanId)}
+                      onQuickToggleList={handleQuickToggleList}
+                      onQuickToggleFav={handleQuickToggleFav}
+                      onQuickPreview={handleOpenQuickPreview}
+                    />
+                  );
+                })}
               </div>
             </section>
           )}
 
+          {/* Pagination Deck */}
           {activeTab !== "My List" && activeTab !== "Sports On Demand" && totalPages > 1 && (
             <div
-              className={`mb-6 flex items-center justify-center gap-3 rounded-2xl bg-gradient-to-r ${themeStyles.cardGradient} border ${themeStyles.borderGlow} p-3 mx-2 w-full max-w-md`}
+              className={`flex flex-wrap items-center justify-center gap-3 rounded-2xl bg-gradient-to-r ${themeStyles.cardGradient} border ${themeStyles.borderGlow} p-3 w-full max-w-md shadow-xl`}
             >
               <button
                 type="button"
-                onClick={() => setPage((prev) => Math.max(1, prev - 1))}
-                disabled={page <= 1 || loading}
-                className="rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-white transition hover:bg-slate-700 disabled:opacity-40 focus:outline-none focus:ring-4"
+                onClick={() => {
+                  setPage((prev) => Math.max(1, prev - 1));
+                  window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+                }}
+                disabled={page <= 1 || loading || loadingMood}
+                className="rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
               >
                 ◀ Previous
               </button>
 
-              <span className={`text-xs font-bold ${themeStyles.accentText}`}>
+              <span className={`text-xs font-black tabular-nums ${themeStyles.accentText}`}>
                 Page {page} of {totalPages}
               </span>
 
               <button
                 type="button"
-                onClick={() => setPage((prev) => Math.min(totalPages, prev + 1))}
-                disabled={page >= totalPages || loading}
-                className={`rounded-xl ${themeStyles.btnActive} px-3 py-2 text-xs font-semibold shadow transition disabled:opacity-40 focus:outline-none focus:ring-4`}
+                onClick={() => {
+                  setPage((prev) => Math.min(totalPages, prev + 1));
+                  window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+                }}
+                disabled={page >= totalPages || loading || loadingMood}
+                className={`rounded-xl ${themeStyles.btnActive} px-3.5 py-2 text-xs font-bold shadow transition disabled:opacity-40 cursor-pointer`}
               >
                 Next ▶
               </button>
             </div>
           )}
 
-          <div className="mt-8 mb-4 text-center">
+          <div className="pt-4 pb-4 text-center">
             <p className="text-[10px] text-slate-500">
               Data provided by{" "}
               <a
@@ -1869,6 +3316,630 @@ function Home() {
           </div>
         </div>
       </div>
+
+      {/* ========================================================================
+          MODAL 1: 🍿 MOVIE NIGHT CURATED LINEUP PLANNER
+          ======================================================================== */}
+      {movieNightOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            data-theme={appTheme}
+            style={{ zIndex: 2147483644 }}
+            className="rabtv-vidsrc-protected fixed inset-0 bg-black/85 flex items-center justify-center p-2.5 sm:p-5 overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Movie Night Planner"
+            onClick={() => setMovieNightOpen(false)}
+          >
+            <style>{INDEX_OVERHAUL_STYLES}</style>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`rabtv-idx-modal w-full max-w-4xl max-h-[92dvh] rounded-3xl ${
+                isLowRam ? "p-4" : "p-4 sm:p-6"
+              } flex flex-col gap-4 text-white`}
+            >
+              {!isLowRam && (
+                <>
+                  <div
+                    className="rabtv-idx-plate-art"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_IDX_BROWSE_SHEET})` }}
+                  />
+                  <div className="rabtv-idx-modal-scrim" aria-hidden="true" />
+                </>
+              )}
+
+              {/* Header */}
+              <div className="relative z-10 flex items-center justify-between gap-2 pb-2 border-b border-white/15 shrink-0">
+                <div>
+                  <h2 className="text-base sm:text-xl font-black text-white">
+                    🍿 Movie Night Planner
+                  </h2>
+                  <p className="text-[11px] text-zinc-300">
+                    Pick your vibe, runtime &amp; era — we&apos;ll build a fresh 3-movie lineup you haven&apos;t watched yet.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMovieNightOpen(false)}
+                  aria-label="Close Movie Night Planner"
+                  className="h-9 w-9 rounded-xl border border-white/20 bg-black/80 hover:bg-white/15 text-xs font-black text-white cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="relative z-10 flex-1 min-h-0 overflow-y-auto space-y-4 pr-1">
+                {/* Vibe Selector */}
+                <div className="space-y-1.5">
+                  <p className="text-[10.5px] font-black uppercase tracking-widest" style={{ color: "var(--idx-text-accent)" }}>
+                    1. Choose Tonight&apos;s Vibe
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {MOVIE_NIGHT_VIBES.map((v) => {
+                      const sel = mnVibe === v.id;
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => {
+                            setMnVibe(v.id);
+                            void rollMovieNightLineup(v.id, mnRuntime, mnEra, mnMinRating);
+                          }}
+                          className={`rounded-xl border px-3 py-2 text-left text-xs font-black cursor-pointer transition ${
+                            sel
+                              ? `${themeStyles.btnActive} border-transparent`
+                              : "bg-black/70 border-white/15 text-zinc-200 hover:border-white/40"
+                          }`}
+                        >
+                          <span className="mr-1.5">{v.icon}</span>
+                          <span>{v.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Runtime, Era & Min Rating Controls */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="rounded-xl border border-white/15 bg-black/70 p-2.5 space-y-1">
+                    <span className="text-[10px] font-black uppercase text-zinc-400">Runtime</span>
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          ["any", "Any"],
+                          ["short", "<100m"],
+                          ["standard", "1.5–2h"],
+                          ["epic", "2h+"],
+                        ] as const
+                      ).map(([id, lbl]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            setMnRuntime(id);
+                            void rollMovieNightLineup(mnVibe, id, mnEra, mnMinRating);
+                          }}
+                          className={`rounded-lg px-2 py-1 text-[10.5px] font-extrabold cursor-pointer ${
+                            mnRuntime === id ? themeStyles.btnActive : "bg-white/10 text-zinc-300"
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-white/15 bg-black/70 p-2.5 space-y-1">
+                    <span className="text-[10px] font-black uppercase text-zinc-400">Era</span>
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          ["any", "Any"],
+                          ["2020s", "2020s"],
+                          ["2010s", "2010s"],
+                          ["classic", "Classic"],
+                        ] as const
+                      ).map(([id, lbl]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            setMnEra(id);
+                            void rollMovieNightLineup(mnVibe, mnRuntime, id, mnMinRating);
+                          }}
+                          className={`rounded-lg px-2 py-1 text-[10.5px] font-extrabold cursor-pointer ${
+                            mnEra === id ? themeStyles.btnActive : "bg-white/10 text-zinc-300"
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-white/15 bg-black/70 p-2.5 space-y-1">
+                    <span className="text-[10px] font-black uppercase text-zinc-400">Min Rating</span>
+                    <div className="flex flex-wrap gap-1">
+                      {(["6.0", "7.0", "7.5"] as const).map((rt) => (
+                        <button
+                          key={rt}
+                          type="button"
+                          onClick={() => {
+                            setMnMinRating(rt);
+                            void rollMovieNightLineup(mnVibe, mnRuntime, mnEra, rt);
+                          }}
+                          className={`rounded-lg px-2.5 py-1 text-[10.5px] font-extrabold cursor-pointer ${
+                            mnMinRating === rt ? themeStyles.btnActive : "bg-white/10 text-zinc-300"
+                          }`}
+                        >
+                          ⭐ {rt}+
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Generated 3-Title Lineup */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-[10.5px] font-black uppercase tracking-widest" style={{ color: "var(--idx-text-accent)" }}>
+                      2. Tonight&apos;s Triple-Feature Lineup
+                    </p>
+                    <button
+                      type="button"
+                      disabled={mnLoading}
+                      onClick={() => void rollMovieNightLineup()}
+                      className={`rounded-xl px-3.5 py-1.5 text-xs font-black text-white cursor-pointer disabled:opacity-50 ${themeStyles.btnActive}`}
+                    >
+                      {mnLoading ? "🎲 Building Lineup..." : "🎲 Re-Roll Lineup"}
+                    </button>
+                  </div>
+
+                  {mnLoading ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {[0, 1, 2].map((i) => (
+                        <div key={i} className="h-64 rounded-2xl bg-black/60 border border-white/10 animate-pulse" />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {mnLineup.map((pick, idx) => {
+                        const slotLabel =
+                          idx === 0 ? "🏆 Main Feature" : idx === 1 ? "🍿 Co-Feature" : "✨ Wildcard";
+                        return (
+                          <div
+                            key={pick.id}
+                            className="rounded-2xl border border-white/15 bg-black/80 overflow-hidden flex flex-col justify-between"
+                          >
+                            <div className="relative h-44 bg-black overflow-hidden">
+                              <img
+                                src={getHeroBackdropUrl(pick)}
+                                alt={pick.title}
+                                className="h-full w-full object-cover object-center"
+                              />
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/30 to-transparent" />
+                              <span className="absolute top-2 left-2 rounded-full bg-black/80 border border-white/20 px-2.5 py-0.5 text-[9.5px] font-black text-amber-200">
+                                {slotLabel}
+                              </span>
+                              {pick.rating && (
+                                <span className="absolute top-2 right-2 rounded-full bg-black/80 px-2 py-0.5 text-[10px] font-black text-yellow-300">
+                                  ⭐ {pick.rating}
+                                </span>
+                              )}
+                              <div className="absolute inset-x-2.5 bottom-2 text-left">
+                                <p className="text-sm font-black text-white truncate">{pick.title}</p>
+                                <p className="text-[10px] text-zinc-300">{pick.year}</p>
+                              </div>
+                            </div>
+
+                            <div className="p-2.5 space-y-2 text-left">
+                              <p className="text-[11px] text-zinc-300 line-clamp-2">
+                                {pick.description || "Curated for your Movie Night!"}
+                              </p>
+                              <div className="flex items-center gap-1.5">
+                                <Link
+                                  to="/details"
+                                  search={getDetailsSearch(pick)}
+                                  onClick={() => setMovieNightOpen(false)}
+                                  className={`flex-1 rounded-xl py-2 text-center text-[11px] font-black text-white ${themeStyles.btnActive}`}
+                                >
+                                  ▶ Watch
+                                </Link>
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickToggleList(pick)}
+                                  className="rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 px-2.5 py-2 text-[11px] font-black text-white cursor-pointer"
+                                  title="Save to Watch Later"
+                                >
+                                  🔖
+                                </button>
+                                {chatVisible && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMovieNightOpen(false);
+                                      triggerOpenUserChat({ initialTab: "chats" });
+                                      flashToast(`💬 Open Messenger to invite a friend to "${pick.title}"!`);
+                                    }}
+                                    className="rounded-xl border border-cyan-400/40 bg-cyan-950/60 hover:bg-cyan-800/70 px-2.5 py-2 text-[11px] font-black text-cyan-200 cursor-pointer"
+                                    title="Invite a Watch Buddy in Messenger"
+                                  >
+                                    💬
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Footer Actions */}
+              {mnLineup.length > 0 && (
+                <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/15 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      for (const m of mnLineup) {
+                        if (!myListIdSet.has(String(m.id).replace(/^(movie|tv)-/i, ""))) {
+                          toggleItemInStorageList(MY_LIST_STORAGE_KEY, m);
+                        }
+                      }
+                      loadSavedListsAndTheme();
+                      flashToast("🍿 Saved entire 3-movie lineup to Watch Later!");
+                    }}
+                    className="rounded-xl border border-emerald-400/50 bg-emerald-950/70 hover:bg-emerald-800/70 px-4 py-2 text-xs font-black text-emerald-100 cursor-pointer"
+                  >
+                    🔖 Save All 3 to Watch Later
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMovieNightOpen(false)}
+                    className="rounded-xl border border-white/20 bg-black/75 px-4 py-2 text-xs font-black text-zinc-200 cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* ========================================================================
+          MODAL 2: 🎲 SURPRISE ME ROULETTE
+          ======================================================================== */}
+      {surpriseOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            data-theme={appTheme}
+            style={{ zIndex: 2147483645 }}
+            className="rabtv-vidsrc-protected fixed inset-0 bg-black/85 flex items-center justify-center p-3 sm:p-5 overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Surprise Me Picker"
+            onClick={() => setSurpriseOpen(false)}
+          >
+            <style>{INDEX_OVERHAUL_STYLES}</style>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`rabtv-idx-modal w-full max-w-xl rounded-3xl ${
+                isLowRam ? "p-4" : "p-5 sm:p-6"
+              } space-y-4 text-white`}
+            >
+              {!isLowRam && (
+                <>
+                  <div
+                    className="rabtv-idx-plate-art"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_IDX_BROWSE_SHEET})` }}
+                  />
+                  <div className="rabtv-idx-modal-scrim" aria-hidden="true" />
+                </>
+              )}
+
+              <div className="relative z-10 flex items-center justify-between gap-2 pb-2 border-b border-white/15">
+                <h2 className="text-base sm:text-lg font-black text-white">
+                  🎲 Surprise Me Roulette
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setSurpriseOpen(false)}
+                  aria-label="Close Surprise Me"
+                  className="h-8 w-8 rounded-xl border border-white/20 bg-black/80 text-xs font-black text-white cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Format Switcher */}
+              <div className="relative z-10 grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ["any", "🎲 Movies & TV"],
+                    ["movie", "🎬 Movies Only"],
+                    ["tv", "📺 TV Only"],
+                  ] as const
+                ).map(([k, lbl]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => {
+                      setSurpriseType(k);
+                      void spinSurpriseMe(k);
+                    }}
+                    className={`rounded-xl py-2 text-[11px] font-black cursor-pointer border ${
+                      surpriseType === k
+                        ? `${themeStyles.btnActive} border-transparent`
+                        : "bg-black/75 border-white/15 text-zinc-200"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              {/* Pick Display */}
+              <div className="relative z-10">
+                {surpriseSpinning ? (
+                  <div className="h-64 rounded-2xl border border-white/15 bg-black/75 flex flex-col items-center justify-center gap-3">
+                    <span className="text-4xl animate-spin">🎲</span>
+                    <p className="text-xs font-black uppercase tracking-widest text-amber-300">
+                      Spinning the RABBiT Vault…
+                    </p>
+                  </div>
+                ) : surprisePick ? (
+                  <div className="rounded-2xl border border-white/15 bg-black/80 overflow-hidden">
+                    <div className="relative h-56 bg-black">
+                      <img
+                        src={getHeroBackdropUrl(surprisePick)}
+                        alt={surprisePick.title}
+                        className="h-full w-full object-cover object-center"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-transparent" />
+                      <div className="absolute inset-x-4 bottom-3 text-left space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="rounded-full bg-black/80 border border-amber-400/50 px-2.5 py-0.5 text-[10px] font-black text-amber-200">
+                            {surprisePick.genre}
+                          </span>
+                          {surprisePick.rating && (
+                            <span className="rounded-full bg-black/80 px-2 py-0.5 text-[10px] font-black text-yellow-300">
+                              ⭐ {surprisePick.rating}
+                            </span>
+                          )}
+                          {surprisePick.year && (
+                            <span className="text-[11px] font-bold text-zinc-300">
+                              {surprisePick.year}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="text-xl font-black text-white leading-tight">
+                          {surprisePick.title}
+                        </h3>
+                      </div>
+                    </div>
+
+                    <div className="p-4 space-y-3 text-left">
+                      <p className="text-xs text-zinc-200 leading-relaxed line-clamp-3">
+                        {surprisePick.description || "Ready to stream right now on RABBiT TV."}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          to="/details"
+                          search={getDetailsSearch(surprisePick)}
+                          onClick={() => setSurpriseOpen(false)}
+                          className={`flex-1 rounded-xl py-2.5 text-center text-xs font-black uppercase text-white ${themeStyles.btnActive}`}
+                        >
+                          ▶ Watch Now
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => void spinSurpriseMe(surpriseType)}
+                          className="rounded-xl border border-amber-400/50 bg-amber-950/70 hover:bg-amber-800/70 px-4 py-2.5 text-xs font-black text-amber-100 cursor-pointer"
+                        >
+                          🎲 Spin Again
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickToggleList(surprisePick)}
+                          className="rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 px-3 py-2.5 text-xs font-black text-white cursor-pointer"
+                          title="Save to Watch Later"
+                        >
+                          🔖
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-center text-xs text-zinc-300 py-8">
+                    Tap Spin Again to pull a random title.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* ========================================================================
+          MODAL 3: 👁 QUICK-PEEK & OFFICIAL TRAILER PREVIEW
+          ======================================================================== */}
+      {previewItem &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            data-theme={appTheme}
+            style={{ zIndex: 2147483646 }}
+            className="rabtv-vidsrc-protected fixed inset-0 bg-black/88 flex items-center justify-center p-2.5 sm:p-5 overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label={previewItem.title}
+            onClick={() => setPreviewItem(null)}
+          >
+            <style>{INDEX_OVERHAUL_STYLES}</style>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`rabtv-idx-modal w-full max-w-2xl max-h-[90dvh] rounded-3xl ${
+                isLowRam ? "p-3.5" : "p-4 sm:p-6"
+              } flex flex-col gap-3 text-white overflow-y-auto`}
+            >
+              {!isLowRam && (
+                <>
+                  <div
+                    className="rabtv-idx-plate-art"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${IMG_IDX_BROWSE_SHEET})` }}
+                  />
+                  <div className="rabtv-idx-modal-scrim" aria-hidden="true" />
+                </>
+              )}
+
+              {/* Backdrop OR Embedded YouTube Trailer */}
+              <div className="relative z-10 w-full aspect-video rounded-2xl overflow-hidden bg-black border border-white/15 shrink-0">
+                {showTrailerFrame && previewMeta?.trailerKey ? (
+                  <iframe
+                    src={`https://www.youtube.com/embed/${encodeURIComponent(
+                      previewMeta.trailerKey
+                    )}?autoplay=1&rel=0`}
+                    title={`${previewItem.title} Trailer`}
+                    allow="autoplay; fullscreen; encrypted-media"
+                    allowFullScreen
+                    className="w-full h-full border-0"
+                  />
+                ) : (
+                  <>
+                    <img
+                      src={getHeroBackdropUrl(previewItem)}
+                      alt={previewItem.title}
+                      className="w-full h-full object-cover object-center"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-transparent" />
+                    {previewMeta?.trailerKey && (
+                      <button
+                        type="button"
+                        onClick={() => setShowTrailerFrame(true)}
+                        className="absolute inset-0 m-auto h-14 w-14 rounded-full bg-red-600/95 hover:bg-red-500 text-white text-xl font-black flex items-center justify-center shadow-2xl cursor-pointer transition hover:scale-110"
+                        aria-label="Play Official Trailer"
+                        title="Play Official Trailer"
+                      >
+                        ▶
+                      </button>
+                    )}
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setPreviewItem(null)}
+                  aria-label="Close Preview"
+                  className="absolute top-3 right-3 h-8 w-8 rounded-full bg-black/80 hover:bg-black border border-white/25 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Metadata & Interactive Actions */}
+              <div className="relative z-10 space-y-2.5 text-left">
+                <div className="flex flex-wrap items-center gap-2">
+                  {previewItem.rating && (
+                    <span className="rounded-full bg-black/80 border border-yellow-400/45 px-2.5 py-0.5 text-[10.5px] font-black text-yellow-300">
+                      ⭐ {previewItem.rating}
+                    </span>
+                  )}
+                  {previewItem.year && (
+                    <span className="rounded-full bg-black/80 border border-white/15 px-2.5 py-0.5 text-[10.5px] font-bold text-zinc-200">
+                      {previewItem.year}
+                    </span>
+                  )}
+                  {previewMeta?.runtimeLabel && (
+                    <span className="rounded-full bg-black/80 border border-white/15 px-2.5 py-0.5 text-[10.5px] font-bold text-zinc-200">
+                      ⏱ {previewMeta.runtimeLabel}
+                    </span>
+                  )}
+                  {previewMeta?.genres.map((g) => (
+                    <span
+                      key={g}
+                      className="rounded-full bg-black/80 border border-white/15 px-2.5 py-0.5 text-[10px] font-extrabold text-zinc-200"
+                    >
+                      {g}
+                    </span>
+                  ))}
+                </div>
+
+                <h3 className="text-xl sm:text-2xl font-black text-white leading-tight">
+                  {previewItem.title}
+                </h3>
+
+                {previewMeta?.tagline && (
+                  <p className="text-xs italic text-amber-200/90">
+                    &ldquo;{previewMeta.tagline}&rdquo;
+                  </p>
+                )}
+
+                {loadingPreview ? (
+                  <p className="text-xs text-zinc-400 animate-pulse">Loading cast &amp; trailer…</p>
+                ) : (
+                  <>
+                    <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                      {previewMeta?.overview || previewItem.description}
+                    </p>
+                    {previewMeta && previewMeta.cast.length > 0 && (
+                      <p className="text-[11px] text-zinc-400">
+                        <strong className="text-zinc-200">Starring:</strong>{" "}
+                        {previewMeta.cast.join(", ")}
+                      </p>
+                    )}
+                  </>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  <Link
+                    to="/details"
+                    search={getDetailsSearch(previewItem)}
+                    onClick={() => setPreviewItem(null)}
+                    className={`flex-1 rounded-xl py-2.5 px-4 text-center text-xs font-black uppercase text-white ${themeStyles.btnActive}`}
+                  >
+                    ▶ Watch Full Title
+                  </Link>
+                  {previewMeta?.trailerKey && !showTrailerFrame && (
+                    <button
+                      type="button"
+                      onClick={() => setShowTrailerFrame(true)}
+                      className="rounded-xl border border-red-400/50 bg-red-950/70 hover:bg-red-800/70 px-4 py-2.5 text-xs font-black text-red-100 cursor-pointer"
+                    >
+                      🎬 Play Trailer
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleQuickToggleList(previewItem)}
+                    className="rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 px-3.5 py-2.5 text-xs font-black text-white cursor-pointer"
+                  >
+                    {myListIdSet.has(String(previewItem.id).replace(/^(movie|tv)-/i, ""))
+                      ? "✓ Saved"
+                      : "+ List"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickToggleFav(previewItem)}
+                    className="rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 px-3.5 py-2.5 text-xs font-black text-amber-300 cursor-pointer"
+                  >
+                    {favIdSet.has(String(previewItem.id).replace(/^(movie|tv)-/i, ""))
+                      ? "★ Fav"
+                      : "☆ Fav"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </main>
   );
 }
