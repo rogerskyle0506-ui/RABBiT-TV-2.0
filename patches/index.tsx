@@ -28,6 +28,11 @@ import { getRawWatchHistory, isTitleDisliked } from "@/lib/watch-history";
 import { isTitleBroken } from "@/lib/broken-links";
 import { bgAudio } from "@/lib/background-audio";
 import { syncBackgroundRadioState } from "@/lib/background-keepalive";
+import {
+  getSavedRouteScrollPosition,
+  isBackRestorePending,
+  clearBackRestorePending,
+} from "@/lib/remote-media-controller";
 import { AppWallpaper } from "@/components/AppWallpaper";
 import { SportsOnDemandPanel } from "@/components/SportsOnDemandPanel";
 import {
@@ -1373,6 +1378,31 @@ interface QuickPreviewDetails {
   overview: string;
 }
 
+const INDEX_VIEW_STATE_KEY = "rabtv_index_view_state_v1";
+
+interface SavedIndexViewState {
+  activeTab: NavTab;
+  selectedGenre: string;
+  moodPreset: MoodPresetId;
+  providerFilter: string;
+  catalogSort: CatalogSortMode;
+  quickFilter: string;
+  myListSubTab: "all" | "in_progress" | "mylist" | "favorites";
+  page: number;
+}
+
+function readSavedIndexViewState(): Partial<SavedIndexViewState> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = sessionStorage.getItem(INDEX_VIEW_STATE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export const Route = createFileRoute("/")({
   component: Home,
   validateSearch: (
@@ -1388,9 +1418,19 @@ export const Route = createFileRoute("/")({
 function Home() {
   const navigate = useNavigate();
   const search = Route.useSearch();
+  const initialSavedView = useMemo(() => readSavedIndexViewState(), []);
+  const skipFirstPageResetRef = useRef<boolean>(true);
+  const restoredScrollDoneRef = useRef<boolean>(false);
+
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     if (search.tab && navTabs.includes(search.tab as NavTab)) {
       return search.tab as NavTab;
+    }
+    if (
+      initialSavedView.activeTab &&
+      navTabs.includes(initialSavedView.activeTab as NavTab)
+    ) {
+      return initialSavedView.activeTab;
     }
     return "Home";
   });
@@ -1415,14 +1455,38 @@ function Home() {
     }
   }, [search.tab]);
 
-  const [selectedGenre, setSelectedGenre] = useState<string>("Trending");
-  const [moodPreset, setMoodPreset] = useState<MoodPresetId>("none");
+  const [selectedGenre, setSelectedGenre] = useState<string>(() =>
+    typeof initialSavedView.selectedGenre === "string" &&
+    genreCategories.includes(initialSavedView.selectedGenre)
+      ? initialSavedView.selectedGenre
+      : "Trending"
+  );
+  const [moodPreset, setMoodPreset] = useState<MoodPresetId>(() =>
+    initialSavedView.moodPreset &&
+    MOOD_PRESETS.some((m) => m.id === initialSavedView.moodPreset)
+      ? initialSavedView.moodPreset
+      : "none"
+  );
   const [moodItems, setMoodItems] = useState<MediaItem[]>([]);
   const [loadingMood, setLoadingMood] = useState<boolean>(false);
-  const [catalogSort, setCatalogSort] = useState<CatalogSortMode>("featured");
-  const [quickFilter, setQuickFilter] = useState<string>("");
+  const [catalogSort, setCatalogSort] = useState<CatalogSortMode>(() =>
+    initialSavedView.catalogSort === "rating" ||
+    initialSavedView.catalogSort === "newest" ||
+    initialSavedView.catalogSort === "az"
+      ? initialSavedView.catalogSort
+      : "featured"
+  );
+  const [quickFilter, setQuickFilter] = useState<string>(() =>
+    typeof initialSavedView.quickFilter === "string" ? initialSavedView.quickFilter : ""
+  );
 
   const [providerFilter, setProviderFilter] = useState<string>(() => {
+    if (
+      typeof initialSavedView.providerFilter === "string" &&
+      (providerCategories as readonly string[]).includes(initialSavedView.providerFilter)
+    ) {
+      return initialSavedView.providerFilter;
+    }
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("rabtv_provider_filter") || "All (Default)";
       if ((providerCategories as readonly string[]).includes(saved)) {
@@ -1482,7 +1546,13 @@ function Home() {
 
   const [appTheme, setAppTheme] = useState<AppTheme>(() => getSavedTheme());
   const [userAge, setUserAge] = useState<number>(() => getSavedUserAge());
-  const [myListSubTab, setMyListSubTab] = useState<"all" | "in_progress" | "mylist" | "favorites">("all");
+  const [myListSubTab, setMyListSubTab] = useState<"all" | "in_progress" | "mylist" | "favorites">(() =>
+    initialSavedView.myListSubTab === "in_progress" ||
+    initialSavedView.myListSubTab === "mylist" ||
+    initialSavedView.myListSubTab === "favorites"
+      ? initialSavedView.myListSubTab
+      : "all"
+  );
   const [savedMyList, setSavedMyList] = useState<MediaItem[]>([]);
   const [savedFavorites, setSavedFavorites] = useState<MediaItem[]>([]);
   const [historyItems, setHistoryItems] = useState<MediaItem[]>([]);
@@ -1532,7 +1602,11 @@ function Home() {
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [showTrailerFrame, setShowTrailerFrame] = useState(false);
 
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState<number>(() =>
+    typeof initialSavedView.page === "number" && initialSavedView.page >= 1
+      ? Math.floor(initialSavedView.page)
+      : 1
+  );
   const [totalPages, setTotalPages] = useState(1);
   const [jumpPageInput, setJumpPageInput] = useState<string>("");
   const [cardSize, setCardSize] = useState<CardSize>(() => getSavedCardSize());
@@ -1667,8 +1741,55 @@ function Home() {
   }, [loadSavedListsAndTheme]);
 
   useEffect(() => {
+    if (skipFirstPageResetRef.current) {
+      skipFirstPageResetRef.current = false;
+      return;
+    }
     setPage(1);
   }, [activeTab, selectedGenre, globalFeedOverride, providerFilter, moodPreset]);
+
+  // Persist every Home selection so hitting Back/Return restores exact Disney+/Action/Page state!
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const snapshot: SavedIndexViewState = {
+        activeTab,
+        selectedGenre,
+        moodPreset,
+        providerFilter,
+        catalogSort,
+        quickFilter,
+        myListSubTab,
+        page,
+      };
+      sessionStorage.setItem(INDEX_VIEW_STATE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // ignore storage errors
+    }
+  }, [
+    activeTab,
+    selectedGenre,
+    moodPreset,
+    providerFilter,
+    catalogSort,
+    quickFilter,
+    myListSubTab,
+    page,
+  ]);
+
+  // Restore exact vertical scroll position when returning via Back/Return
+  useEffect(() => {
+    if (loading || loadingMood || restoredScrollDoneRef.current) return;
+    if (!isBackRestorePending()) return;
+    const savedY = getSavedRouteScrollPosition("/");
+    restoredScrollDoneRef.current = true;
+    clearBackRestorePending();
+    if (savedY > 40) {
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: savedY, behavior: "auto" });
+      });
+    }
+  }, [loading, loadingMood]);
 
   useEffect(() => {
     const onAffinity = () => setAffinityTick((t) => t + 1);
