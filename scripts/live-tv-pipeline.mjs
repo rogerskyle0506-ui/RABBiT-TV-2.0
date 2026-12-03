@@ -59,7 +59,9 @@ const SEGMENT_UP_MS = 4500;
 const SEGMENT_SLOW_MAX_MS = 9000;
 const FFPROBE_TIMEOUT_MS = 8500;
 const CONCURRENCY = Number(process.env.PROBE_CONCURRENCY || 16);
-const MAX_TOTAL_CATALOG = Number(process.env.MAX_LIVE_CHANNELS || 1600);
+const MAX_TOTAL_CATALOG = Number(process.env.MAX_LIVE_CHANNELS || 2400);
+const FRESH_SEARCH_DAYS = Number(process.env.FRESH_SEARCH_DAYS || 30);
+const MAX_WEB_DISCOVERY_PLAYLISTS = Number(process.env.MAX_WEB_DISCOVERY_PLAYLISTS || 18);
 
 const PROBE_UA =
   "otg/1.5.1 (AppleTv Apple TV 4; tvOS16.0; appletv.client) libcurl/7.58.0 OpenSSL/1.0.2o zlib/1.2.11 clib/1.8.56";
@@ -78,24 +80,48 @@ const BLOCKED_HOSTS = [
   "adcash.com",
 ];
 
-// Discovery Sources (Crawled every 24h; EVERY candidate passes the exact same 4-stage probe!)
+// Verified Free FAST & Public Broadcast Databases (Crawled every 24h; EVERY candidate passes 4-stage ffprobe!)
 const DISCOVERY_SOURCES = [
-  { id: "pluto-ca", label: "Pluto TV Canada", group: "Canada", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plutotv_ca.m3u", cap: 200 },
-  { id: "pluto-us", label: "Pluto TV US", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plutotv_us.m3u", cap: 240 },
-  { id: "plex-ca", label: "Plex TV Canada", group: "Canada", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plex_ca.m3u", cap: 200 },
-  { id: "plex-us", label: "Plex TV US", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plex_us.m3u", cap: 220 },
-  { id: "samsung-ca", label: "Samsung TV Plus CA", group: "Canada", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/samsungtvplus_ca.m3u", cap: 160 },
-  { id: "samsung-us", label: "Samsung TV Plus US", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/samsungtvplus_us.m3u", cap: 200 },
-  { id: "tubi-all", label: "Tubi Live TV", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/tubi_all.m3u", cap: 180 },
-  { id: "roku-all", label: "Roku Live TV", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/roku_all.m3u", cap: 160 },
-  { id: "freetv-global", label: "Free-TV Curated", group: "World", url: "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8", cap: 180 },
-  { id: "iptv-ca", label: "Canada Broadcast", group: "Canada", url: "https://iptv-org.github.io/iptv/countries/ca.m3u", cap: 120 },
-  { id: "iptv-us", label: "USA Broadcast", group: "USA", url: "https://iptv-org.github.io/iptv/countries/us.m3u", cap: 180 },
-  { id: "iptv-uk", label: "UK Broadcast", group: "UK", url: "https://iptv-org.github.io/iptv/countries/uk.m3u", cap: 100 },
-  { id: "iptv-sports", label: "iptv-org Sports", group: "Sports", url: "https://iptv-org.github.io/iptv/categories/sports.m3u", cap: 100 },
-  { id: "iptv-movies", label: "iptv-org Movies", group: "Movies", url: "https://iptv-org.github.io/iptv/categories/movies.m3u", cap: 100 },
-  { id: "iptv-news", label: "iptv-org News", group: "News", url: "https://iptv-org.github.io/iptv/categories/news.m3u", cap: 80 },
+  // Canadian Priority Feeds (Updated every 6h–24h upstream)
+  { id: "pluto-ca-6h", label: "Pluto TV Canada (6h HD)", group: "Canada", url: "https://raw.githubusercontent.com/BuddyChewChew/pluto/refs/heads/main/pluto_ca.m3u", cap: 260 },
+  { id: "pluto-ca", label: "Pluto TV Canada", group: "Canada", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plutotv_ca.m3u", cap: 220 },
+  { id: "plex-ca", label: "Plex TV Canada", group: "Canada", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plex_ca.m3u", cap: 240 },
+  { id: "samsung-ca", label: "Samsung TV Plus CA", group: "Canada", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/samsungtvplus_ca.m3u", cap: 200 },
+  { id: "distro-ca-us", label: "DistroTV Canada + US", group: "Canada", url: "https://www.apsattv.com/distro.m3u", cap: 220 },
+  { id: "iptv-ca", label: "Canada Broadcast", group: "Canada", url: "https://iptv-org.github.io/iptv/countries/ca.m3u", cap: 220 },
+
+  // Major North American & Global Free FAST Networks
+  { id: "pluto-us", label: "Pluto TV US", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plutotv_us.m3u", cap: 260 },
+  { id: "plex-us", label: "Plex TV US", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plex_us.m3u", cap: 240 },
+  { id: "samsung-us", label: "Samsung TV Plus US", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/samsungtvplus_us.m3u", cap: 220 },
+  { id: "xumo-us", label: "Xumo Live TV", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/xumo-playlist-generator/refs/heads/main/playlists/xumo_playlist.m3u", cap: 220 },
+  { id: "tubi-all", label: "Tubi Live TV", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/tubi_all.m3u", cap: 200 },
+  { id: "roku-all", label: "Roku Live TV", group: "USA", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/roku_all.m3u", cap: 180 },
+
+  // Curated Global Free-to-Air & Genre Databases
+  { id: "freetv-global", label: "Free-TV Curated HD", group: "World", url: "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8", cap: 220 },
+  { id: "iptv-us", label: "USA Broadcast", group: "USA", url: "https://iptv-org.github.io/iptv/countries/us.m3u", cap: 200 },
+  { id: "iptv-uk", label: "UK Broadcast", group: "UK", url: "https://iptv-org.github.io/iptv/countries/uk.m3u", cap: 120 },
+  { id: "iptv-sports", label: "iptv-org Sports", group: "Sports", url: "https://iptv-org.github.io/iptv/categories/sports.m3u", cap: 140 },
+  { id: "iptv-movies", label: "iptv-org Movies", group: "Movies", url: "https://iptv-org.github.io/iptv/categories/movies.m3u", cap: 140 },
+  { id: "iptv-series", label: "iptv-org Series", group: "Entertainment", url: "https://iptv-org.github.io/iptv/categories/series.m3u", cap: 100 },
+  { id: "iptv-news", label: "iptv-org News", group: "News", url: "https://iptv-org.github.io/iptv/categories/news.m3u", cap: 100 },
+  { id: "iptv-entertainment", label: "iptv-org Entertainment", group: "Entertainment", url: "https://iptv-org.github.io/iptv/categories/entertainment.m3u", cap: 100 },
+  { id: "iptv-comedy", label: "iptv-org Comedy", group: "Comedy", url: "https://iptv-org.github.io/iptv/categories/comedy.m3u", cap: 90 },
+  { id: "iptv-docs", label: "iptv-org Documentary", group: "Documentary", url: "https://iptv-org.github.io/iptv/categories/documentary.m3u", cap: 90 },
+  { id: "iptv-kids", label: "iptv-org Kids", group: "Kids & Family", url: "https://iptv-org.github.io/iptv/categories/kids.m3u", cap: 90 },
+  { id: "iptv-classic", label: "iptv-org Classic TV", group: "Classic TV", url: "https://iptv-org.github.io/iptv/categories/classic.m3u", cap: 90 },
+  { id: "iptv-weather", label: "iptv-org Weather", group: "News", url: "https://iptv-org.github.io/iptv/categories/weather.m3u", cap: 50 },
 ];
+
+// Known Canadian Network & Broadcaster Signatures (prioritized during discovery & catalog ranking)
+const CANADIAN_NETWORK_REGEX =
+  / (cbc|cbc news|cbc gem|radio-canada|ici rdi|ici tele|ctv|ctv news|global news|global tv|cp24|cpac|tvo|knowledge network|yes tv|omni|aptn|tva|noovo|chch|sportsnet|tsn|bnn|bloomberg canada|weather network|meteomedia|citynews|citytv|ami-tv|super channel|flavour network|home network|tele-quebec|savoir media|ontario legislature|assemblee nationale|canada|toronto|vancouver|montreal|calgary|edmonton|ottawa|winnipeg|halifax) /i;
+
+function isCanadianChannel(ch) {
+  const hay = `${ch?.name || ""} ${ch?.groupTitle || ""} ${ch?.sourceHub || ""} ${ch?.channelId || ""}`;
+  return CANADIAN_NETWORK_REGEX.test(hay) || detectRegionCode(ch) === "ca";
+}
 
 // ─── Stage 1: Security & Canonical URL Normalization ─────────────────────────
 
@@ -217,7 +243,7 @@ function detectRegionCode(ch) {
     ["hob", /(-hob\b|\bhobart\b)/],
     ["tas", /(-tas\b|\btasmania\b)/],
     ["nz", /\b(nz|new zealand|threenow|whakaata|wairarapa)\b/],
-    ["ca", /(-ca\b|pluto-ca|plex-ca|samsung-ca|iptv-ca|\bcanada\b)/],
+    ["ca", /(-ca\b|pluto-ca|plex-ca|samsung-ca|iptv-ca|\bcanada\b|\bcbc\b|\bctv\b|\bcp24\b|\bcpac\b|\btvo\b|\baptn\b|\bchch\b|\bsportsnet\b|\btsn\b|\bglobal news\b|\btoronto\b|\bmontreal\b|\bvancouver\b|\bottawa\b|\bcalgary\b)/],
     ["us", /(-us\b|pluto-us|plex-us|samsung-us|iptv-us|\busa\b)/],
     ["uk", /(-uk\b|iptv-uk|\buk\b)/],
   ];
@@ -685,6 +711,7 @@ const XMLTV_EPG_SOURCES = [
   { id: "samsung-us", url: "https://i.mjh.nz/SamsungTVPlus/us.xml.gz", gzipped: true },
   { id: "roku-all", url: "https://i.mjh.nz/Roku/all.xml.gz", gzipped: true },
   { id: "tubi-all", url: "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/tubi_epg.xml", gzipped: false },
+  { id: "xumo-us", url: "https://raw.githubusercontent.com/BuddyChewChew/xumo-playlist-generator/refs/heads/main/playlists/xumo_epg.xml", gzipped: false },
 ];
 
 function decodeXmlEntities(str) {
@@ -923,6 +950,222 @@ async function buildAndPublishCompactEpg(catalogChannels) {
   return epgManifest;
 }
 
+
+// ─── Fresh Multi-Source Web & GitHub Playlist Discovery (Last 30 Days Only) ──
+
+function getFreshCutoffIsoDate(daysAgo = FRESH_SEARCH_DAYS) {
+  const d = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Queries GitHub's official Search API for recently pushed public IPTV & Canadian
+ * M3U repositories (pushed within the last 30 days) and extracts raw .m3u/.m3u8 URLs.
+ * Uses GH_PAT when available for high rate limits and zero CAPTCHAs.
+ */
+async function discoverFreshGitHubPlaylists() {
+  const cutoff = getFreshCutoffIsoDate(FRESH_SEARCH_DAYS);
+  const queries = [
+    `canada iptv m3u pushed:>${cutoff}`,
+    `cbc OR ctv OR "global news" m3u8 pushed:>${cutoff}`,
+    `free iptv playlist m3u8 canada pushed:>${cutoff}`,
+    `fast tv pluto plex samsung xumo m3u pushed:>${cutoff}`,
+  ];
+
+  const ghHeaders = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "RabbitTV-FreshDiscovery/3.0",
+    ...(GH_PAT ? { Authorization: `Bearer ${GH_PAT}` } : {}),
+  };
+
+  const discoveredPlaylists = [];
+  const seenRepos = new Set();
+  const seenPlaylistUrls = new Set(DISCOVERY_SOURCES.map((s) => s.url));
+
+  for (const q of queries) {
+    if (discoveredPlaylists.length >= MAX_WEB_DISCOVERY_PLAYLISTS) break;
+    const searchUrl = `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=6`;
+    const r = await fetchWithTimeout(searchUrl, 10000, ghHeaders);
+    if (!r.ok || !r.res.ok) {
+      console.log(`[Fresh-GH] Query skipped (${r.ok ? "HTTP " + r.res.status : r.error}): ${q}`);
+      continue;
+    }
+
+    let json = null;
+    try {
+      json = await r.res.json();
+    } catch {
+      continue;
+    }
+    const items = Array.isArray(json?.items) ? json.items : [];
+
+    for (const repo of items) {
+      if (discoveredPlaylists.length >= MAX_WEB_DISCOVERY_PLAYLISTS) break;
+      const fullName = repo?.full_name;
+      const branch = repo?.default_branch || "main";
+      if (!fullName || seenRepos.has(fullName) || repo.archived || repo.disabled) continue;
+      seenRepos.add(fullName);
+
+      // Inspect root directory & common playlist folders via GitHub Contents API
+      const inspectPaths = ["", "playlists", "streams", "lists", "m3u"];
+      let foundInRepo = 0;
+
+      for (const subPath of inspectPaths) {
+        if (foundInRepo >= 3 || discoveredPlaylists.length >= MAX_WEB_DISCOVERY_PLAYLISTS) break;
+        const apiPath = subPath
+          ? `https://api.github.com/repos/${fullName}/contents/${subPath}`
+          : `https://api.github.com/repos/${fullName}/contents`;
+        const cr = await fetchWithTimeout(apiPath, 7500, ghHeaders);
+        if (!cr.ok || !cr.res.ok) continue;
+
+        let files = null;
+        try {
+          files = await cr.res.json();
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(files)) continue;
+
+        // Prioritize Canada / North America / English / Sports / News / All playlists first
+        const m3uFiles = files
+          .filter(
+            (f) =>
+              f?.type === "file" &&
+              typeof f.name === "string" &&
+              /\.(m3u8?|txt)$/i.test(f.name) &&
+              /m3u|iptv|canada|ca\b|tv|playlist|fast|pluto|plex|samsung|xumo|distro/i.test(f.name) &&
+              Number(f.size || 0) > 120 &&
+              Number(f.size || 0) < 1024 * 1024
+          )
+          .sort((a, b) => {
+            const scoreName = (nm) =>
+              (/(canada|\bca\b|cbc|ctv|global)/i.test(nm) ? 100 : 0) +
+              (/(fast|pluto|plex|samsung|xumo|distro|free)/i.test(nm) ? 40 : 0) +
+              (/\.m3u8?$/i.test(nm) ? 20 : 0);
+            return scoreName(b.name) - scoreName(a.name);
+          });
+
+        for (const f of m3uFiles) {
+          if (foundInRepo >= 3 || discoveredPlaylists.length >= MAX_WEB_DISCOVERY_PLAYLISTS) break;
+          const rawUrl =
+            f.download_url ||
+            `https://raw.githubusercontent.com/${fullName}/${branch}/${f.path}`;
+          if (!isSafePublicStreamUrl(rawUrl) || seenPlaylistUrls.has(rawUrl)) continue;
+          seenPlaylistUrls.add(rawUrl);
+          foundInRepo++;
+          const isCaNamed = /(canada|\bca\b|cbc|ctv|global|toronto|quebec)/i.test(`${fullName} ${f.name}`);
+          discoveredPlaylists.push({
+            id: `gh-${fullName.replace(/[^a-z0-9]/gi, "-").toLowerCase().slice(0, 24)}-${foundInRepo}`,
+            label: `GitHub Fresh (${repo.name})`,
+            group: isCaNamed ? "Canada" : "World",
+            url: rawUrl,
+            cap: isCaNamed ? 140 : 80,
+          });
+        }
+      }
+    }
+  }
+
+  console.log(`[Fresh-GH] Found ${discoveredPlaylists.length} recently updated (<${FRESH_SEARCH_DAYS}d) GitHub playlists.`);
+  return discoveredPlaylists;
+}
+
+/**
+ * Queries DuckDuckGo HTML (past-month filter `df=m`) & Reddit Public JSON (past-month,
+ * newest first) for freshly shared public M3U/M3U8 playlist links (Canada + Free IPTV).
+ * Gracefully handles rate-limits without ever failing the pipeline.
+ */
+async function discoverFreshWebAndRedditPlaylists(existingUrlSet) {
+  const discovered = [];
+  const seen = new Set(existingUrlSet);
+
+  const extractM3uLinksFromText = (text) => {
+    const matches = String(text || "").match(/https?:\/\/[^\s"'<>()]+?\.m3u8?(?:\?[^\s"'<>()]*)?/gi) || [];
+    return matches
+      .map((u) => u.replace(/[),.;]+$/, "").trim())
+      .filter((u) => isSafePublicStreamUrl(u) && !seen.has(u));
+  };
+
+  // 1. Fresh Reddit JSON posts from the past month (Canada + Free Public IPTV)
+  const redditQueries = [
+    "free iptv m3u canada",
+    "canada m3u8 cbc ctv global",
+    "free public iptv m3u playlist github",
+  ];
+  for (const rq of redditQueries) {
+    if (discovered.length >= 8) break;
+    const url = `https://www.reddit.com/search.json?q=${encodeURIComponent(rq)}&sort=new&t=month&limit=10`;
+    const r = await fetchWithTimeout(url, 7000, {
+      "User-Agent": "RabbitTV-PublicFeedDiscovery/3.0",
+      Accept: "application/json",
+    });
+    if (!r.ok || !r.res.ok) continue;
+    try {
+      const json = await r.res.json();
+      const posts = Array.isArray(json?.data?.children) ? json.data.children : [];
+      for (const p of posts) {
+        const body = `${p?.data?.url || ""} ${p?.data?.selftext || ""}`;
+        for (const m3uUrl of extractM3uLinksFromText(body)) {
+          if (discovered.length >= 8) break;
+          seen.add(m3uUrl);
+          const isCa = /(canada|\bca\b|cbc|ctv|global)/i.test(`${p?.data?.title || ""} ${m3uUrl}`);
+          discovered.push({
+            id: `web-rd-${discovered.length + 1}`,
+            label: "Fresh Community Feed",
+            group: isCa ? "Canada" : "World",
+            url: m3uUrl,
+            cap: 80,
+          });
+        }
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+
+  // 2. Fresh DuckDuckGo HTML search (df=m => past 30 days only; avoids Google/Yandex CAPTCHA blocks)
+  const ddgQueries = [
+    'site:raw.githubusercontent.com "canada" ".m3u"',
+    'site:gist.githubusercontent.com "canada" "m3u8"',
+  ];
+  for (const dq of ddgQueries) {
+    if (discovered.length >= 12) break;
+    const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(dq)}&df=m`;
+    const r = await fetchWithTimeout(ddgUrl, 7500, {
+      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    });
+    if (!r.ok || !r.res.ok) continue;
+    try {
+      const html = (await r.res.text()).slice(0, 300 * 1024);
+      // Decode DuckDuckGo uddg redirect parameters to extract real target URLs
+      const decodedUrls = [];
+      const uddgRx = /uddg=([^&"']+)/gi;
+      let um;
+      while ((um = uddgRx.exec(html)) !== null) {
+        try {
+          decodedUrls.push(decodeURIComponent(um[1]));
+        } catch {}
+      }
+      for (const candidateUrl of extractM3uLinksFromText(decodedUrls.join(" "))) {
+        if (discovered.length >= 12) break;
+        seen.add(candidateUrl);
+        discovered.push({
+          id: `web-ddg-${discovered.length + 1}`,
+          label: "Fresh Web Search Feed",
+          group: /(canada|\bca\b)/i.test(candidateUrl) ? "Canada" : "World",
+          url: candidateUrl,
+          cap: 80,
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  console.log(`[Fresh-Web] Found ${discovered.length} additional fresh (<30d) web/community playlists.`);
+  return discovered;
+}
+
 async function main() {
   const runStartedAt = Date.now();
   const ffprobeReady = await hasFfprobe();
@@ -953,12 +1196,26 @@ async function main() {
 
   let discoveredCount = 0;
   if (MODE === "discover" || prevChannels.length === 0) {
-    console.log(`[Discovery] Crawling ${DISCOVERY_SOURCES.length} public FAST/FTA sources...`);
+    // 1. Run fresh (<30d) GitHub Repo + DuckDuckGo + Reddit discovery in parallel!
+    const [freshGhSources, freshWebSources] = await Promise.all([
+      discoverFreshGitHubPlaylists().catch(() => []),
+      discoverFreshWebAndRedditPlaylists(DISCOVERY_SOURCES.map((s) => s.url)).catch(() => []),
+    ]);
+
+    const allDiscoverySources = [
+      ...DISCOVERY_SOURCES,
+      ...freshGhSources,
+      ...freshWebSources,
+    ];
+
+    console.log(`[Discovery] Crawling ${allDiscoverySources.length} total fresh FAST, Canadian & web sources...`);
     const fetched = await Promise.allSettled(
-      DISCOVERY_SOURCES.map(async (src) => {
+      allDiscoverySources.map(async (src) => {
         const r = await fetchWithTimeout(src.url, 12000);
         if (!r.ok || !r.res.ok) return [];
         const txt = await r.res.text();
+        // If a crawled link is a direct single .m3u8 media stream instead of an M3U directory, ignore it here
+        if (!txt.includes("#EXTINF:")) return [];
         return parseM3uCandidates(txt, src);
       })
     );
@@ -966,6 +1223,10 @@ async function main() {
       if (r.status !== "fulfilled") continue;
       for (const cand of r.value) {
         const before = candidateByCanonUrl.size;
+        // Auto-tag known Canadian broadcaster channels into "Canada" group cleanly
+        if (isCanadianChannel(cand) && (!cand.groupTitle || cand.groupTitle === "World")) {
+          cand.groupTitle = "Canada";
+        }
         addCandidate(cand);
         if (candidateByCanonUrl.size > before) discoveredCount++;
       }
@@ -1033,10 +1294,13 @@ async function main() {
     }
   }
 
-  // Sort: UP first (fastest first), then SLOW (deprioritized)
+  // Sort: UP first, Canadian & built-in channels prioritized, then fastest latency, then SLOW
   const verifiedChannels = Array.from(dedupMap.values())
     .sort((a, b) => {
       if (a.health !== b.health) return a.health === "up" ? -1 : 1;
+      const aCa = a.regionCode === "ca" || isCanadianChannel(a) ? 0 : 1;
+      const bCa = b.regionCode === "ca" || isCanadianChannel(b) ? 0 : 1;
+      if (aCa !== bCa) return aCa - bCa;
       if (Boolean(a.isDynamic) !== Boolean(b.isDynamic)) return a.isDynamic ? 1 : -1;
       return (a.latencyMs || 9999) - (b.latencyMs || 9999);
     })
