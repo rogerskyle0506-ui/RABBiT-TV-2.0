@@ -351,7 +351,7 @@ const VIEWPORT_HEADER_STYLES = `
     position: relative;
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: center;
     width: 100%;
     max-width: 244px;
     height: clamp(58px, 16.8vw, 78px);
@@ -365,10 +365,10 @@ const VIEWPORT_HEADER_STYLES = `
   .rabtv-hdr-logo-img {
     width: 100%;
     height: 100%;
-    object-fit: contain;
-    object-position: right center;
-    transform: scale(1.48, 1.66);
-    transform-origin: 96% 50%;
+    object-fit: fill;
+    object-position: center center;
+    transform: scale(1.20, 1.52);
+    transform-origin: center center;
     display: block;
   }
 
@@ -712,8 +712,10 @@ const VIEWPORT_HEADER_STYLES = `
     }
 
     .rabtv-hdr-logo-img {
-      transform: scale(1.40, 1.58);
-      transform-origin: 96% 50%;
+      object-fit: fill;
+      object-position: center center;
+      transform: scale(1.26, 1.54);
+      transform-origin: center center;
     }
 
     .rabtv-dual-wrapper {
