@@ -22,6 +22,7 @@ on:
           - providers
           - livetv-health
           - livetv-discover
+          - livetv-epg
 
 # Single serialization lock prevents concurrent GitHub Gist PATCH or git push races
 concurrency:
@@ -68,6 +69,10 @@ jobs:
                 RUN_LIVETV="true"
                 LIVETV_MODE="discover"
                 ;;
+              livetv-epg)
+                RUN_LIVETV="true"
+                LIVETV_MODE="epg"
+                ;;
               *)
                 RUN_PROVIDERS="true"
                 RUN_LIVETV="true"
@@ -80,12 +85,15 @@ jobs:
             RUN_LIVETV="true"
             LIVETV_MODE="discover"
           else
-            # 6-hour tick: always verify embed providers; run Live TV health on 00:00 & 12:00 UTC windows
+            # 6-hour tick: always verify embed providers; run Live TV 12h health on 00:00 & 12:00 UTC,
+            # and fast 6h EPG guide refresh on 06:00 & 18:00 UTC so Now Playing & finish times stay fresh!
             RUN_PROVIDERS="true"
             HOUR_NUM=$((10#$UTC_HOUR))
+            RUN_LIVETV="true"
             if [ "$HOUR_NUM" -lt 3 ] || { [ "$HOUR_NUM" -ge 12 ] && [ "$HOUR_NUM" -lt 15 ]; }; then
-              RUN_LIVETV="true"
               LIVETV_MODE="health"
+            else
+              LIVETV_MODE="epg"
             fi
           fi
 
@@ -225,6 +233,7 @@ jobs:
           node-version: "22"
 
       - name: Install ffprobe (Media Frame Verification)
+        if: needs.plan.outputs.livetv_mode != 'epg'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
@@ -238,16 +247,15 @@ jobs:
         run: |
           node scripts/live-tv-pipeline.mjs --mode=${{ needs.plan.outputs.livetv_mode }}
 
-      - name: Commit Atomic Verified Static Mirror (skip CI build)
+      - name: Commit Atomic Verified Catalog & EPG Guide (skip CI build)
         run: |
-          if [ -n "$(git status --porcelain public/live-catalog-verified.json)" ]; then
+          if [ -n "$(git status --porcelain public/live-catalog-verified.json public/live-epg-guide.json)" ]; then
             git config user.name "RABBiT TV Live Reliability Bot"
             git config user.email "actions@users.noreply.github.com"
-            git add public/live-catalog-verified.json
-            COUNT=$(node -e "console.log(JSON.parse(require('fs').readFileSync('public/live-catalog-verified.json','utf8')).verifiedWorkingCount)")
-            git commit -m "chore(live-tv): atomic ${{ needs.plan.outputs.livetv_mode }} publish (${COUNT} verified streams) [skip ci]"
+            git add public/live-catalog-verified.json public/live-epg-guide.json 2>/dev/null || true
+            git commit -m "chore(live-tv): atomic ${{ needs.plan.outputs.livetv_mode }} catalog & EPG update [skip ci]"
             git pull --rebase origin "${GITHUB_REF_NAME:-main}" || true
             git push
           else
-            echo "No snapshot diff to commit."
+            echo "No catalog or EPG diff to commit."
           fi
