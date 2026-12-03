@@ -1538,6 +1538,23 @@ function Home() {
   const [cardSize, setCardSize] = useState<CardSize>(() => getSavedCardSize());
   const radioWasPlayingBeforePreviewRef = useRef<boolean>(false);
 
+  const handleCloseQuickPreview = useCallback((resumeRadio = true) => {
+    setPreviewItem(null);
+    setShowTrailerFrame(false);
+    if (resumeRadio && radioWasPlayingBeforePreviewRef.current) {
+      radioWasPlayingBeforePreviewRef.current = false;
+      const userStillWantsRadio =
+        typeof window === "undefined" ||
+        localStorage.getItem("rabtv_bg_music_state") !== "paused";
+      if (userStillWantsRadio) {
+        bgAudio.play();
+        syncBackgroundRadioState(true);
+      }
+    } else if (!resumeRadio) {
+      radioWasPlayingBeforePreviewRef.current = false;
+    }
+  }, []);
+
   const flashToast = useCallback((msg: string) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToastMsg(msg);
@@ -1973,23 +1990,6 @@ function Home() {
     },
     [flashToast]
   );
-
-  const handleCloseQuickPreview = useCallback((resumeRadio = true) => {
-    setPreviewItem(null);
-    setShowTrailerFrame(false);
-    if (resumeRadio && radioWasPlayingBeforePreviewRef.current) {
-      radioWasPlayingBeforePreviewRef.current = false;
-      const userStillWantsRadio =
-        typeof window === "undefined" ||
-        localStorage.getItem("rabtv_bg_music_state") !== "paused";
-      if (userStillWantsRadio) {
-        bgAudio.play();
-        syncBackgroundRadioState(true);
-      }
-    } else if (!resumeRadio) {
-      radioWasPlayingBeforePreviewRef.current = false;
-    }
-  }, []);
 
   // Quick-Peek & Official Trailer Modal Loader (Auto-pauses radio on open, auto-resumes on close!)
   const handleOpenQuickPreview = useCallback((item: MediaItem) => {
