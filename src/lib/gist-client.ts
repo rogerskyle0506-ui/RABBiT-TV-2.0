@@ -1,32 +1,47 @@
 // src/lib/gist-client.ts
 /**
  * ============================================================================
- * ENTERPRISE GITHUB GIST TRANSPORT LAYER (gist-client.ts)
+ * ENTERPRISE GITHUB GIST TRANSPORT LAYER (gist-client.ts v2)
  * ============================================================================
- * Shared infrastructure for referrals, bugReports, community-service, report,
- * live-feed-service, and updater:
+ * Shared infrastructure for keys, trials, referrals, bugReports, chats, and admin:
  *  - ETag / If-None-Match conditional GET caching (304 responses do NOT burn
  *    GitHub's 5,000 req/hr primary PAT rate limit)
- *  - Single-flight GET deduplication across concurrent boot/tab calls
- *  - Automatic `truncated: true` -> `raw_url` hydration (prevents silent JSON
- *    truncation & catastrophic file wipes as Gist files grow)
- *  - Serialized per-Gist write queue with 1.05s mutative request pacing
- *    (complies with GitHub's secondary rate limit rules & prevents lost writes)
- *  - Retry-After / X-RateLimit-Reset backoff & circuit breaker
- *  - Prototype-pollution-safe JSON parser & cryptographic ID generator
+ *  - Single-flight GET deduplication with safe 22s floor (a fast caller can
+ *    NEVER poison shared boot fetches with a premature timeout!)
+ *  - Automatic 1x retry on transient timeout / network hiccup
+ *  - Automatic `truncated: true` or missing `content` -> `raw_url` hydration
+ *  - Serialized per-Gist write queue with 1.05s pacing + file deletion (`null`)
+ *    support for cleaning bloated Live TV/EPG files out of the Auth/Keys Gist
+ *  - Full live diagnostics (`getGistDiagnostics()`) so Admin screens immediately
+ *    surface missing build env vars, HTTP 401/403/429, timeouts, or Gist bloat!
  */
 
-const DEFAULT_GIST_ID = ((import.meta as any).env?.VITE_GIST_ID as string) || "";
-const DEFAULT_GH_PAT = ((import.meta as any).env?.VITE_GH_PAT as string) || "";
+const DEFAULT_GIST_ID = (
+  ((import.meta as any).env?.VITE_GIST_ID as string) ||
+  ""
+).trim();
+const DEFAULT_GH_PAT = (
+  ((import.meta as any).env?.VITE_GH_PAT as string) ||
+  ((import.meta as any).env?.VITE_GITHUB_TOKEN as string) ||
+  ""
+).trim();
 
-const DEFAULT_TIMEOUT_MS = 9000;
+const DEFAULT_TIMEOUT_MS = 22000;
+const MIN_FULL_GIST_TIMEOUT_MS = 18000;
 const MUTATION_PACING_MS = 1050; // GitHub best practice: >= 1s between PATCH calls
 const MIN_FRESH_MS = 8000; // Reuse very recent snapshot within 8s unless forced
+
+export const BLOATED_LIVE_GIST_FILES = [
+  "live_catalog_verified.json",
+  "live_catalog_previous.json",
+  "live_epg_guide.json",
+] as const;
 
 export interface GistFilePayload {
   content?: string;
   truncated?: boolean;
   raw_url?: string;
+  size?: number;
 }
 
 export interface GistSnapshot {
@@ -37,6 +52,22 @@ export interface GistSnapshot {
   files: Record<string, GistFilePayload>;
 }
 
+export interface GistDiagnostics {
+  configured: boolean;
+  hasGistId: boolean;
+  hasPat: boolean;
+  gistIdPreview: string;
+  lastHttpStatus: number | null;
+  lastError: string | null;
+  lastFetchedAt: number;
+  rateLimitedUntil: number;
+  totalEstimatedBytes: number;
+  fileCount: number;
+  fileNames: string[];
+  truncatedFiles: string[];
+  bloatedLiveFiles: string[];
+}
+
 interface GistCacheSlot {
   snapshot: GistSnapshot | null;
   inFlightGet: Promise<GistSnapshot | null> | null;
@@ -44,6 +75,8 @@ interface GistCacheSlot {
   inTransactionDepth: number;
   lastMutationAt: number;
   rateLimitedUntil: number;
+  lastHttpStatus: number | null;
+  lastError: string | null;
 }
 
 const slots = new Map<string, GistCacheSlot>();
@@ -58,6 +91,8 @@ function getSlot(gistId: string): GistCacheSlot {
       inTransactionDepth: 0,
       lastMutationAt: 0,
       rateLimitedUntil: 0,
+      lastHttpStatus: null,
+      lastError: null,
     };
     slots.set(gistId, slot);
   }
@@ -79,7 +114,7 @@ export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T
   }
 }
 
-/** Cryptographically strong ID generator (zero Math.random() entropy weakness) */
+/** Cryptographically strong ID generator */
 export function generateSecureId(prefix = "id", randomBytes = 6): string {
   const ts = Date.now().toString(36);
   try {
@@ -102,7 +137,51 @@ export function generateSecureId(prefix = "id", randomBytes = 6): string {
 }
 
 export function isGistConfigured(gistId = DEFAULT_GIST_ID): boolean {
-  return Boolean(gistId && DEFAULT_GH_PAT);
+  return Boolean((gistId || "").trim() && DEFAULT_GH_PAT);
+}
+
+/**
+ * Exposes live Gist health, env-var status, HTTP errors, and bloat size for Admin diagnostics.
+ */
+export function getGistDiagnostics(gistId = DEFAULT_GIST_ID): GistDiagnostics {
+  const cleanId = (gistId || DEFAULT_GIST_ID).trim();
+  const slot = getSlot(cleanId || "default");
+  const files = slot.snapshot?.files || {};
+  const fileNames = Object.keys(files);
+  let totalEstimatedBytes = 0;
+  const truncatedFiles: string[] = [];
+  const bloatedLiveFiles: string[] = [];
+
+  for (const name of fileNames) {
+    const f = files[name];
+    const sz =
+      typeof f?.size === "number" && f.size > 0
+        ? f.size
+        : typeof f?.content === "string"
+          ? f.content.length
+          : 0;
+    totalEstimatedBytes += sz;
+    if (f?.truncated) truncatedFiles.push(name);
+    if ((BLOATED_LIVE_GIST_FILES as readonly string[]).includes(name)) {
+      bloatedLiveFiles.push(name);
+    }
+  }
+
+  return {
+    configured: Boolean(cleanId && DEFAULT_GH_PAT),
+    hasGistId: Boolean(cleanId),
+    hasPat: Boolean(DEFAULT_GH_PAT),
+    gistIdPreview: cleanId ? `${cleanId.slice(0, 6)}…${cleanId.slice(-4)}` : "MISSING",
+    lastHttpStatus: slot.lastHttpStatus,
+    lastError: slot.lastError,
+    lastFetchedAt: slot.snapshot?.fetchedAt || 0,
+    rateLimitedUntil: slot.rateLimitedUntil,
+    totalEstimatedBytes,
+    fileCount: fileNames.length,
+    fileNames,
+    truncatedFiles,
+    bloatedLiveFiles,
+  };
 }
 
 async function fetchWithAbortTimeout(
@@ -156,9 +235,8 @@ function sleepMs(ms: number): Promise<void> {
 }
 
 /**
- * Fetches the full Gist snapshot using ETag conditional caching and single-flight
- * deduplication. `304 Not Modified` responses reuse the cached files with zero
- * GitHub primary rate-limit cost.
+ * Fetches the full Gist snapshot using ETag conditional caching, safe 22s
+ * timeout floor, 1x automatic retry on transient timeout, and single-flight dedupe.
  */
 export async function fetchGistSnapshot(options?: {
   gistId?: string;
@@ -167,9 +245,15 @@ export async function fetchGistSnapshot(options?: {
   timeoutMs?: number;
 }): Promise<GistSnapshot | null> {
   const gistId = (options?.gistId || DEFAULT_GIST_ID).trim();
-  if (!gistId || !DEFAULT_GH_PAT) return null;
+  const slot = getSlot(gistId || "default");
 
-  const slot = getSlot(gistId);
+  if (!gistId || !DEFAULT_GH_PAT) {
+    slot.lastError = !gistId
+      ? "Missing VITE_GIST_ID in app build"
+      : "Missing VITE_GH_PAT in app build";
+    return null;
+  }
+
   const now = Date.now();
   const maxAge = options?.maxAgeMs ?? MIN_FRESH_MS;
 
@@ -181,8 +265,8 @@ export async function fetchGistSnapshot(options?: {
     return slot.snapshot;
   }
 
-  // Respect GitHub rate-limit backoff window
   if (slot.rateLimitedUntil > now) {
+    slot.lastError = `GitHub rate-limited until ${new Date(slot.rateLimitedUntil).toLocaleTimeString()}`;
     return slot.snapshot;
   }
 
@@ -190,63 +274,99 @@ export async function fetchGistSnapshot(options?: {
     return slot.inFlightGet;
   }
 
+  // Never allow a short caller timeout (e.g., 6.5s) to abort a shared multi-file Gist fetch!
+  const effectiveTimeoutMs = Math.max(
+    MIN_FULL_GIST_TIMEOUT_MS,
+    options?.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  );
+
   const task = (async (): Promise<GistSnapshot | null> => {
     const apiUrl = `https://api.github.com/gists/${encodeURIComponent(gistId)}`;
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${DEFAULT_GH_PAT}`,
-      Accept: "application/vnd.github+json",
-      "User-Agent": "RabbitTV-App",
-    };
 
-    if (slot.snapshot?.etag) {
-      headers["If-None-Match"] = slot.snapshot.etag;
-    }
+    const attemptOnce = async (): Promise<{ done: boolean; snap: GistSnapshot | null }> => {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${DEFAULT_GH_PAT}`,
+        Accept: "application/vnd.github+json",
+      };
 
-    try {
-      const res = await fetchWithAbortTimeout(
-        apiUrl,
-        { method: "GET", headers, cache: "no-store" },
-        options?.timeoutMs ?? DEFAULT_TIMEOUT_MS
-      );
+      if (slot.snapshot?.etag) {
+        headers["If-None-Match"] = slot.snapshot.etag;
+      }
 
-      const dateHeader = res.headers.get("date");
-      const parsedServerMs = dateHeader ? Date.parse(dateHeader) : NaN;
-      const serverTimeMs = !isNaN(parsedServerMs) ? parsedServerMs : Date.now();
+      try {
+        const res = await fetchWithAbortTimeout(
+          apiUrl,
+          { method: "GET", headers, cache: "no-store" },
+          effectiveTimeoutMs
+        );
+        slot.lastHttpStatus = res.status;
 
-      if (res.status === 304 && slot.snapshot) {
-        slot.snapshot = {
-          ...slot.snapshot,
+        const dateHeader = res.headers.get("date");
+        const parsedServerMs = dateHeader ? Date.parse(dateHeader) : NaN;
+        const serverTimeMs = !isNaN(parsedServerMs) ? parsedServerMs : Date.now();
+
+        if (res.status === 304 && slot.snapshot) {
+          slot.lastError = null;
+          slot.snapshot = {
+            ...slot.snapshot,
+            fetchedAt: Date.now(),
+            serverTimeMs,
+          };
+          return { done: true, snap: slot.snapshot };
+        }
+
+        if (res.status === 401) {
+          slot.lastError = "HTTP 401 Unauthorized — VITE_GH_PAT rejected by GitHub";
+          return { done: true, snap: slot.snapshot };
+        }
+
+        if (res.status === 404) {
+          slot.lastError = "HTTP 404 Not Found — check VITE_GIST_ID or PAT gist scope";
+          return { done: true, snap: slot.snapshot };
+        }
+
+        if (res.status === 403 || res.status === 429) {
+          updateRateLimitFromHeaders(slot, res);
+          slot.lastError = `HTTP ${res.status} — GitHub rate limit or missing gist permission`;
+          return { done: true, snap: slot.snapshot };
+        }
+
+        if (!res.ok) {
+          slot.lastError = `HTTP ${res.status} from GitHub Gist API`;
+          return { done: true, snap: slot.snapshot };
+        }
+
+        const data = await res.json();
+        const etag = res.headers.get("etag") || slot.snapshot?.etag || null;
+        const snapshot: GistSnapshot = {
+          gistId,
+          etag,
           fetchedAt: Date.now(),
           serverTimeMs,
+          files: (data && typeof data.files === "object" ? data.files : {}) as Record<
+            string,
+            GistFilePayload
+          >,
         };
-        return slot.snapshot;
+        slot.snapshot = snapshot;
+        slot.lastError = null;
+        return { done: true, snap: snapshot };
+      } catch (err: any) {
+        slot.lastError =
+          err?.name === "AbortError"
+            ? `Gist GET timed out after ${Math.round(effectiveTimeoutMs / 1000)}s (Gist may be bloated with Live TV files)`
+            : String(err?.message || "Network error contacting GitHub Gist");
+        return { done: false, snap: slot.snapshot };
       }
+    };
 
-      if (res.status === 403 || res.status === 429) {
-        updateRateLimitFromHeaders(slot, res);
-        return slot.snapshot;
-      }
-
-      if (!res.ok) {
-        return slot.snapshot;
-      }
-
-      const data = await res.json();
-      const etag = res.headers.get("etag") || slot.snapshot?.etag || null;
-      const snapshot: GistSnapshot = {
-        gistId,
-        etag,
-        fetchedAt: Date.now(),
-        serverTimeMs,
-        files: (data && typeof data.files === "object" ? data.files : {}) as Record<
-          string,
-          GistFilePayload
-        >,
-      };
-      slot.snapshot = snapshot;
-      return snapshot;
-    } catch {
-      return slot.snapshot;
+    try {
+      const first = await attemptOnce();
+      if (first.done) return first.snap;
+      // 1 automatic retry after brief backoff on transient network/timeout failure
+      await sleepMs(750);
+      const second = await attemptOnce();
+      return second.snap;
     } finally {
       slot.inFlightGet = null;
     }
@@ -258,8 +378,8 @@ export async function fetchGistSnapshot(options?: {
 
 /**
  * Safely reads a single file's full text from a Gist snapshot.
- * Automatically fetches `raw_url` if GitHub truncated `content` (> 1 MB),
- * preventing JSON.parse crashes and accidental data wipes.
+ * Automatically hydrates from `raw_url` if GitHub truncated `content` (> 1 MB)
+ * OR omitted `content`, preventing JSON.parse crashes and silent empty lists!
  */
 export async function readGistFileText(
   fileName: string,
@@ -275,12 +395,17 @@ export async function readGistFileText(
   const fileObj = snapshot.files[fileName];
   if (!fileObj) return null;
 
-  if (fileObj.truncated && typeof fileObj.raw_url === "string") {
+  const needsRawHydration =
+    (fileObj.truncated || typeof fileObj.content !== "string") &&
+    typeof fileObj.raw_url === "string" &&
+    fileObj.raw_url.startsWith("https://");
+
+  if (needsRawHydration && fileObj.raw_url) {
     try {
       const rawRes = await fetchWithAbortTimeout(
         fileObj.raw_url,
         { method: "GET", cache: "no-store" },
-        options?.timeoutMs ?? DEFAULT_TIMEOUT_MS
+        Math.max(15000, options?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
       );
       if (rawRes.ok) {
         const fullText = await rawRes.text();
@@ -289,7 +414,7 @@ export async function readGistFileText(
         return fullText;
       }
     } catch {
-      return null;
+      // fall through to whatever content exists
     }
   }
 
@@ -316,12 +441,11 @@ export async function readGistJsonFile<T>(
 
 /**
  * Serialized, rate-limit-paced Gist PATCH writer.
- * Queues all mutations targeting the same Gist so two writes never overlap,
- * enforces GitHub's 1s pacing between mutative calls, and refreshes the cache
- * immediately with the returned snapshot & ETag.
+ * Supports BOTH updating files (`{ content: string }`) AND deleting bloated
+ * files (`null`, per GitHub Gist PATCH spec).
  */
 export function patchGistFilesSerialized(
-  files: Record<string, { content: string }>,
+  files: Record<string, { content: string } | null>,
   options?: {
     gistId?: string;
     timeoutMs?: number;
@@ -329,9 +453,14 @@ export function patchGistFilesSerialized(
   }
 ): Promise<boolean> {
   const gistId = (options?.gistId || DEFAULT_GIST_ID).trim();
-  if (!gistId || !DEFAULT_GH_PAT) return Promise.resolve(false);
+  const slot = getSlot(gistId || "default");
+  if (!gistId || !DEFAULT_GH_PAT) {
+    slot.lastError = !gistId
+      ? "Missing VITE_GIST_ID in app build"
+      : "Missing VITE_GH_PAT in app build";
+    return Promise.resolve(false);
+  }
 
-  const slot = getSlot(gistId);
   const runWrite = async (): Promise<boolean> => {
     const now = Date.now();
     if (slot.rateLimitedUntil > now) {
@@ -339,9 +468,10 @@ export function patchGistFilesSerialized(
     }
 
     const bodyStr = JSON.stringify({ files });
-    const limit = options?.maxPayloadBytes ?? 900 * 1024;
+    const limit = options?.maxPayloadBytes ?? 950 * 1024;
     if (bodyStr.length > limit) {
-      console.error(`Blocked oversized Gist PATCH (${bodyStr.length} bytes > ${limit})`);
+      slot.lastError = `Blocked oversized Gist PATCH (${bodyStr.length} bytes > ${limit})`;
+      console.error(slot.lastError);
       return false;
     }
 
@@ -363,20 +493,25 @@ export function patchGistFilesSerialized(
             Authorization: `Bearer ${DEFAULT_GH_PAT}`,
             Accept: "application/vnd.github+json",
             "Content-Type": "application/json",
-            "User-Agent": "RabbitTV-App",
           },
           body: bodyStr,
         },
-        options?.timeoutMs ?? DEFAULT_TIMEOUT_MS
+        Math.max(MIN_FULL_GIST_TIMEOUT_MS, options?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
       );
+      slot.lastHttpStatus = res.status;
 
       if (res.status === 403 || res.status === 429) {
         updateRateLimitFromHeaders(slot, res);
+        slot.lastError = `Gist PATCH failed (HTTP ${res.status})`;
         return false;
       }
 
-      if (!res.ok) return false;
+      if (!res.ok) {
+        slot.lastError = `Gist PATCH failed (HTTP ${res.status})`;
+        return false;
+      }
 
+      slot.lastError = null;
       const updated = await res.json().catch(() => null);
       const etag = res.headers.get("etag") || null;
       const dateHeader = res.headers.get("date");
@@ -392,10 +527,13 @@ export function patchGistFilesSerialized(
           files: updated.files as Record<string, GistFilePayload>,
         };
       } else if (slot.snapshot) {
-        // Optimistically patch cached files if response body omitted
         const nextFiles = { ...slot.snapshot.files };
         for (const [k, v] of Object.entries(files)) {
-          nextFiles[k] = { content: v.content, truncated: false };
+          if (v === null) {
+            delete nextFiles[k];
+          } else {
+            nextFiles[k] = { content: v.content, truncated: false };
+          }
         }
         slot.snapshot = {
           ...slot.snapshot,
@@ -407,13 +545,15 @@ export function patchGistFilesSerialized(
       }
 
       return true;
-    } catch {
+    } catch (err: any) {
+      slot.lastError =
+        err?.name === "AbortError"
+          ? "Gist PATCH timed out (Gist response too large)"
+          : String(err?.message || "Gist PATCH network error");
       return false;
     }
   };
 
-  // Re-entrancy guard: if already executing inside runSerializedGistTransaction,
-  // run the PATCH directly so we never deadlock waiting on our own writeChain!
   if (slot.inTransactionDepth > 0) {
     return runWrite();
   }
@@ -421,6 +561,34 @@ export function patchGistFilesSerialized(
   const resultPromise = slot.writeChain.then(runWrite, runWrite);
   slot.writeChain = resultPromise.catch(() => false);
   return resultPromise;
+}
+
+/**
+ * Permanently removes bloated Live TV / EPG files from the Auth/Keys Gist so
+ * `keys.json`, `trial_devices.json`, and chats stay tiny (<200KB) and instant.
+ * Live TV & EPG are served directly from the repo's GitHub Raw CDN instead!
+ */
+export async function pruneBloatedLiveFilesFromGist(
+  gistId = DEFAULT_GIST_ID
+): Promise<{ ok: boolean; removed: string[] }> {
+  const snap = await fetchGistSnapshot({ gistId, force: true, timeoutMs: 30000 });
+  if (!snap) return { ok: false, removed: [] };
+
+  const patchPayload: Record<string, null> = {};
+  const removed: string[] = [];
+  for (const name of BLOATED_LIVE_GIST_FILES) {
+    if (snap.files[name]) {
+      patchPayload[name] = null;
+      removed.push(name);
+    }
+  }
+  if (removed.length === 0) return { ok: true, removed: [] };
+
+  const ok = await patchGistFilesSerialized(patchPayload, {
+    gistId,
+    timeoutMs: 30000,
+  });
+  return { ok, removed: ok ? removed : [] };
 }
 
 /**
