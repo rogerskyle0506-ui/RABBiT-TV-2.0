@@ -250,11 +250,89 @@ const MESSENGER_VIEWPORT_STYLES = `
     -webkit-overflow-scrolling: touch;
   }
 
+  @keyframes rabtvMsgBackdropIn { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes rabtvMsgShellPop {
+    0% { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.955); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes rabtvMsgSheetUp {
+    0% { opacity: 0; transform: translate3d(0, 20px, 0) scale(0.96); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes rabtvMsgDropIn {
+    0% { opacity: 0; transform: translate3d(0, -8px, 0) scale(0.97); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes rabtvMsgBubbleInL {
+    0% { opacity: 0; transform: translate3d(-12px, 5px, 0) scale(0.97); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes rabtvMsgBubbleInR {
+    0% { opacity: 0; transform: translate3d(12px, 5px, 0) scale(0.97); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+
+  .rabtv-msg-backdrop {
+    animation: rabtvMsgBackdropIn 180ms ease-out forwards;
+  }
+  .rabtv-msg-shell {
+    animation: rabtvMsgShellPop 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .rabtv-msg-sheet {
+    animation: rabtvMsgSheetUp 230ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .rabtv-msg-drop {
+    animation: rabtvMsgDropIn 190ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .rabtv-msg-bubble-in-l {
+    animation: rabtvMsgBubbleInL 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .rabtv-msg-bubble-in-r {
+    animation: rabtvMsgBubbleInR 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  /* Interactive Pop-Out List & Card Hover/Focus Physics */
+  .rabtv-msg-pop-row {
+    position: relative;
+    transition: transform 195ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 195ms ease, border-color 180ms ease, background-color 180ms ease;
+    will-change: transform;
+  }
+  .rabtv-msg-pop-row:hover,
+  .rabtv-msg-pop-row:focus-visible,
+  .rabtv-msg-pop-row:focus-within {
+    transform: translateY(-2px) scale(1.03);
+    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.78), 0 0 20px var(--rabtv-neon-glow);
+    z-index: 12;
+  }
+  .rabtv-msg-pop-row:active {
+    transform: scale(0.98);
+  }
+  .rabtv-msg-avatar-pop {
+    transition: transform 190ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .rabtv-msg-avatar-pop:hover,
+  .rabtv-msg-avatar-pop:focus-visible {
+    transform: translateY(-3px) scale(1.12);
+    z-index: 12;
+  }
   .rabtv-msg-art-btn {
     position: relative;
     overflow: hidden;
     background-color: #141218;
     contain: layout paint;
+    transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), filter 160ms ease;
+  }
+  .rabtv-msg-art-btn:hover,
+  .rabtv-msg-art-btn:focus-visible {
+    transform: scale(1.06);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rabtv-msg-backdrop, .rabtv-msg-shell, .rabtv-msg-sheet, .rabtv-msg-drop, .rabtv-msg-bubble-in-l, .rabtv-msg-bubble-in-r {
+      animation: none !important;
+    }
+    .rabtv-msg-pop-row, .rabtv-msg-avatar-pop, .rabtv-msg-art-btn {
+      transition: none !important;
+    }
   }
 
   /* Tablet, Desktop, Xbox Edge, PlayStation, Android TV & Projectors (>= 768px) */
@@ -1213,7 +1291,7 @@ export function UserChatModal({
                       return (
                         <div
                           key={u.userId}
-                          className="rounded-2xl border border-white/12 bg-zinc-950/85 p-3.5 flex items-center justify-between gap-2.5 min-w-0 hover:border-white/25 transition"
+                          className="rabtv-msg-pop-row rounded-2xl border border-white/12 bg-zinc-950/85 p-3.5 flex items-center justify-between gap-2.5 min-w-0 hover:border-white/35"
                         >
                           <button
                             type="button"
@@ -1302,7 +1380,7 @@ export function UserChatModal({
                           key={u.userId}
                           type="button"
                           onClick={() => openMemberProfile(u.userId, u.displayName, u.mascot)}
-                          className="flex flex-col items-center gap-1 shrink-0 w-14 cursor-pointer group"
+                          className="rabtv-msg-avatar-pop flex flex-col items-center gap-1 shrink-0 w-14 cursor-pointer group"
                           title={`View ${u.displayName}'s profile`}
                         >
                           <div className="relative">
@@ -1392,7 +1470,7 @@ export function UserChatModal({
                   )}
                 </div>
 
-                <div className="rabtv-msg-scroll p-2 space-y-1.5">
+                <div className="rabtv-msg-scroll p-2.5 space-y-2">
                   {loading && visibleThreads.length === 0 ? (
                     <div className="py-12 text-center text-xs text-zinc-400">
                       Loading messages...
@@ -1429,7 +1507,7 @@ export function UserChatModal({
                           key={t.id}
                           type="button"
                           onClick={() => openConversation(otherId, otherName, otherMascot, null)}
-                          className={`w-full text-left rounded-2xl p-2.5 flex items-center gap-2.5 transition cursor-pointer border min-w-0 ${
+                          className={`rabtv-msg-pop-row w-full text-left rounded-2xl p-2.5 flex items-center gap-2.5 cursor-pointer border min-w-0 ${
                             isSelected
                               ? "border-cyan-400/70 bg-cyan-950/45 shadow-md"
                               : "border-white/8 bg-black/50 hover:bg-white/8"
@@ -1720,8 +1798,8 @@ export function UserChatModal({
                                   <div
                                     className={`rabtv-msg-bubble rounded-3xl px-3.5 py-2.5 text-xs sm:text-[13.5px] leading-relaxed shadow-md border ${
                                       mine
-                                        ? "bg-gradient-to-br from-red-600/95 to-rose-700/95 border-red-400/40 text-white rounded-br-md"
-                                        : "bg-zinc-900/95 border-white/12 text-zinc-100 rounded-bl-md"
+                                        ? "rabtv-msg-bubble-in-r bg-gradient-to-br from-red-600/95 to-rose-700/95 border-red-400/40 text-white rounded-br-md"
+                                        : "rabtv-msg-bubble-in-l bg-zinc-900/95 border-white/12 text-zinc-100 rounded-bl-md"
                                     }`}
                                   >
                                     {m.mediaContext?.title && (
@@ -1750,7 +1828,7 @@ export function UserChatModal({
 
                                 {/* 1-Tap Messenger Reaction Bar Popup */}
                                 {reactingMessageId === m.id && (
-                                  <div className="mt-1 inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/95 px-2 py-1 shadow-xl">
+                                  <div className="rabtv-msg-drop mt-1 inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/95 px-2 py-1 shadow-xl">
                                     {SAFE_QUICK_REACTIONS.map((em) => (
                                       <button
                                         key={em}
@@ -1840,13 +1918,13 @@ export function UserChatModal({
                       )}
 
                       {showEmojiPicker && permissionCheck.allowed && (
-                        <div className="rabtv-msg-emoji-tray rounded-2xl border border-white/15 bg-black/90 p-2.5 grid grid-cols-8 sm:grid-cols-12 gap-1">
+                        <div className="rabtv-msg-drop rabtv-msg-emoji-tray rounded-2xl border border-white/15 bg-black/90 p-2.5 grid grid-cols-8 sm:grid-cols-12 gap-1">
                           {SAFE_CHAT_EMOJIS.map((em) => (
                             <button
                               key={em}
                               type="button"
                               onClick={() => insertSafeEmoji(em)}
-                              className="h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-lg cursor-pointer transition active:scale-90"
+                              className="h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-lg cursor-pointer transition duration-150 hover:scale-125 active:scale-90"
                             >
                               {em}
                             </button>
@@ -1943,7 +2021,7 @@ export function UserChatModal({
               if (e.target === e.currentTarget) setViewingProfileId(null);
             }}
           >
-            <div className="w-full max-w-md rounded-3xl border border-white/20 bg-zinc-950 p-5 sm:p-6 space-y-4 shadow-2xl max-h-[90%] overflow-y-auto">
+            <div className="rabtv-msg-sheet w-full max-w-md rounded-3xl border border-white/20 bg-zinc-950 p-5 sm:p-6 space-y-4 shadow-2xl max-h-[90%] overflow-y-auto">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="relative shrink-0">
@@ -2078,7 +2156,7 @@ export function UserChatModal({
         {/* INSTANT HARASSMENT REPORT & BLOCK MODAL SHEET */}
         {reportTarget && (
           <div className="absolute inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-            <div className="w-full max-w-md rounded-3xl border border-amber-400/50 bg-zinc-950 p-5 space-y-4 shadow-2xl">
+            <div className="rabtv-msg-sheet w-full max-w-md rounded-3xl border border-amber-400/50 bg-zinc-950 p-5 space-y-4 shadow-2xl">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-black uppercase tracking-wide text-amber-300">
                   🚩 Report {reportTarget.userName}
