@@ -806,24 +806,6 @@ function parseM3uCandidates(rawText, source) {
 }
 
 async function loadPreviousManifest() {
-  if (GIST_ID && GH_PAT) {
-    try {
-      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(GIST_ID)}`, {
-        headers: {
-          Authorization: `Bearer ${GH_PAT}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "RabbitTV-HealthPipeline",
-        },
-      });
-      if (res.ok) {
-        const gist = await res.json();
-        const raw = gist?.files?.[VERIFIED_GIST_FILE]?.content;
-        if (raw) return JSON.parse(raw);
-      }
-    } catch {
-      // fall through to local snapshot
-    }
-  }
   if (fs.existsSync(PUBLIC_SNAPSHOT_PATH)) {
     try {
       return JSON.parse(fs.readFileSync(PUBLIC_SNAPSHOT_PATH, "utf8"));
@@ -1078,30 +1060,7 @@ async function buildAndPublishCompactEpg(catalogChannels) {
   fs.renameSync(tmpEpg, PUBLIC_EPG_PATH);
   console.log(`[Published] Local EPG guide -> ${PUBLIC_EPG_PATH} (${Math.round(fs.statSync(PUBLIC_EPG_PATH).size / 1024)} KB)`);
 
-  if (GIST_ID && GH_PAT) {
-    const patchRes = await fetch(
-      `https://api.github.com/gists/${encodeURIComponent(GIST_ID)}`,
-      {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${GH_PAT}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-          "User-Agent": "RabbitTV-HealthPipeline",
-        },
-        body: JSON.stringify({
-          files: {
-            [EPG_GIST_FILE]: { content: JSON.stringify(epgManifest) },
-          },
-        }),
-      }
-    );
-    if (!patchRes.ok) {
-      console.warn(`[EPG Warning] Gist PATCH returned HTTP ${patchRes.status}`);
-    } else {
-      console.log(`[Published] GitHub Gist ${EPG_GIST_FILE} updated cleanly.`);
-    }
-  }
+  // EPG is served via public/live-epg-guide.json (GitHub Raw CDN) to keep Auth/Keys Gist fast & tiny.
   return epgManifest;
 }
 
@@ -1556,31 +1515,40 @@ async function main() {
   fs.renameSync(tmpPath, PUBLIC_SNAPSHOT_PATH);
   console.log(`[Published] Local static mirror -> ${PUBLIC_SNAPSHOT_PATH}`);
 
-  // 2. Atomic Publish to GitHub Gist with previous-version rollback backup
+  // 2. Keep Auth/Keys Gist slim (<200KB) by pruning any legacy multi-MB Live TV/EPG blobs
+  //    (Live TV & EPG are served directly from public/*.json on GitHub Raw CDN!)
   if (GIST_ID && GH_PAT) {
-    const filesPayload = {
-      [VERIFIED_GIST_FILE]: { content: JSON.stringify(manifest) },
-    };
-    if (previous) {
-      filesPayload[BACKUP_GIST_FILE] = { content: JSON.stringify(previous) };
-    }
-    const patchRes = await fetch(
-      `https://api.github.com/gists/${encodeURIComponent(GIST_ID)}`,
-      {
-        method: "PATCH",
+    try {
+      const checkRes = await fetch(`https://api.github.com/gists/${encodeURIComponent(GIST_ID)}`, {
         headers: {
           Authorization: `Bearer ${GH_PAT}`,
           Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
           "User-Agent": "RabbitTV-HealthPipeline",
         },
-        body: JSON.stringify({ files: filesPayload }),
+      });
+      if (checkRes.ok) {
+        const gist = await checkRes.json();
+        const cleanupPayload = {};
+        for (const fn of [VERIFIED_GIST_FILE, BACKUP_GIST_FILE, EPG_GIST_FILE]) {
+          if (gist?.files?.[fn]) cleanupPayload[fn] = null;
+        }
+        if (Object.keys(cleanupPayload).length > 0) {
+          const cleanRes = await fetch(`https://api.github.com/gists/${encodeURIComponent(GIST_ID)}`, {
+            method: "PATCH",
+            headers: {
+              Authorization: `Bearer ${GH_PAT}`,
+              Accept: "application/vnd.github+json",
+              "Content-Type": "application/json",
+              "User-Agent": "RabbitTV-HealthPipeline",
+            },
+            body: JSON.stringify({ files: cleanupPayload }),
+          });
+          console.log(`[Gist Slimmer] Pruned bloated Live TV/EPG files (${Object.keys(cleanupPayload).join(", ")}) -> HTTP ${cleanRes.status}`);
+        }
       }
-    );
-    if (!patchRes.ok) {
-      throw new Error(`Failed to publish verified catalog to GitHub Gist: HTTP ${patchRes.status}`);
+    } catch (cleanErr) {
+      console.warn("[Gist Slimmer] Skipped cleanup:", cleanErr?.message || cleanErr);
     }
-    console.log(`[Published] GitHub Gist ${VERIFIED_GIST_FILE} updated atomically (+ rollback backup).`);
   }
 
   // Always refresh the compact 26h TV Guide EPG alongside verified catalog updates!
