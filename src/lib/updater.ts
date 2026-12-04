@@ -1442,3 +1442,67 @@ export async function checkForAppUpdates(
     return errResult;
   }
 }
+export interface LatestApkDownloadInfo {
+  version: string;
+  downloadUrl: string;
+  releasePageUrl: string;
+  assetName: string;
+  channel: UpdateChannel;
+  fileSizeBytes?: number;
+  fileSizeLabel: string;
+  publishedAt?: string;
+}
+
+/**
+ * Resolves the newest official Android APK build from GitHub Releases (checks
+ * both nightly and stable tracks and returns whichever has the highest version)
+ * so web users always get a live 1-click APK download link with safe fallback.
+ */
+export async function getLatestApkDownloadInfo(
+  preferredChannel?: UpdateChannel
+): Promise<LatestApkDownloadInfo> {
+  try {
+    const [nightlyBuild, stableBuild] = await Promise.all([
+      resolveLatestBuild("nightly").catch(() => null),
+      resolveLatestBuild("stable").catch(() => null),
+    ]);
+
+    let chosen: CandidateBuild | null = null;
+    if (preferredChannel === "stable" && stableBuild) {
+      chosen = stableBuild;
+    } else if (preferredChannel === "nightly" && nightlyBuild) {
+      chosen = nightlyBuild;
+    } else if (nightlyBuild && stableBuild) {
+      chosen =
+        compareVersions(nightlyBuild.version, stableBuild.version) >= 0
+          ? nightlyBuild
+          : stableBuild;
+    } else {
+      chosen = nightlyBuild || stableBuild;
+    }
+
+    if (chosen && chosen.downloadUrl && isTrustedDownloadUrl(chosen.downloadUrl)) {
+      return {
+        version: chosen.version,
+        downloadUrl: chosen.downloadUrl,
+        releasePageUrl: getSafeReleasesPageUrl(chosen.releasePageUrl),
+        assetName: chosen.assetName,
+        channel: chosen.channel,
+        fileSizeBytes: chosen.fileSizeBytes,
+        fileSizeLabel: formatBytesToMb(chosen.fileSizeBytes),
+        publishedAt: chosen.publishedAt,
+      };
+    }
+  } catch {
+    // fall through to official Releases page
+  }
+
+  return {
+    version: APP_VERSION || "Latest",
+    downloadUrl: DEFAULT_RELEASES_PAGE_URL,
+    releasePageUrl: DEFAULT_RELEASES_PAGE_URL,
+    assetName: "RABBiT-TV-Latest.apk",
+    channel: preferredChannel || "nightly",
+    fileSizeLabel: "",
+  };
+}
