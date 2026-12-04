@@ -19,7 +19,10 @@ import {
   type NormalizedTrialRecord,
 } from "@/lib/trial-monitor";
 import { triggerOpenAdminUnifiedInbox } from "@/lib/activation-chat";
-import { pruneBloatedLiveFilesFromGist } from "@/lib/gist-client";
+import {
+  pruneBloatedLiveFilesFromGist,
+  migrateRootGistToMultiGist,
+} from "@/lib/gist-client";
 
 const IMG_TRL_FRAME =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg";
@@ -216,6 +219,7 @@ export function AdminTrialsModal({
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [slimmingGist, setSlimmingGist] = useState(false);
+  const [migratingGists, setMigratingGists] = useState(false);
   const [showCloudDetails, setShowCloudDetails] = useState(false);
   const [filterTab, setFilterTab] = useState<TrialFilterTab>("all");
   const [search, setSearch] = useState("");
@@ -297,6 +301,30 @@ export function AdminTrialsModal({
   const diag = report?.gistDiagnostics;
   const hasRealCloudError = Boolean(diag && (!diag.configured || diag.lastError));
   const hasBloatedFiles = Boolean(diag && diag.bloatedLiveFiles.length > 0);
+  const canAutoSplitGists = Boolean(
+    diag && diag.configured && (diag.unmigratedFilesCount > 0 || diag.totalEstimatedBytes > 450 * 1024)
+  );
+
+  const handleAutoSplitGists = async () => {
+    if (migratingGists) return;
+    setMigratingGists(true);
+    try {
+      const res = await migrateRootGistToMultiGist();
+      if (res.ok) {
+        showToast(
+          true,
+          res.migratedFiles.length > 0 || res.prunedLiveFiles.length > 0
+            ? `⚡ Split ${res.migratedFiles.length} file(s) into ${res.createdBuckets.length || "dedicated"} private Gist(s)! Core Gist: ${res.rootSizeBeforeKB} KB → ${res.rootSizeAfterKB} KB`
+            : "✓ Your Cloud Gists are already cleanly split!"
+        );
+        await loadReport(true);
+      } else {
+        showToast(false, res.error || "⚠️ Could not split Gists right now.");
+      }
+    } finally {
+      setMigratingGists(false);
+    }
+  };
 
   const handleSlimBloatedGist = async () => {
     if (slimmingGist) return;
@@ -520,7 +548,16 @@ export function AdminTrialsModal({
                     </span>
                   </button>
 
-                  {hasBloatedFiles && (
+                  {canAutoSplitGists ? (
+                    <button
+                      type="button"
+                      disabled={migratingGists}
+                      onClick={() => void handleAutoSplitGists()}
+                      className="shrink-0 rounded-xl bg-cyan-500 hover:bg-cyan-400 px-2.5 py-1 text-[10.5px] font-black text-black cursor-pointer disabled:opacity-50"
+                    >
+                      {migratingGists ? "Splitting..." : "⚡ Auto-Split Gists"}
+                    </button>
+                  ) : hasBloatedFiles ? (
                     <button
                       type="button"
                       disabled={slimmingGist}
@@ -529,7 +566,7 @@ export function AdminTrialsModal({
                     >
                       {slimmingGist ? "Cleaning..." : "🧹 Clean Up"}
                     </button>
-                  )}
+                  ) : null}
                 </div>
 
                 {showCloudDetails && diag && (
@@ -546,6 +583,23 @@ export function AdminTrialsModal({
                       <strong className="text-white">{report.usedKeysCount} used</strong> ({report.totalKeysCount} total) • Storage:{" "}
                       <strong className="text-white">{Math.round(diag.totalEstimatedBytes / 1024)} KB</strong>
                     </p>
+                    {diag.activeBuckets && diag.activeBuckets.length > 0 && (
+                      <p className="text-[10px] text-cyan-300 font-bold">
+                        Active Gists ({diag.activeBuckets.length}):{" "}
+                        {diag.activeBuckets
+                          .map((b) => `${b.bucket} (${b.fileCount})`)
+                          .join(" • ")}
+                      </p>
+                    )}
+                    {diag.largestFiles && diag.largestFiles.length > 0 && (
+                      <p className="text-[10px] text-zinc-400">
+                        Largest on Core:{" "}
+                        {diag.largestFiles
+                          .slice(0, 3)
+                          .map((f) => `${f.name} (${f.kb} KB)`)
+                          .join(" • ")}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
