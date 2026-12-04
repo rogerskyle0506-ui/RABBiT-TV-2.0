@@ -220,7 +220,7 @@ jobs:
     needs: [plan, provider-health]
     if: always() && needs.plan.outputs.run_livetv == 'true' && (needs.provider-health.result == 'success' || needs.provider-health.result == 'skipped')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -243,7 +243,8 @@ jobs:
         env:
           VITE_GIST_ID: ${{ secrets.VITE_GIST_ID }}
           VITE_GH_PAT: ${{ secrets.GH_PAT }}
-          PROBE_CONCURRENCY: "16"
+          PROBE_CONCURRENCY: "32"
+          MAX_PROBE_BUDGET_MINUTES: "18"
         run: |
           node scripts/live-tv-pipeline.mjs --mode=${{ needs.plan.outputs.livetv_mode }}
 
