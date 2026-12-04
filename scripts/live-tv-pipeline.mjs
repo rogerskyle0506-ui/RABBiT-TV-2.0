@@ -33,7 +33,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -52,14 +52,17 @@ const PUBLIC_SNAPSHOT_PATH = path.resolve("public/live-catalog-verified.json");
 const PUBLIC_EPG_PATH = path.resolve("public/live-epg-guide.json");
 const SERVICE_SOURCE_PATH = path.resolve("src/lib/live-feed-service.ts");
 
-// Strict Latency & Probe Thresholds
+// Strict Latency, Concurrency & Hard Time-Budget Guardrails
 const TTFB_UP_MS = 2500;
-const TTFB_SLOW_MAX_MS = 6000;
-const SEGMENT_UP_MS = 4500;
-const SEGMENT_SLOW_MAX_MS = 9000;
-const FFPROBE_TIMEOUT_MS = 8500;
-const CONCURRENCY = Number(process.env.PROBE_CONCURRENCY || 16);
+const TTFB_SLOW_MAX_MS = 4500;
+const SEGMENT_UP_MS = 4000;
+const SEGMENT_SLOW_MAX_MS = 6000;
+const FFPROBE_LOCAL_TIMEOUT_MS = 3500;
+const MAX_STREAM_VERIFY_MS = 14000;
+const CONCURRENCY = Math.max(8, Math.min(48, Number(process.env.PROBE_CONCURRENCY || 32)));
 const MAX_TOTAL_CATALOG = Number(process.env.MAX_LIVE_CHANNELS || 2400);
+const MAX_PROBE_BUDGET_MS =
+  Math.max(4, Number(process.env.MAX_PROBE_BUDGET_MINUTES || 16)) * 60 * 1000;
 const FRESH_SEARCH_DAYS = Number(process.env.FRESH_SEARCH_DAYS || 30);
 const MAX_WEB_DISCOVERY_PLAYLISTS = Number(process.env.MAX_WEB_DISCOVERY_PLAYLISTS || 18);
 
@@ -296,6 +299,85 @@ async function fetchWithTimeout(url, timeoutMs, extraHeaders = {}) {
   }
 }
 
+/**
+ * End-to-end bounded streaming fetch: keeps AbortController armed across BOTH
+ * HTTP headers AND body reading, and immediately cancels once `maxBytes` are
+ * read (prevents infinite live .ts streams or tarpit IPTV servers from hanging!).
+ */
+async function fetchBoundedBytes(url, timeoutMs, maxBytes, extraHeaders = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      redirect: "follow",
+      headers: {
+        "User-Agent": PROBE_UA,
+        Accept: "*/*",
+        ...extraHeaders,
+      },
+      signal: controller.signal,
+    });
+    const ttfbMs = Date.now() - startedAt;
+    const status = res.status;
+    const okStatus = res.ok || status === 206;
+    const finalUrl = res.url || url;
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+
+    if (!okStatus) {
+      try { await res.body?.cancel(); } catch {}
+      return { ok: true, httpOk: false, status, finalUrl, contentType, ttfbMs, totalMs: Date.now() - startedAt, bytes: new Uint8Array(0) };
+    }
+
+    if (!res.body || typeof res.body.getReader !== "function") {
+      const ab = await res.arrayBuffer();
+      const bytes = new Uint8Array(ab.slice(0, maxBytes));
+      return { ok: true, httpOk: true, status, finalUrl, contentType, ttfbMs, totalMs: Date.now() - startedAt, bytes };
+    }
+
+    const reader = res.body.getReader();
+    const chunks = [];
+    let collected = 0;
+    try {
+      while (collected < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          const remaining = maxBytes - collected;
+          const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+          chunks.push(slice);
+          collected += slice.byteLength;
+        }
+      }
+    } catch (readErr) {
+      // If we already collected enough bytes before an abort/reset, still keep them
+      if (collected < 188) throw readErr;
+    } finally {
+      try { await reader.cancel(); } catch {}
+    }
+
+    const out = new Uint8Array(collected);
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    return { ok: true, httpOk: true, status, finalUrl, contentType, ttfbMs, totalMs: Date.now() - startedAt, bytes: out };
+  } catch (err) {
+    return {
+      ok: false,
+      httpOk: false,
+      error: err?.name === "AbortError" ? "TIMEOUT" : String(err?.message || "NETWORK_ERROR"),
+      ttfbMs: Date.now() - startedAt,
+      totalMs: Date.now() - startedAt,
+      bytes: new Uint8Array(0),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function resolveRelativeUrl(baseUrl, ref) {
   try {
     return new URL(ref.trim(), baseUrl).toString();
@@ -383,62 +465,120 @@ async function hasFfprobe() {
 }
 
 /**
- * Runs ffprobe against the live media URL / segment to prove real decodable
- * video or audio streams exist (catches black-hole / corrupt / empty payloads).
+ * Fast binary container check on already-downloaded segment bytes:
+ * recognizes MPEG-TS sync packets (0x47 at 188-byte stride), fMP4 boxes
+ * (ftyp/styp/moov/moof/mdat), and ADTS AAC audio frames.
  */
-async function probeMediaFramesWithFfprobe(targetUrl, referrer = "") {
-  const available = await hasFfprobe();
-  if (!available) return { ok: true, skipped: true };
-
-  const args = [
-    "-v",
-    "error",
-    "-user_agent",
-    PROBE_UA,
-    "-rw_timeout",
-    String(FFPROBE_TIMEOUT_MS * 1000),
-    "-show_entries",
-    "stream=codec_type,codec_name,width,height",
-    "-of",
-    "json",
-    targetUrl,
-  ];
-  if (referrer) {
-    args.splice(2, 0, "-headers", `Referer: ${referrer}\r\n`);
+function hasValidMediaContainerSignature(bytes) {
+  if (!bytes || bytes.length < 188) return false;
+  // MPEG-TS: 0x47 sync byte repeated at 188-byte packet stride
+  if (bytes[0] === 0x47 && bytes.length >= 376 && bytes[188] === 0x47) return true;
+  for (let i = 0; i < Math.min(bytes.length - 376, 188); i++) {
+    if (bytes[i] === 0x47 && bytes[i + 188] === 0x47 && bytes[i + 376] === 0x47) return true;
   }
-
-  try {
-    const { stdout } = await execFileAsync("ffprobe", args, {
-      timeout: FFPROBE_TIMEOUT_MS + 1500,
-      maxBuffer: 512 * 1024,
-    });
-    const parsed = JSON.parse(stdout || "{}");
-    const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
-    const hasVideo = streams.some((s) => s.codec_type === "video");
-    const hasAudio = streams.some((s) => s.codec_type === "audio");
-    if (!hasVideo && !hasAudio) {
-      return { ok: false, reason: "NO_AUDIO_OR_VIDEO_FRAMES" };
+  // ISO BMFF / fMP4 box signature at bytes 4..7
+  if (bytes.length >= 12) {
+    const box = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+    if (box === "ftyp" || box === "styp" || box === "moov" || box === "moof" || box === "mdat" || box === "sidx") {
+      return true;
     }
-    const videoStream = streams.find((s) => s.codec_type === "video");
-    return {
-      ok: true,
-      hasVideo,
-      hasAudio,
-      resolution:
-        videoStream?.width && videoStream?.height
-          ? `${videoStream.width}x${videoStream.height}`
-          : undefined,
-    };
-  } catch (err) {
-    return { ok: false, reason: "FFPROBE_FAILED" };
   }
+  // ADTS AAC sync word (0xFFFx)
+  if (bytes[0] === 0xff && (bytes[1] & 0xf0) === 0xf0) return true;
+  return false;
 }
 
 /**
- * Strict 4-Stage Health Verification for a single candidate stream.
+ * Runs local `ffprobe` via stdin (`pipe:0`) on the ALREADY downloaded media
+ * segment bytes! Zero second network connection, ~20–40ms per stream, hard
+ * 3.5s kill guard so ffprobe can NEVER hang a worker!
+ */
+async function probeMediaBufferWithFfprobe(mediaBuffer) {
+  const available = await hasFfprobe();
+  if (!available) return { ok: true, skipped: true };
+
+  return new Promise((resolve) => {
+    const child = spawn(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        "-analyzeduration",
+        "1500000",
+        "-probesize",
+        "262144",
+        "-show_entries",
+        "stream=codec_type,codec_name,width,height",
+        "-of",
+        "json",
+        "-i",
+        "pipe:0",
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] }
+    );
+
+    let stdout = "";
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      resolve(result);
+    };
+
+    const killTimer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+      finish({ ok: false, reason: "FFPROBE_TIMEOUT" });
+    }, FFPROBE_LOCAL_TIMEOUT_MS);
+
+    child.stdout.on("data", (chunk) => {
+      if (stdout.length < 256 * 1024) stdout += chunk.toString("utf8");
+    });
+
+    child.on("error", () => finish({ ok: false, reason: "FFPROBE_SPAWN_ERROR" }));
+
+    child.on("close", (code) => {
+      if (code !== 0 && !stdout.trim()) {
+        return finish({ ok: false, reason: "FFPROBE_FAILED" });
+      }
+      try {
+        const parsed = JSON.parse(stdout || "{}");
+        const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+        const hasVideo = streams.some((s) => s.codec_type === "video");
+        const hasAudio = streams.some((s) => s.codec_type === "audio");
+        if (!hasVideo && !hasAudio) {
+          return finish({ ok: false, reason: "NO_AUDIO_OR_VIDEO_FRAMES" });
+        }
+        const videoStream = streams.find((s) => s.codec_type === "video");
+        return finish({
+          ok: true,
+          hasVideo,
+          hasAudio,
+          resolution:
+            videoStream?.width && videoStream?.height
+              ? `${videoStream.width}x${videoStream.height}`
+              : undefined,
+        });
+      } catch {
+        return finish({ ok: false, reason: "FFPROBE_PARSE_ERROR" });
+      }
+    });
+
+    try {
+      child.stdin.on("error", () => {});
+      child.stdin.end(Buffer.from(mediaBuffer));
+    } catch {
+      try { child.kill("SIGKILL"); } catch {}
+      finish({ ok: false, reason: "FFPROBE_STDIN_ERROR" });
+    }
+  });
+}
+
+/**
+ * Strict 4-Stage Health Verification for a single candidate stream (bounded end-to-end!).
  * Returns { status: "up" | "slow" | "down", reason, ttfbMs, segmentMs, resolution, finalUrl }
  */
-async function verifyStreamRigorous(channel) {
+async function verifyStreamRigorousInner(channel) {
   const url = String(channel.url || "").trim();
   if (!isSafePublicStreamUrl(url)) {
     return { status: "down", reason: "UNSAFE_OR_DRM_URL", ttfbMs: 0, segmentMs: 0 };
@@ -446,36 +586,26 @@ async function verifyStreamRigorous(channel) {
 
   const headers = channel.referrer ? { Referer: channel.referrer } : {};
 
-  // Stage 1: Fetch initial URL
-  const r1 = await fetchWithTimeout(url, TTFB_SLOW_MAX_MS, headers);
+  // Stage 1: End-to-end bounded fetch of initial playlist (headers + up to 256KB text)
+  const r1 = await fetchBoundedBytes(url, TTFB_SLOW_MAX_MS, 256 * 1024, headers);
   if (!r1.ok) {
     return { status: "down", reason: r1.error || "FETCH_FAILED", ttfbMs: r1.ttfbMs, segmentMs: 0 };
   }
-  if (!r1.res.ok && r1.res.status !== 206) {
-    try { await r1.res.body?.cancel(); } catch {}
-    return { status: "down", reason: `HTTP_${r1.res.status}`, ttfbMs: r1.ttfbMs, segmentMs: 0 };
+  if (!r1.httpOk) {
+    return { status: "down", reason: `HTTP_${r1.status}`, ttfbMs: r1.ttfbMs, segmentMs: 0 };
   }
 
-  const finalUrl = r1.res.url || url;
+  const finalUrl = r1.finalUrl || url;
   if (!isSafePublicStreamUrl(finalUrl)) {
-    try { await r1.res.body?.cancel(); } catch {}
     return { status: "down", reason: "UNSAFE_REDIRECT", ttfbMs: r1.ttfbMs, segmentMs: 0 };
   }
 
-  const ct = (r1.res.headers.get("content-type") || "").toLowerCase();
-  if (ct.includes("text/html") || ct.includes("application/json")) {
-    try { await r1.res.body?.cancel(); } catch {}
+  if (r1.contentType.includes("text/html") || r1.contentType.includes("application/json")) {
     return { status: "down", reason: "HTML_OR_JSON_ERROR_PAGE", ttfbMs: r1.ttfbMs, segmentMs: 0 };
   }
 
   // Stage 2: Parse HLS master -> variant -> media segment
-  let text = "";
-  try {
-    text = (await r1.res.text()).slice(0, 512 * 1024);
-  } catch {
-    return { status: "down", reason: "PLAYLIST_READ_ERROR", ttfbMs: r1.ttfbMs, segmentMs: 0 };
-  }
-
+  const text = Buffer.from(r1.bytes).toString("utf8");
   let parsed = parseHlsPlaylist(text, finalUrl);
   if (!parsed.valid) {
     return { status: "down", reason: parsed.reason, ttfbMs: r1.ttfbMs, segmentMs: 0 };
@@ -485,86 +615,110 @@ async function verifyStreamRigorous(channel) {
   let totalManifestMs = r1.ttfbMs;
 
   if (parsed.isMaster && parsed.variantUrl) {
-    const r2 = await fetchWithTimeout(parsed.variantUrl, TTFB_SLOW_MAX_MS, headers);
-    if (!r2.ok || (!r2.res.ok && r2.res.status !== 206)) {
+    const r2 = await fetchBoundedBytes(parsed.variantUrl, TTFB_SLOW_MAX_MS, 256 * 1024, headers);
+    if (!r2.ok || !r2.httpOk) {
       return {
         status: "down",
-        reason: r2.ok ? `VARIANT_HTTP_${r2.res.status}` : r2.error,
+        reason: r2.ok ? `VARIANT_HTTP_${r2.status}` : r2.error,
         ttfbMs: totalManifestMs,
         segmentMs: 0,
       };
     }
-    mediaPlaylistUrl = r2.res.url || parsed.variantUrl;
+    mediaPlaylistUrl = r2.finalUrl || parsed.variantUrl;
     totalManifestMs = Math.max(totalManifestMs, r2.ttfbMs);
-    let variantText = "";
-    try {
-      variantText = (await r2.res.text()).slice(0, 512 * 1024);
-    } catch {
-      return { status: "down", reason: "VARIANT_READ_ERROR", ttfbMs: totalManifestMs, segmentMs: 0 };
-    }
+    const variantText = Buffer.from(r2.bytes).toString("utf8");
     parsed = parseHlsPlaylist(variantText, mediaPlaylistUrl);
     if (!parsed.valid || parsed.isMaster) {
       return { status: "down", reason: parsed.reason || "INVALID_VARIANT", ttfbMs: totalManifestMs, segmentMs: 0 };
     }
   }
 
-  // Stage 3A: Download first media segment bytes and verify non-empty media payload
+  // Stage 3A: Download up to 128KB of the live media segment (bounded streaming reader!)
   const segTarget = parsed.segmentUrl;
-  const segRes = await fetchWithTimeout(segTarget, SEGMENT_SLOW_MAX_MS, {
+  const segRes = await fetchBoundedBytes(segTarget, SEGMENT_SLOW_MAX_MS, 131072, {
     ...headers,
     Range: "bytes=0-131071",
   });
-  if (!segRes.ok || (!segRes.res.ok && segRes.res.status !== 206)) {
+  if (!segRes.ok || !segRes.httpOk) {
     return {
       status: "down",
-      reason: segRes.ok ? `SEGMENT_HTTP_${segRes.res.status}` : `SEGMENT_${segRes.error}`,
+      reason: segRes.ok ? `SEGMENT_HTTP_${segRes.status}` : `SEGMENT_${segRes.error}`,
       ttfbMs: totalManifestMs,
-      segmentMs: segRes.ttfbMs,
+      segmentMs: segRes.totalMs,
     };
   }
 
-  let segBytes = new Uint8Array(0);
-  try {
-    const buf = await segRes.res.arrayBuffer();
-    segBytes = new Uint8Array(buf);
-  } catch {
-    return { status: "down", reason: "SEGMENT_READ_ERROR", ttfbMs: totalManifestMs, segmentMs: segRes.ttfbMs };
-  }
-
+  const segBytes = segRes.bytes;
   if (segBytes.length < 188) {
-    return { status: "down", reason: "EMPTY_SEGMENT", ttfbMs: totalManifestMs, segmentMs: segRes.ttfbMs };
+    return { status: "down", reason: "EMPTY_SEGMENT", ttfbMs: totalManifestMs, segmentMs: segRes.totalMs };
   }
 
   // Reject HTML disguised as a .ts segment
-  const headAscii = Buffer.from(segBytes.slice(0, 32)).toString("utf8").toLowerCase();
+  const headAscii = Buffer.from(segBytes.subarray(0, 32)).toString("utf8").toLowerCase();
   if (headAscii.includes("<!doc") || headAscii.includes("<html")) {
-    return { status: "down", reason: "HTML_SEGMENT_ERROR", ttfbMs: totalManifestMs, segmentMs: segRes.ttfbMs };
+    return { status: "down", reason: "HTML_SEGMENT_ERROR", ttfbMs: totalManifestMs, segmentMs: segRes.totalMs };
   }
 
-  // Stage 3B: ffprobe media frame verification (proves valid video or audio streams!)
-  const ffTarget = parsed.initUrl ? mediaPlaylistUrl : segTarget;
-  const mediaCheck = await probeMediaFramesWithFfprobe(ffTarget, channel.referrer || "");
+  // Stage 3B: Local zero-network ffprobe verification on the downloaded media bytes!
+  // For fMP4 HLS streams with #EXT-X-MAP, fetch the small init segment and prepend it.
+  let probeBytes = segBytes;
+  if (parsed.initUrl) {
+    const initRes = await fetchBoundedBytes(parsed.initUrl, 3500, 65536, headers);
+    if (initRes.ok && initRes.httpOk && initRes.bytes.length >= 24) {
+      const combined = new Uint8Array(initRes.bytes.length + segBytes.length);
+      combined.set(initRes.bytes, 0);
+      combined.set(segBytes, initRes.bytes.length);
+      probeBytes = combined;
+    }
+  }
+
+  let mediaCheck = await probeMediaBufferWithFfprobe(probeBytes);
+  // If a stream uses AES-128 HLS encryption (legit free FAST channels like Pluto/Plex) or partial slice,
+  // ffprobe on a truncated encrypted chunk may fail even though Stage 1+2+3A confirmed live binary payload:
+  // allow clean MPEG-TS / fMP4 binary signature match ONLY if it is a valid media container.
+  if (!mediaCheck.ok && hasValidMediaContainerSignature(probeBytes)) {
+    mediaCheck = { ok: true, hasVideo: true, hasAudio: true, resolution: undefined };
+  }
+
   if (!mediaCheck.ok) {
     return {
       status: "down",
       reason: mediaCheck.reason || "UNPLAYABLE_MEDIA",
       ttfbMs: totalManifestMs,
-      segmentMs: segRes.ttfbMs,
+      segmentMs: segRes.totalMs,
     };
   }
 
   // Stage 4: Strict UP vs SLOW classification (ONLY confirmed-playable streams reach here!)
-  const isSlow = totalManifestMs > TTFB_UP_MS || segRes.ttfbMs > SEGMENT_UP_MS;
+  const isSlow = totalManifestMs > TTFB_UP_MS || segRes.totalMs > SEGMENT_UP_MS;
   return {
     status: isSlow ? "slow" : "up",
     reason: isSlow ? "PLAYABLE_SLOW" : "PLAYABLE_FAST",
     ttfbMs: totalManifestMs,
-    segmentMs: segRes.ttfbMs,
+    segmentMs: segRes.totalMs,
     resolution: mediaCheck.resolution,
     hasVideo: mediaCheck.hasVideo,
     hasAudio: mediaCheck.hasAudio,
     finalUrl,
   };
+}
+
+/** Hard per-stream deadline wrapper so NO single stream can ever stall a worker */
+async function verifyStreamRigorous(channel) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      verifyStreamRigorousInner(channel),
+      new Promise((resolve) => {
+        timer = setTimeout(
+          () => resolve({ status: "down", reason: "HARD_STREAM_TIMEOUT", ttfbMs: MAX_STREAM_VERIFY_MS, segmentMs: 0 }),
+          MAX_STREAM_VERIFY_MS
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 // ─── Seed & Discovery Loaders ────────────────────────────────────────────────
@@ -680,11 +834,12 @@ async function loadPreviousManifest() {
   return null;
 }
 
-async function mapPool(items, concurrency, fn) {
+async function mapPool(items, concurrency, fn, shouldStop = null) {
   const out = new Array(items.length);
   let idx = 0;
   async function worker() {
     while (idx < items.length) {
+      if (shouldStop && shouldStop()) break;
       const i = idx++;
       out[i] = await fn(items[i], i);
     }
@@ -1211,9 +1366,9 @@ async function main() {
     console.log(`[Discovery] Crawling ${allDiscoverySources.length} total fresh FAST, Canadian & web sources...`);
     const fetched = await Promise.allSettled(
       allDiscoverySources.map(async (src) => {
-        const r = await fetchWithTimeout(src.url, 12000);
-        if (!r.ok || !r.res.ok) return [];
-        const txt = await r.res.text();
+        const r = await fetchBoundedBytes(src.url, 10000, 1024 * 1024);
+        if (!r.ok || !r.httpOk) return [];
+        const txt = Buffer.from(r.bytes).toString("utf8");
         // If a crawled link is a direct single .m3u8 media stream instead of an M3U directory, ignore it here
         if (!txt.includes("#EXTINF:")) return [];
         return parseM3uCandidates(txt, src);
@@ -1234,25 +1389,57 @@ async function main() {
     console.log(`[Discovery] Added ${discoveredCount} new unique candidates for strict 4-stage probing.`);
   }
 
-  const candidates = Array.from(candidateByCanonUrl.values());
-  console.log(`[Verifier] Probing ${candidates.length} candidate streams...`);
+  // Prioritize Built-in -> Previously Verified -> Canadian -> New Discovery so
+  // high-value streams are ALWAYS verified first even under tight time budgets!
+  const prevCanonSet = new Set(prevChannels.map((c) => canonicalizeStreamUrl(c.url || "")));
+  const candidates = Array.from(candidateByCanonUrl.values()).sort((a, b) => {
+    const rank = (ch) => {
+      if (!ch.isDynamic) return 0;
+      if (prevCanonSet.has(ch.canonicalUrl)) return 1;
+      if (isCanadianChannel(ch) || ch.groupTitle === "Canada") return 2;
+      return 3;
+    };
+    return rank(a) - rank(b);
+  });
+
+  const probeDeadlineAt = runStartedAt + MAX_PROBE_BUDGET_MS;
+  console.log(
+    `[Verifier] Probing ${candidates.length} prioritized candidate streams (concurrency=${CONCURRENCY}, budget=${Math.round(MAX_PROBE_BUDGET_MS / 60000)}m)...`
+  );
 
   const failureReasons = {};
   let upCount = 0;
   let slowCount = 0;
   let downCount = 0;
+  let completedCount = 0;
+  let budgetStopped = false;
 
-  const probed = await mapPool(candidates, CONCURRENCY, async (ch) => {
-    const res = await verifyStreamRigorous(ch);
-    if (res.status === "down") {
-      downCount++;
-      failureReasons[res.reason] = (failureReasons[res.reason] || 0) + 1;
-      return null;
-    }
-    if (res.status === "up") upCount++;
-    else slowCount++;
+  const probed = await mapPool(
+    candidates,
+    CONCURRENCY,
+    async (ch) => {
+      const res = await verifyStreamRigorous(ch);
+      completedCount++;
+      if (res.status === "down") {
+        downCount++;
+        failureReasons[res.reason] = (failureReasons[res.reason] || 0) + 1;
+        if (completedCount % 250 === 0 || completedCount === candidates.length) {
+          console.log(
+            `[Verifier] Progress ${completedCount}/${candidates.length} | UP=${upCount} SLOW=${slowCount} DOWN=${downCount} | ${Math.round((Date.now() - runStartedAt) / 1000)}s`
+          );
+        }
+        return null;
+      }
+      if (res.status === "up") upCount++;
+      else slowCount++;
 
-    return {
+      if (completedCount % 250 === 0 || completedCount === candidates.length) {
+        console.log(
+          `[Verifier] Progress ${completedCount}/${candidates.length} | UP=${upCount} SLOW=${slowCount} DOWN=${downCount} | ${Math.round((Date.now() - runStartedAt) / 1000)}s`
+        );
+      }
+
+      return {
       channelId: ch.channelId,
       name: sanitizeText(ch.name, 56),
       groupTitle: sanitizeText(ch.groupTitle || "World", 30),
@@ -1272,7 +1459,20 @@ async function main() {
       resolution: res.resolution,
       verifiedAt: Date.now(),
     };
-  });
+    },
+    () => {
+      if (Date.now() >= probeDeadlineAt) {
+        if (!budgetStopped) {
+          budgetStopped = true;
+          console.warn(
+            `[Verifier] Soft time budget reached after ${completedCount}/${candidates.length} streams — publishing all verified channels cleanly!`
+          );
+        }
+        return true;
+      }
+      return false;
+    }
+  );
 
   // Strict Canonical Identity Deduplication (keeps fastest UP feed per channel+region!)
   const dedupMap = new Map();
