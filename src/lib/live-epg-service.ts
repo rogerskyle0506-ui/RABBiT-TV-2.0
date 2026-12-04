@@ -16,7 +16,6 @@
  *     the UI omits empty placeholders cleanly.
  */
 
-import { isGistConfigured, readGistJsonFile } from "./gist-client";
 import { formatAppTime, purgeOldTmdbCaches } from "./settings";
 import type { ChannelProgramSlot } from "./channel-descriptions";
 
@@ -247,21 +246,28 @@ export async function syncLiveEpgGuide(force = false): Promise<boolean> {
     let updated = false;
 
     const loadManifest = async (): Promise<CompactEpgManifest | null> => {
-      if (isGistConfigured()) {
+      // 1. Live 6h auto-updated EPG directly from GitHub Raw CDN (Zero Gist bloat!)
+      try {
+        const ghRawUrl =
+          "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/public/live-epg-guide.json";
+        const controller = new AbortController();
+        const t = window.setTimeout(() => controller.abort(), 12000);
         try {
-          const fromGist = await readGistJsonFile<CompactEpgManifest | null>(
-            "live_epg_guide.json",
-            null,
-            { force, maxAgeMs: EPG_REFRESH_TTL_MS, timeoutMs: 6500 }
-          );
-          if (fromGist && fromGist.programs && Object.keys(fromGist.programs).length > 0) {
-            return fromGist;
+          const res = await fetch(ghRawUrl, { cache: "no-store", signal: controller.signal });
+          if (res.ok) {
+            const parsed = (await res.json()) as CompactEpgManifest;
+            if (parsed && parsed.programs && Object.keys(parsed.programs).length > 0) {
+              return parsed;
+            }
           }
-        } catch {
-          // fall through to static mirror
+        } finally {
+          window.clearTimeout(t);
         }
+      } catch {
+        // fall through to bundled mirror
       }
 
+      // 2. Fallback to bundled static mirror
       try {
         const base = (import.meta as any).env?.BASE_URL || "/";
         const mirrorUrl = `${String(base).replace(/\/$/, "")}/live-epg-guide.json`;
