@@ -19,6 +19,7 @@ import {
   type NormalizedTrialRecord,
 } from "@/lib/trial-monitor";
 import { triggerOpenAdminUnifiedInbox } from "@/lib/activation-chat";
+import { pruneBloatedLiveFilesFromGist } from "@/lib/gist-client";
 
 const IMG_TRL_FRAME =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg";
@@ -155,6 +156,7 @@ export function AdminTrialsModal({
   const [report, setReport] = useState<TrialMonitorReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [slimmingGist, setSlimmingGist] = useState(false);
   const [filterTab, setFilterTab] = useState<TrialFilterTab>("all");
   const [search, setSearch] = useState("");
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
@@ -230,6 +232,27 @@ export function AdminTrialsModal({
   }, [report, filterTab, search]);
 
   if (!isOpen || typeof document === "undefined") return null;
+
+  const handleSlimBloatedGist = async () => {
+    if (slimmingGist) return;
+    setSlimmingGist(true);
+    try {
+      const res = await pruneBloatedLiveFilesFromGist();
+      if (res.ok) {
+        showToast(
+          true,
+          res.removed.length > 0
+            ? `🧹 Removed ${res.removed.join(", ")} from Auth/Keys Gist! Rescanning keys & trials...`
+            : "✓ Auth/Keys Gist is already slim!"
+        );
+        await loadReport(true);
+      } else {
+        showToast(false, "⚠️ Could not slim Gist — check Gist diagnostic error above.");
+      }
+    } finally {
+      setSlimmingGist(false);
+    }
+  };
 
   const handleCopyUser = (r: NormalizedTrialRecord) => {
     const text = `${r.name} (${r.age || "?"}) | Device: ${r.deviceId || "N/A"}`;
@@ -383,6 +406,48 @@ export function AdminTrialsModal({
               </button>
             </div>
           </div>
+
+          {/* Live Gist Sync & Key Health Diagnostics Banner */}
+          {report?.gistDiagnostics && (
+            report.gistDiagnostics.lastError ||
+            !report.gistDiagnostics.configured ||
+            report.gistDiagnostics.bloatedLiveFiles.length > 0 ||
+            report.gistDiagnostics.truncatedFiles.length > 0
+          ) && (
+            <div className="shrink-0 rounded-2xl border-2 border-red-400/80 bg-red-950/90 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-red-100">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-black text-amber-300">
+                  🩺 Gist Connection Diagnostic •{" "}
+                  {report.gistDiagnostics.configured
+                    ? `Gist ${report.gistDiagnostics.gistIdPreview} • HTTP ${report.gistDiagnostics.lastHttpStatus ?? "—"} • ${Math.round(report.gistDiagnostics.totalEstimatedBytes / 1024)} KB`
+                    : "MISSING BUILD SECRETS (VITE_GIST_ID / VITE_GH_PAT not baked into this build!)"}
+                </p>
+                {report.gistDiagnostics.lastError && (
+                  <p className="text-[11px] font-bold text-red-200">
+                    Error: {report.gistDiagnostics.lastError}
+                  </p>
+                )}
+                {report.gistDiagnostics.bloatedLiveFiles.length > 0 && (
+                  <p className="text-[11px] text-amber-200">
+                    ⚠️ Large Live TV / EPG files ({report.gistDiagnostics.bloatedLiveFiles.join(", ")}) are inside your Keys/Trials Gist and slowing down or timing out reads! Tap Slim Gist to remove them (your keys &amp; trials stay 100% untouched).
+                  </p>
+                )}
+                <p className="text-[10px] font-mono text-zinc-300">
+                  Keys in Gist: {report.activeKeysCount} active / {report.usedKeysCount} used ({report.totalKeysCount} total) • Files: {report.gistDiagnostics.fileNames.join(", ") || "none"}
+                </p>
+              </div>
+              {report.gistDiagnostics.bloatedLiveFiles.length > 0 && (
+                <button
+                  type="button"
+                  disabled={slimmingGist}
+                  onClick={() => void handleSlimBloatedGist()}
+                  className="shrink-0 rounded-xl bg-amber-500 hover:bg-amber-400 px-3 py-2 text-[11px] font-black text-black cursor-pointer disabled:opacity-50"
+                >
+                  {slimmingGist ? "Cleaning..." : "🧹 Slim Gist Now"}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Security Watchdog Status Banner */}
           {report && (
