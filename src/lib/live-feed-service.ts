@@ -721,21 +721,29 @@ export async function syncVerifiedCatalogSnapshot(
   const task = (async (): Promise<VerifiedCatalogManifest | null> => {
     let manifest: VerifiedCatalogManifest | null = null;
 
-    if (isGistConfigured()) {
+    // 1. Live 12h/24h auto-updated catalog directly from GitHub Raw CDN
+    //    (Zero auth required, zero PAT rate-limit cost, zero Keys/Trials Gist bloat!)
+    try {
+      const ghRawUrl =
+        "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/public/live-catalog-verified.json";
+      const controller = new AbortController();
+      const t = window.setTimeout(() => controller.abort(), 12000);
       try {
-        const fromGist = await readGistJsonFile<VerifiedCatalogManifest | null>(
-          "live_catalog_verified.json",
-          null,
-          { force, maxAgeMs: VERIFIED_MANIFEST_TTL_MS, timeoutMs: 7500 }
-        );
-        if (fromGist && Array.isArray(fromGist.channels) && fromGist.channels.length > 0) {
-          manifest = fromGist;
+        const res = await fetch(ghRawUrl, { cache: "no-store", signal: controller.signal });
+        if (res.ok) {
+          const parsed = (await res.json()) as VerifiedCatalogManifest;
+          if (parsed && Array.isArray(parsed.channels) && parsed.channels.length > 0) {
+            manifest = parsed;
+          }
         }
-      } catch {
-        // fall through to static mirror
+      } finally {
+        window.clearTimeout(t);
       }
+    } catch {
+      // fall through to bundled mirror
     }
 
+    // 2. Fallback to locally bundled static mirror (works offline / on web Pages)
     if (!manifest) {
       try {
         const base = (import.meta as any).env?.BASE_URL || "/";
