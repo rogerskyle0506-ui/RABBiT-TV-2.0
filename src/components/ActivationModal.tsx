@@ -26,6 +26,8 @@ import {
 import { sendPermanentActivationAlert } from "@/lib/report";
 import {
   isGistConfigured,
+  fetchGistSnapshot,
+  readGistFileText,
   readGistJsonFile,
   patchGistFilesSerialized,
   runSerializedGistTransaction,
@@ -494,44 +496,29 @@ async function fetchGistBundle(): Promise<{
   files?: Record<string, { content?: string }>;
   serverTimeMs: number;
 }> {
-  if (!GIST_ID || !GITHUB_TOKEN || !GIST_API_URL) {
+  if (!isGistConfigured()) {
     return { ok: false, serverTimeMs: Date.now() };
   }
-  const res = await fetchWithTimeout(GIST_API_URL, {
-    headers: {
-      Authorization: `Bearer ${GITHUB_TOKEN}`,
-      Accept: "application/vnd.github+json",
-      "User-Agent": "RabbitTV-App",
-    },
-    cache: "no-store",
-  });
-  const dateHeader = res.headers.get("date");
-  const parsedServerMs = dateHeader ? Date.parse(dateHeader) : NaN;
-  const serverTimeMs = !isNaN(parsedServerMs) ? parsedServerMs : Date.now();
-  if (!res.ok) return { ok: false, serverTimeMs };
-  const data = await res.json();
-  return { ok: true, files: data?.files || {}, serverTimeMs };
+  const snap = await fetchGistSnapshot({ force: true, maxAgeMs: 0 });
+  if (!snap) return { ok: false, serverTimeMs: Date.now() };
+
+  // Hydrate key/trial/config files safely even if >1MB truncated
+  const hydrated: Record<string, { content?: string }> = { ...snap.files };
+  await Promise.all(
+    ["keys.json", "trial_devices.json", "admin_config.json"].map(async (fn) => {
+      if (snap.files[fn]) {
+        const txt = await readGistFileText(fn, { force: false, maxAgeMs: 30_000 });
+        if (txt !== null) hydrated[fn] = { content: txt };
+      }
+    })
+  );
+  return { ok: true, files: hydrated, serverTimeMs: snap.serverTimeMs };
 }
 
 async function patchGistFiles(
   files: Record<string, { content: string }>
 ): Promise<boolean> {
-  if (!GIST_ID || !GITHUB_TOKEN || !GIST_API_URL) return false;
-  try {
-    const res = await fetchWithTimeout(GIST_API_URL, {
-      method: "PATCH",
-      headers: {
-        Authorization: `Bearer ${GITHUB_TOKEN}`,
-        Accept: "application/vnd.github+json",
-        "Content-Type": "application/json",
-        "User-Agent": "RabbitTV-App",
-      },
-      body: JSON.stringify({ files }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  return patchGistFilesSerialized(files);
 }
 
 /**
@@ -2941,11 +2928,38 @@ export function ActivationModal({
           gap: 6px;
           text-shadow: 0 1px 4px rgba(12,10,9,0.96);
         }
+        @keyframes rabtvActModalIn {
+          0% { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.95); }
+          100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+        }
+        @keyframes rabtvActDropIn {
+          0% { opacity: 0; transform: translate3d(0, -8px, 0) scale(0.98); }
+          100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+        }
+        .rabtv-act-shell {
+          animation: rabtvActModalIn 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        .rabtv-act-drop {
+          animation: rabtvActDropIn 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        .rabtv-act-focus {
+          transition: transform 185ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 185ms ease, border-color 170ms ease, filter 160ms ease;
+        }
+        button.rabtv-act-focus:hover:not(:disabled) {
+          transform: translateY(-2px) scale(1.035);
+          box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
+          z-index: 10;
+        }
         .rabtv-act-focus:focus,
         .rabtv-act-focus:focus-visible {
           outline: 2px solid rgba(255, 255, 255, 0.92);
           outline-offset: 2px;
-          transform: scale(1.015);
+          transform: translateY(-1px) scale(1.028);
+          z-index: 12;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .rabtv-act-shell, .rabtv-act-drop { animation: none !important; }
+          .rabtv-act-focus, .rabtv-act-btn { transition: none !important; }
         }
         @media (max-height: 500px) {
           .rabtv-act-scroll {
@@ -3483,7 +3497,7 @@ export function ActivationModal({
               </div>
 
               {showRequestAdminBox && (
-                <div className="space-y-2.5 pt-2 border-t border-white/10">
+                <div className="rabtv-act-drop space-y-2.5 pt-2 border-t border-white/10">
                   {/* Live Header & Identity Strip */}
                   <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-white/[0.04] border border-white/10 px-3 py-2 text-[11px]">
                     <span className="text-slate-300 truncate">
