@@ -26,11 +26,14 @@
 import {
   isGistConfigured,
   fetchGistSnapshot,
+  readGistFileText,
   readGistJsonFile,
   patchGistFilesSerialized,
   runSerializedGistTransaction,
   safeJsonParse,
   generateSecureId,
+  getGistDiagnostics,
+  type GistDiagnostics,
 } from "@/lib/gist-client";
 import {
   getOrCreateDeviceId,
@@ -113,6 +116,10 @@ export interface TrialMonitorReport {
   criticalCount: number;
   suspiciousCount: number;
   watchCount: number;
+  activeKeysCount: number;
+  usedKeysCount: number;
+  totalKeysCount: number;
+  gistDiagnostics: GistDiagnostics;
   serverTimeMs: number;
   scannedAt: number;
 }
@@ -667,6 +674,10 @@ export async function fetchTrialMonitorReport(
       criticalCount: 0,
       suspiciousCount: 0,
       watchCount: 0,
+      activeKeysCount: 0,
+      usedKeysCount: 0,
+      totalKeysCount: 0,
+      gistDiagnostics: getGistDiagnostics(),
       serverTimeMs: fallbackNow,
       scannedAt: fallbackNow,
     };
@@ -681,19 +692,25 @@ export async function fetchTrialMonitorReport(
   const files = snap?.files || {};
 
   // Locate trial_devices.json (or fallback to any *trial*.json file in Gist)
+  // ALWAYS hydrate via readGistFileText() so >1MB truncated files NEVER parse as empty []!
   let rawTrials: any[] = [];
-  const trialFilePayload =
-    files["trial_devices.json"] ||
-    Object.entries(files).find(([k]) => k.toLowerCase().includes("trial"))?.[1];
+  const trialFileName =
+    files["trial_devices.json"]
+      ? "trial_devices.json"
+      : Object.keys(files).find((k) => k.toLowerCase().includes("trial")) || "trial_devices.json";
 
-  if (trialFilePayload?.content) {
-    const parsed = safeJsonParse<any>(trialFilePayload.content, []);
+  const [trialText, keysText] = await Promise.all([
+    readGistFileText(trialFileName, { force: false, maxAgeMs: 30_000 }),
+    readGistFileText("keys.json", { force: false, maxAgeMs: 30_000 }),
+  ]);
+
+  if (trialText) {
+    const parsed = safeJsonParse<any>(trialText, []);
     if (Array.isArray(parsed)) {
       rawTrials = parsed;
     } else if (parsed && typeof parsed === "object" && Array.isArray(parsed.devices)) {
       rawTrials = parsed.devices;
     } else if (parsed && typeof parsed === "object") {
-      // Handle map-shaped legacy object { [deviceId]: { ... } }
       rawTrials = Object.entries(parsed).map(([k, v]) =>
         typeof v === "object" && v !== null
           ? { deviceId: k, ...(v as Record<string, unknown>) }
@@ -702,9 +719,19 @@ export async function fetchTrialMonitorReport(
     }
   }
 
-  const rawKeys = files["keys.json"]?.content
-    ? safeJsonParse<any[]>(files["keys.json"].content, [])
-    : [];
+  const parsedKeysRaw = keysText ? safeJsonParse<any>(keysText, []) : [];
+  const rawKeys: any[] = Array.isArray(parsedKeysRaw)
+    ? parsedKeysRaw
+    : parsedKeysRaw && typeof parsedKeysRaw === "object" && Array.isArray(parsedKeysRaw.keys)
+      ? parsedKeysRaw.keys
+      : [];
+
+  const activeKeysCount = rawKeys.filter(
+    (k) => k && typeof k === "object" && k.active !== false
+  ).length;
+  const usedKeysCount = rawKeys.filter(
+    (k) => k && typeof k === "object" && k.active === false
+  ).length;
 
   const chats = await fetchActivationThreads({ force: false, maxAgeMs: 12000 }).catch(
     () => []
@@ -791,6 +818,10 @@ export async function fetchTrialMonitorReport(
     criticalCount: analyzed.filter((r) => r.highestSeverity === "critical").length,
     suspiciousCount: analyzed.filter((r) => r.highestSeverity === "suspicious").length,
     watchCount: analyzed.filter((r) => r.highestSeverity === "watch").length,
+    activeKeysCount,
+    usedKeysCount,
+    totalKeysCount: rawKeys.length,
+    gistDiagnostics: getGistDiagnostics(),
     serverTimeMs,
     scannedAt: Date.now(),
   };
@@ -812,7 +843,9 @@ export async function syncActiveTrialTelemetry(): Promise<{
   if (localStorage.getItem("rabtv_is_admin") === "true") {
     return { revoked: false, synced: false };
   }
-  if (localStorage.getItem("rabtv_access_status") !== "trial") {
+  const accessStatus = localStorage.getItem("rabtv_access_status");
+  const hasTrialStart = Number(localStorage.getItem("rabtv_trial_start_timestamp") || 0) > 0;
+  if (accessStatus !== "trial" && !(accessStatus === "expired" && hasTrialStart)) {
     return { revoked: false, synced: false };
   }
   if (!isGistConfigured()) return { revoked: false, synced: false };
