@@ -60,6 +60,12 @@ import {
 } from "@/lib/mascots";
 import { MascotAvatar } from "@/components/MascotAvatar";
 import { sendPermanentActivationAlert } from "@/lib/report";
+import {
+  isGistConfigured,
+  readGistJsonFile,
+  patchGistFilesSerialized,
+  runSerializedGistTransaction,
+} from "@/lib/gist-client";
 import { checkForAppUpdates } from "@/lib/updater";
 import {
   getHolidayPreviewOverride,
@@ -1270,69 +1276,42 @@ export function Sidebar({
         : "") ||
       "Friend";
     const age = getSavedUserAge() || parseInt(userAgeInput, 10) || 0;
-
-    const GIST_ID = ((import.meta as any).env?.VITE_GIST_ID as string) || "";
-    const GITHUB_TOKEN =
-      ((import.meta as any).env?.VITE_GH_PAT as string) || "";
-    const GIST_API_URL = GIST_ID
-      ? `https://api.github.com/gists/${GIST_ID}`
-      : "";
+    const cleanKey = unlockCodeInput.trim();
+    if (!cleanKey) return;
 
     let isValidGitHubCode = false;
-    if (GIST_ID && GITHUB_TOKEN && GIST_API_URL) {
-      try {
-        const res = await fetch(GIST_API_URL, {
-          headers: {
-            Authorization: `Bearer ${GITHUB_TOKEN}`,
-            Accept: "application/vnd.github+json",
-            "User-Agent": "RabbitTV-App",
-          },
-          cache: "no-store",
-        });
-        if (res.ok) {
-          const gistData = await res.json();
-          const rawContent = gistData.files?.["keys.json"]?.content;
-          if (rawContent) {
-            const keysList = JSON.parse(rawContent);
-            if (Array.isArray(keysList)) {
-              const matchedIndex = keysList.findIndex((item: any) =>
-                typeof item === "object" && item !== null
-                  ? String(item.key).trim() === String(unlockCodeInput.trim()) &&
-                    item.active === true
-                  : String(item).trim() === String(unlockCodeInput.trim())
-              );
-              if (matchedIndex !== -1) {
-                isValidGitHubCode = true;
-                if (typeof keysList[matchedIndex] === "object") {
-                  keysList[matchedIndex].active = false;
-                  keysList[matchedIndex].usedBy = `${name} (Age: ${age})`;
-                  keysList[matchedIndex].claimedAt = new Date().toISOString();
-                } else {
-                  keysList.splice(matchedIndex, 1);
-                }
-                await fetch(GIST_API_URL, {
-                  method: "PATCH",
-                  headers: {
-                    Authorization: `Bearer ${GITHUB_TOKEN}`,
-                    Accept: "application/vnd.github+json",
-                    "Content-Type": "application/json",
-                    "User-Agent": "RabbitTV-App",
-                  },
-                  body: JSON.stringify({
-                    files: {
-                      "keys.json": {
-                        content: JSON.stringify(keysList, null, 2),
-                      },
-                    },
-                  }),
-                });
-              }
-            }
+    if (isGistConfigured()) {
+      isValidGitHubCode = await runSerializedGistTransaction(async () => {
+        try {
+          const existing = await readGistJsonFile<any[]>("keys.json", [], { force: true });
+          if (!Array.isArray(existing)) return false;
+          const keysList = [...existing];
+          const matchedIndex = keysList.findIndex((item: any) =>
+            typeof item === "object" && item !== null
+              ? String(item.key).trim() === cleanKey && item.active === true
+              : String(item).trim() === cleanKey
+          );
+          if (matchedIndex === -1) return false;
+
+          if (typeof keysList[matchedIndex] === "object" && keysList[matchedIndex] !== null) {
+            keysList[matchedIndex] = {
+              ...keysList[matchedIndex],
+              active: false,
+              usedBy: `${name} (Age: ${age})`,
+              claimedAt: new Date().toISOString(),
+            };
+          } else {
+            keysList.splice(matchedIndex, 1);
           }
+
+          return await patchGistFilesSerialized({
+            "keys.json": { content: JSON.stringify(keysList, null, 2) },
+          });
+        } catch (err) {
+          console.error("Upgrade error", err);
+          return false;
         }
-      } catch (err) {
-        console.error("Upgrade error", err);
-      }
+      });
     }
 
     if (isValidGitHubCode) {
@@ -1430,7 +1409,7 @@ export function Sidebar({
     reader.readAsText(file);
   };
 
-  const crystalSubPanelClass = `relative w-full p-3.5 sm:p-4 rounded-2xl mt-2 overflow-hidden box-border backdrop-blur-xl border space-y-3.5 ${tokens.subPanel}`;
+  const crystalSubPanelClass = `rabtv-sb-drop relative w-full p-3.5 sm:p-4 rounded-2xl mt-2 overflow-hidden box-border backdrop-blur-xl border space-y-3.5 ${tokens.subPanel}`;
 
   const toggleSection = (section: ConsolidatedSection) => {
     setActiveSection((prev) => (prev === section ? null : section));
@@ -1531,16 +1510,47 @@ export function Sidebar({
         @keyframes crystalBladeSwipeIn {
           0% {
             opacity: 0;
-            transform: translate3d(40px, -18px, 0) scale(0.94);
+            transform: translate3d(48px, -14px, 0) scale(0.94);
           }
           100% {
             opacity: 1;
             transform: translate3d(0, 0, 0) scale(1);
           }
         }
+        @keyframes rabtvSbDropIn {
+          0% { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.97); }
+          100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+        }
         .animate-crystal-blade-in {
-          animation: crystalBladeSwipeIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+          animation: crystalBladeSwipeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
           transform-origin: top right;
+        }
+        .rabtv-sb-drop {
+          animation: rabtvSbDropIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+          transform-origin: top center;
+        }
+        /* Interactive Pop-Out Menu Magnification (Mouse Hover + TV D-Pad Focus!) */
+        .crystal-menu-pill,
+        .rabtv-sb-pop-item {
+          position: relative;
+          transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease, filter 180ms ease, border-color 180ms ease;
+          will-change: transform;
+        }
+        .crystal-menu-pill:hover,
+        .crystal-menu-pill:focus-visible,
+        .rabtv-sb-pop-item:hover,
+        .rabtv-sb-pop-item:focus-visible {
+          transform: translateY(-2px) scale(1.04);
+          box-shadow: 0 12px 28px rgba(0, 0, 0, 0.78), 0 0 22px var(--rabtv-neon-glow);
+          z-index: 14;
+        }
+        .crystal-menu-pill:active,
+        .rabtv-sb-pop-item:active {
+          transform: scale(0.975);
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .animate-crystal-blade-in, .rabtv-sb-drop { animation: none !important; }
+          .crystal-menu-pill, .rabtv-sb-pop-item { transition: none !important; }
         }
       `}</style>
 
@@ -1575,7 +1585,7 @@ export function Sidebar({
         {/* Scrollable Inner Container (Strictly Clipped Inside Neon Frame Safe Zone) */}
         <div
           ref={sidebarContentRef}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-1.5 pt-2 pb-5 w-full max-w-full rounded-2xl scrollbar-none relative z-10 box-border"
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 pt-2.5 pb-6 w-full max-w-full rounded-2xl scrollbar-none relative z-10 box-border"
           style={{
             maskImage:
               "linear-gradient(to bottom, transparent 0%, black 2.5%, black 97.5%, transparent 100%)",
@@ -2190,7 +2200,7 @@ export function Sidebar({
                                         onClick={() =>
                                           handleStationSelect(station.url)
                                         }
-                                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-between cursor-pointer ${
+                                        className={`rabtv-sb-pop-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center justify-between cursor-pointer ${
                                           isSelected
                                             ? `${getPrimaryBgColor(
                                                 appTheme
@@ -3348,7 +3358,7 @@ export function Sidebar({
                     handleCloseSidebar();
                     triggerOpenUserChat({ initialTab: "chats" });
                   }}
-                  className={`w-full max-w-full overflow-hidden rounded-2xl border p-3 text-left transition-all duration-200 hover:brightness-110 active:scale-[0.99] cursor-pointer focus:outline-none focus:ring-2 ${tokens.highlightCard} ${tokens.focusRing}`}
+                  className={`rabtv-sb-pop-item w-full max-w-full overflow-hidden rounded-2xl border p-3 text-left cursor-pointer focus:outline-none focus:ring-2 ${tokens.highlightCard} ${tokens.focusRing}`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -3385,7 +3395,7 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={() => setIsReferralModalOpen(true)}
-                className={`w-full max-w-full overflow-hidden rounded-2xl border p-3 text-left transition-all duration-200 hover:brightness-110 active:scale-[0.99] cursor-pointer focus:outline-none focus:ring-2 ${tokens.referralCard}`}
+                className={`rabtv-sb-pop-item w-full max-w-full overflow-hidden rounded-2xl border p-3 text-left cursor-pointer focus:outline-none focus:ring-2 ${tokens.referralCard}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -3431,7 +3441,7 @@ export function Sidebar({
                         : "chats") as any
                     );
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white transition hover:scale-[1.02] active:scale-95 cursor-pointer ${
+                  className={`rabtv-sb-pop-item w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white cursor-pointer ${
                     adminOpenChatReports > 0
                       ? "bg-red-950/85 border-red-400/75 shadow-[0_0_18px_rgba(239,68,68,0.35)]"
                       : tokens.highlightCard
@@ -3459,7 +3469,7 @@ export function Sidebar({
                     handleCloseSidebar();
                     triggerOpenAdminTrialsModal();
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white transition hover:scale-[1.02] active:scale-95 cursor-pointer ${
+                  className={`rabtv-sb-pop-item w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white cursor-pointer ${
                     adminFlaggedTrials > 0
                       ? "bg-red-950/85 border-red-400/75 shadow-[0_0_18px_rgba(239,68,68,0.35)]"
                       : tokens.highlightCard
@@ -3482,7 +3492,7 @@ export function Sidebar({
                 <button
                   type="button"
                   onClick={() => setIsAccountManagerOpen(true)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white transition hover:scale-[1.02] active:scale-95 cursor-pointer ${
+                  className={`rabtv-sb-pop-item w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-black text-white cursor-pointer ${
                     adminDuplicateAccounts > 0
                       ? "bg-amber-950/85 border-amber-400/75 shadow-[0_0_18px_rgba(245,158,11,0.32)]"
                       : tokens.highlightCard
