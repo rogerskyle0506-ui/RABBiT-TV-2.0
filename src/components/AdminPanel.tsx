@@ -30,6 +30,16 @@ import {
   getCachedBrandingConfig,
   sanitizeAdminText,
 } from "@/lib/admin-store";
+import {
+  isGistConfigured,
+  fetchGistSnapshot,
+  readGistFileText,
+  readGistJsonFile,
+  patchGistFilesSerialized,
+  runSerializedGistTransaction,
+  safeJsonParse,
+  generateSecureId,
+} from "@/lib/gist-client";
 
 interface AdminPanelProps {
   appTheme: AppTheme;
@@ -43,6 +53,36 @@ const IMG_AP_TAB_ACTIVE =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-active.jpg";
 const RABBIT_DIVIDER =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/main/assets/rabbit-divider.jpg";
+
+const ADMIN_PANEL_MOTION_STYLES = `
+  @keyframes rabtvApDropIn {
+    0% { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.975); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  .rabtv-ap-drop {
+    animation: rabtvApDropIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    transform-origin: top center;
+  }
+  .rabtv-ap-pop {
+    position: relative;
+    transition: transform 195ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 195ms ease, border-color 180ms ease;
+    will-change: transform;
+  }
+  .rabtv-ap-pop:hover,
+  .rabtv-ap-pop:focus-visible,
+  .rabtv-ap-pop:focus-within {
+    transform: translateY(-2px) scale(1.035);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.78), 0 0 22px rgba(239, 68, 68, 0.38);
+    z-index: 12;
+  }
+  .rabtv-ap-pop:active {
+    transform: scale(0.98);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rabtv-ap-drop { animation: none !important; }
+    .rabtv-ap-pop { transition: none !important; }
+  }
+`;
 
 const ADMIN_VAULT_LOCKED_KEY = "rabtv_admin_vault_locked";
 
@@ -120,15 +160,7 @@ export function AdminPanel({
 
   const inactivityTimerRef = useRef<number | null>(null);
 
-  const getGistCredentials = () => {
-    const GIST_ID = ((import.meta as any).env?.VITE_GIST_ID as string) || "";
-    const GITHUB_TOKEN =
-      ((import.meta as any).env?.VITE_GH_PAT as string) || "";
-    const GIST_API_URL = GIST_ID
-      ? `https://api.github.com/gists/${GIST_ID}`
-      : "";
-    return { GIST_ID, GITHUB_TOKEN, GIST_API_URL };
-  };
+
 
   // Auto-lock Admin Vault after 5 minutes of inactivity
   const resetInactivityTimer = () => {
@@ -159,113 +191,94 @@ export function AdminPanel({
   };
 
   const fetchRemoteAdminData = async () => {
-    const { GIST_ID, GITHUB_TOKEN, GIST_API_URL } = getGistCredentials();
-    if (!GIST_ID || !GITHUB_TOKEN || !GIST_API_URL) return;
+    if (!isGistConfigured()) return;
 
     setLoadingKeys(true);
     setLoadingNotifs(true);
     try {
-      const res = await fetch(`${GIST_API_URL}?t=${Date.now()}`, {
-        headers: {
-          Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "RabbitTV-App",
-        },
-        cache: "no-store",
-      });
-      if (res.ok) {
-        const gistData = await res.json();
+      const snap = await fetchGistSnapshot({ force: true, maxAgeMs: 0 });
+      if (!snap) return;
 
-        const rawKeys = gistData.files?.["keys.json"]?.content;
-        if (rawKeys) {
-          try {
-            const parsedKeys = JSON.parse(rawKeys);
-            if (Array.isArray(parsedKeys)) {
-              const normalized = parsedKeys.map((item: any) =>
-                typeof item === "object" && item !== null
-                  ? item
-                  : { key: String(item), active: true, owner: "Legacy" }
-              );
-              setRemoteKeys(normalized);
-            }
-          } catch {
-            // ignore
-          }
-        }
+      const [rawKeysText, rawNotifsText, rawAdminText, rawBrandText, rawRefText] =
+        await Promise.all([
+          readGistFileText("keys.json", { force: false, maxAgeMs: 30_000 }),
+          readGistFileText("notifications.json", { force: false, maxAgeMs: 30_000 }),
+          readGistFileText("admin_config.json", { force: false, maxAgeMs: 30_000 }),
+          readGistFileText("branding_config.json", { force: false, maxAgeMs: 30_000 }),
+          readGistFileText("referrals.json", { force: false, maxAgeMs: 30_000 }),
+        ]);
 
-        const rawNotifs = gistData.files?.["notifications.json"]?.content;
-        if (rawNotifs) {
-          try {
-            const parsedNotifs = JSON.parse(rawNotifs);
-            if (Array.isArray(parsedNotifs)) {
-              setActiveNotifs(parsedNotifs);
-            }
-          } catch {
-            setActiveNotifs([]);
-          }
-        }
+      if (rawKeysText) {
+        const parsedKeys = safeJsonParse<any>(rawKeysText, []);
+        const list = Array.isArray(parsedKeys)
+          ? parsedKeys
+          : parsedKeys && typeof parsedKeys === "object" && Array.isArray(parsedKeys.keys)
+            ? parsedKeys.keys
+            : [];
+        setRemoteKeys(
+          list.map((item: any) =>
+            typeof item === "object" && item !== null
+              ? item
+              : { key: String(item), active: true, owner: "Legacy" }
+          )
+        );
+      }
 
-        const rawAdminCfg = gistData.files?.["admin_config.json"]?.content;
-        const rawBrandCfg = gistData.files?.["branding_config.json"]?.content;
-        try {
-          const parsedAdmin = rawAdminCfg ? JSON.parse(rawAdminCfg) : {};
-          const parsedBrand = rawBrandCfg ? JSON.parse(rawBrandCfg) : {};
-          const adminTs = Number(parsedAdmin?.updatedAt) || 0;
-          const brandTs = Number(parsedBrand?.updatedAt) || 0;
-          const merged =
-            adminTs > brandTs
-              ? { ...parsedBrand, ...parsedAdmin }
-              : { ...parsedAdmin, ...parsedBrand };
-          if (merged && typeof merged === "object") {
-            setFleetConfig((prev) => ({
-              ...prev,
-              allowTrials:
-                typeof merged.allowTrials === "boolean"
-                  ? merged.allowTrials
-                  : prev.allowTrials,
-              maintenanceMode:
-                typeof merged.maintenanceMode === "boolean"
-                  ? merged.maintenanceMode
-                  : prev.maintenanceMode,
-              motdBanner:
-                typeof merged.motdBanner === "string"
-                  ? merged.motdBanner
-                  : prev.motdBanner,
-              minAppVersion:
-                typeof merged.minAppVersion === "string" &&
-                merged.minAppVersion.trim()
-                  ? merged.minAppVersion
-                  : prev.minAppVersion,
-              updatedAt: Number(merged.updatedAt) || prev.updatedAt,
-            }));
-          }
-        } catch {
-          // ignore
-        }
+      if (rawNotifsText) {
+        const parsedNotifs = safeJsonParse<any[]>(rawNotifsText, []);
+        setActiveNotifs(Array.isArray(parsedNotifs) ? parsedNotifs : []);
+      }
 
-        const rawReferrals = gistData.files?.["referrals.json"]?.content;
-        if (rawReferrals) {
-          try {
-            const parsedRef = JSON.parse(rawReferrals);
-            const normalizedRef: ReferralSystemData = {
-              profiles:
-                parsedRef &&
-                typeof parsedRef.profiles === "object" &&
-                !Array.isArray(parsedRef.profiles)
-                  ? parsedRef.profiles
-                  : {},
-              referrals: Array.isArray(parsedRef?.referrals)
-                ? parsedRef.referrals
-                : [],
-              payouts: Array.isArray(parsedRef?.payouts)
-                ? parsedRef.payouts
-                : [],
-              updatedAt: Number(parsedRef?.updatedAt) || Date.now(),
-            };
-            setReferralTotals(computeFleetReferralTotals(normalizedRef));
-          } catch {
-            // ignore
-          }
+      const parsedAdmin = rawAdminText ? safeJsonParse<any>(rawAdminText, {}) : {};
+      const parsedBrand = rawBrandText ? safeJsonParse<any>(rawBrandText, {}) : {};
+      const adminTs = Number(parsedAdmin?.updatedAt) || 0;
+      const brandTs = Number(parsedBrand?.updatedAt) || 0;
+      const merged =
+        adminTs > brandTs
+          ? { ...parsedBrand, ...parsedAdmin }
+          : { ...parsedAdmin, ...parsedBrand };
+      if (merged && typeof merged === "object") {
+        setFleetConfig((prev) => ({
+          ...prev,
+          allowTrials:
+            typeof merged.allowTrials === "boolean"
+              ? merged.allowTrials
+              : prev.allowTrials,
+          maintenanceMode:
+            typeof merged.maintenanceMode === "boolean"
+              ? merged.maintenanceMode
+              : prev.maintenanceMode,
+          motdBanner:
+            typeof merged.motdBanner === "string"
+              ? merged.motdBanner
+              : prev.motdBanner,
+          minAppVersion:
+            typeof merged.minAppVersion === "string" && merged.minAppVersion.trim()
+              ? merged.minAppVersion
+              : prev.minAppVersion,
+          updatedAt: Number(merged.updatedAt) || prev.updatedAt,
+        }));
+      }
+
+      if (rawRefText) {
+        const parsedRef = safeJsonParse<any>(rawRefText, null);
+        if (parsedRef) {
+          const normalizedRef: ReferralSystemData = {
+            profiles:
+              parsedRef &&
+              typeof parsedRef.profiles === "object" &&
+              !Array.isArray(parsedRef.profiles)
+                ? parsedRef.profiles
+                : {},
+            referrals: Array.isArray(parsedRef?.referrals)
+              ? parsedRef.referrals
+              : [],
+            payouts: Array.isArray(parsedRef?.payouts)
+              ? parsedRef.payouts
+              : [],
+            updatedAt: Number(parsedRef?.updatedAt) || Date.now(),
+          };
+          setReferralTotals(computeFleetReferralTotals(normalizedRef));
         }
       }
     } catch (err) {
@@ -442,12 +455,9 @@ export function AdminPanel({
   const handleKeygen = async (e: React.FormEvent) => {
     e.preventDefault();
     resetInactivityTimer();
-    const { GIST_ID, GITHUB_TOKEN, GIST_API_URL } = getGistCredentials();
 
-    if (!GIST_ID || !GITHUB_TOKEN || !GIST_API_URL) {
-      setKeygenResult(
-        "⚠️ GIST_ID or VITE_GH_PAT is missing from environment secrets."
-      );
+    if (!isGistConfigured()) {
+      setKeygenResult("⚠️ GIST_ID or VITE_GH_PAT is missing from environment secrets.");
       return;
     }
     const age = parseInt(keygenAge.trim(), 10);
@@ -460,9 +470,7 @@ export function AdminPanel({
       typeof window !== "undefined" && window.crypto
         ? window.crypto.getRandomValues(new Uint32Array(1))[0]
         : Math.floor(Math.random() * 1000000);
-    const rawKeyString = `${keygenName
-      .trim()
-      .toLowerCase()}-${age}-${Date.now()}-${randomEntropy}`;
+    const rawKeyString = `${keygenName.trim().toLowerCase()}-${age}-${Date.now()}-${randomEntropy}`;
     const generatedKey = Math.abs(
       rawKeyString
         .split("")
@@ -470,75 +478,29 @@ export function AdminPanel({
     ).toString();
 
     setLastGeneratedKey(generatedKey);
-    setKeygenResult(
-      `Generated Key: ${generatedKey} — Pushing directly to Gist...`
-    );
+    setKeygenResult(`Generated Key: ${generatedKey} — Saving to Cloud...`);
 
-    try {
-      const getRes = await fetch(GIST_API_URL, {
-        headers: {
-          Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "RabbitTV-App",
-        },
-        cache: "no-store",
-      });
-
-      let keysList: any[] = [];
-      if (getRes.ok) {
-        const gistData = await getRes.json();
-        const rawContent = gistData.files?.["keys.json"]?.content;
-        try {
-          keysList = JSON.parse(rawContent);
-          if (!Array.isArray(keysList)) keysList = [];
-        } catch {
-          keysList = [];
-        }
-      }
-
-      const stringKey = String(generatedKey);
-      const newKeyObj = {
-        key: stringKey,
+    const saved = await runSerializedGistTransaction(async () => {
+      const existing = await readGistJsonFile<any[]>("keys.json", [], { force: true });
+      const keysList = Array.isArray(existing) ? [...existing] : [];
+      keysList.push({
+        key: String(generatedKey),
         active: true,
         owner: `${keygenName.trim()} (${age})`,
         createdAt: new Date().toISOString(),
-      };
-      keysList.push(newKeyObj);
-
-      const patchRes = await fetch(GIST_API_URL, {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-          "User-Agent": "RabbitTV-App",
-        },
-        body: JSON.stringify({
-          files: {
-            "keys.json": {
-              content: JSON.stringify(keysList, null, 2),
-            },
-          },
-        }),
       });
+      return patchGistFilesSerialized({
+        "keys.json": { content: JSON.stringify(keysList, null, 2) },
+      });
+    });
 
-      const patchData = await patchRes.json();
-
-      if (patchRes.ok) {
-        setKeygenResult(`✅ Key [${stringKey}] Committed & Activated!`);
-        setKeygenName("");
-        setKeygenAge("");
-        void fetchRemoteAdminData();
-      } else {
-        setKeygenResult(
-          `⚠️ Gist Commit Failed: ${
-            patchData.message || JSON.stringify(patchData)
-          }`
-        );
-      }
-    } catch (error: any) {
-      console.error("Error pushing directly to Gist:", error);
-      setKeygenResult(`⚠️ Network Error: ${error.message || error}`);
+    if (saved) {
+      setKeygenResult(`✅ Key [${generatedKey}] Saved & Activated!`);
+      setKeygenName("");
+      setKeygenAge("");
+      void fetchRemoteAdminData();
+    } else {
+      setKeygenResult("⚠️ Could not save key to cloud. Check connection and try again.");
     }
   };
 
@@ -547,29 +509,17 @@ export function AdminPanel({
     action: "toggle" | "delete"
   ) => {
     resetInactivityTimer();
-    const { GIST_ID, GITHUB_TOKEN, GIST_API_URL } = getGistCredentials();
-    if (!GIST_ID || !GITHUB_TOKEN || !GIST_API_URL) return;
+    if (!isGistConfigured()) return;
 
-    try {
-      const res = await fetch(GIST_API_URL, {
-        headers: {
-          Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "RabbitTV-App",
-        },
-        cache: "no-store",
-      });
-      if (!res.ok) return;
-      const gistData = await res.json();
-      let keysList = JSON.parse(gistData.files?.["keys.json"]?.content);
-
-      keysList = keysList
+    const ok = await runSerializedGistTransaction(async () => {
+      const existing = await readGistJsonFile<any[]>("keys.json", [], { force: true });
+      if (!Array.isArray(existing)) return false;
+      const nextList = existing
         .map((item: any) => {
           const kVal = typeof item === "object" ? item.key : item;
           if (String(kVal) === String(targetKey)) {
             if (action === "delete") return null;
-            const currentActive =
-              typeof item === "object" ? item.active : true;
+            const currentActive = typeof item === "object" ? item.active : true;
             return {
               ...item,
               key: kVal,
@@ -580,120 +530,60 @@ export function AdminPanel({
           return item;
         })
         .filter(Boolean);
-
-      const patchRes = await fetch(GIST_API_URL, {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-          "User-Agent": "RabbitTV-App",
-        },
-        body: JSON.stringify({
-          files: {
-            "keys.json": {
-              content: JSON.stringify(keysList, null, 2),
-            },
-          },
-        }),
+      return patchGistFilesSerialized({
+        "keys.json": { content: JSON.stringify(nextList, null, 2) },
       });
+    });
 
-      if (patchRes.ok) {
-        void fetchRemoteAdminData();
-      }
-    } catch (err) {
-      console.error("Error updating key status", err);
+    if (ok) {
+      void fetchRemoteAdminData();
     }
   };
 
   const handlePushTargetToast = async (e: React.FormEvent) => {
     e.preventDefault();
     resetInactivityTimer();
-    const { GIST_ID, GITHUB_TOKEN, GIST_API_URL } = getGistCredentials();
 
-    if (!GIST_ID || !GITHUB_TOKEN || !GIST_API_URL) {
-      setToastPushStatus("⚠️ Gist credentials missing.");
+    if (!isGistConfigured()) {
+      setToastPushStatus("⚠️ Cloud credentials missing.");
       return;
     }
     if (!targetQuery.trim() || !targetMessage.trim()) {
-      setToastPushStatus(
-        "⚠️ Provide target (ALL / Name / PIN / Age) and message."
-      );
+      setToastPushStatus("⚠️ Provide target (ALL / Name / PIN / Age) and message.");
       return;
     }
 
     setToastPushStatus("Pushing notification toast...");
-    try {
-      const getRes = await fetch(GIST_API_URL, {
-        headers: {
-          Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "RabbitTV-App",
-        },
-        cache: "no-store",
+    const prefix =
+      toastSeverity === "critical"
+        ? "🚨 [URGENT] "
+        : toastSeverity === "warning"
+          ? "⚠️ "
+          : "";
+    const newToast = {
+      target: targetQuery.trim(),
+      message: `${prefix}${targetMessage.trim()}`,
+      severity: toastSeverity,
+      timestamp: Date.now(),
+      id: generateSecureId("ntf", 4),
+    };
+
+    const res = await runSerializedGistTransaction(async () => {
+      const existing = await readGistJsonFile<any[]>("notifications.json", [], { force: true });
+      const nextList = [...(Array.isArray(existing) ? existing : []), newToast];
+      const ok = await patchGistFilesSerialized({
+        "notifications.json": { content: JSON.stringify(nextList, null, 2) },
       });
+      return { ok, nextList };
+    });
 
-      let currentFiles: any = {};
-      if (getRes.ok) {
-        const gistData = await getRes.json();
-        currentFiles = gistData.files || {};
-      }
-
-      let notifsList: any[] = [];
-      if (currentFiles["notifications.json"]?.content) {
-        try {
-          notifsList = JSON.parse(currentFiles["notifications.json"].content);
-          if (!Array.isArray(notifsList)) notifsList = [];
-        } catch {
-          notifsList = [];
-        }
-      }
-
-      const prefix =
-        toastSeverity === "critical"
-          ? "🚨 [URGENT] "
-          : toastSeverity === "warning"
-            ? "⚠️ "
-            : "";
-
-      const newToast = {
-        target: targetQuery.trim(),
-        message: `${prefix}${targetMessage.trim()}`,
-        severity: toastSeverity,
-        timestamp: Date.now(),
-        id: Math.random().toString(36).substring(2, 9),
-      };
-
-      notifsList.push(newToast);
-
-      const patchRes = await fetch(GIST_API_URL, {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-          "User-Agent": "RabbitTV-App",
-        },
-        body: JSON.stringify({
-          files: {
-            "notifications.json": {
-              content: JSON.stringify(notifsList, null, 2),
-            },
-          },
-        }),
-      });
-
-      if (patchRes.ok) {
-        setToastPushStatus(`✅ Toast pushed to [${targetQuery.trim()}]`);
-        setTargetMessage("");
-        setActiveNotifs(notifsList);
-        window.setTimeout(() => setToastPushStatus(null), 4000);
-      } else {
-        setToastPushStatus("⚠️ Failed to push toast notification.");
-      }
-    } catch (err: any) {
-      console.error("Error pushing toast", err);
-      setToastPushStatus(`⚠️ Error: ${err.message || err}`);
+    if (res.ok) {
+      setToastPushStatus(`✅ Toast pushed to [${targetQuery.trim()}]`);
+      setTargetMessage("");
+      setActiveNotifs(res.nextList);
+      window.setTimeout(() => setToastPushStatus(null), 4000);
+    } else {
+      setToastPushStatus("⚠️ Failed to push toast notification.");
     }
   };
 
@@ -702,40 +592,20 @@ export function AdminPanel({
     clearAll = false
   ) => {
     resetInactivityTimer();
-    const { GIST_ID, GITHUB_TOKEN, GIST_API_URL } = getGistCredentials();
-    if (!GIST_ID || !GITHUB_TOKEN || !GIST_API_URL) return;
+    if (!isGistConfigured()) return;
 
-    try {
-      const updatedList = clearAll
-        ? []
-        : activeNotifs.filter((n) => n.id !== toastId);
+    const updatedList = clearAll
+      ? []
+      : activeNotifs.filter((n) => n.id !== toastId);
 
-      const patchRes = await fetch(GIST_API_URL, {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-          "User-Agent": "RabbitTV-App",
-        },
-        body: JSON.stringify({
-          files: {
-            "notifications.json": {
-              content: JSON.stringify(updatedList, null, 2),
-            },
-          },
-        }),
-      });
+    const ok = await patchGistFilesSerialized({
+      "notifications.json": { content: JSON.stringify(updatedList, null, 2) },
+    });
 
-      if (patchRes.ok) {
-        setActiveNotifs(updatedList);
-        setToastPushStatus(
-          clearAll ? "🗑️ Cleared all queued toasts!" : "✓ Removed toast."
-        );
-        window.setTimeout(() => setToastPushStatus(null), 2500);
-      }
-    } catch (err) {
-      console.error("Failed to clear notification", err);
+    if (ok) {
+      setActiveNotifs(updatedList);
+      setToastPushStatus(clearAll ? "🗑️ Cleared all queued toasts!" : "✓ Removed toast.");
+      window.setTimeout(() => setToastPushStatus(null), 2500);
     }
   };
 
@@ -801,7 +671,7 @@ export function AdminPanel({
   };
 
   const crimsonSubPanelClass =
-    "relative w-full p-4 rounded-2xl mt-2 shadow-[0_12px_35px_rgba(0,0,0,0.9)] overflow-hidden box-border bg-[#0c0a09]/92 border border-red-500/40 space-y-3";
+    "rabtv-ap-drop relative w-full p-4 rounded-2xl mt-2 shadow-[0_12px_35px_rgba(0,0,0,0.9)] overflow-hidden box-border bg-[#0c0a09]/92 border border-red-500/40 space-y-3";
 
   const renderCrimsonAccordionButton = (
     sectionId: AdminSection,
@@ -868,6 +738,7 @@ export function AdminPanel({
 
   return (
     <div className="space-y-3 w-full box-border">
+      <style>{ADMIN_PANEL_MOTION_STYLES}</style>
       {/* Executive Command Header */}
       <div className={`rounded-2xl bg-gradient-to-r from-red-950/80 via-black/85 to-red-950/80 border border-red-500/45 p-3 shadow-[0_0_20px_rgba(239,68,68,0.25)] ${getHardwareLimits().effectiveMode === "low" ? "" : "backdrop-blur-xl"} space-y-2.5`}>
         <div className="flex items-center gap-2.5">
@@ -1174,7 +1045,7 @@ export function AdminPanel({
                         {activeNotifs.map((n) => (
                           <div
                             key={n.id || n.timestamp}
-                            className="flex items-center justify-between gap-2 rounded-xl bg-black/75 border border-red-500/25 px-2.5 py-1.5 text-[10px]"
+                            className="rabtv-ap-pop flex items-center justify-between gap-2 rounded-xl bg-black/75 border border-red-500/25 px-2.5 py-1.5 text-[10px]"
                           >
                             <div className="min-w-0 flex-1 truncate">
                               <span className="font-extrabold text-amber-300">
@@ -1324,7 +1195,7 @@ export function AdminPanel({
                       filteredKeys.map((kObj, idx) => (
                         <div
                           key={`${kObj.key}-${idx}`}
-                          className="bg-black/80 p-2.5 rounded-xl border border-red-500/30 space-y-2 w-full box-border"
+                          className="rabtv-ap-pop bg-black/80 p-2.5 rounded-xl border border-red-500/30 space-y-2 w-full box-border"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <button
