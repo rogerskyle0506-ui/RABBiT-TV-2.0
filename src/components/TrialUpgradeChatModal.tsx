@@ -41,12 +41,41 @@ const TRIAL_CHAT_STYLES = `
   html[data-theme="amber"] { --rabtv-tuc-filter: hue-rotate(28deg) saturate(1.14) brightness(1.04); }
   html[data-theme="cyan"] { --rabtv-tuc-filter: hue-rotate(-154deg) saturate(1.12) brightness(1.04); }
 
+  @keyframes rabtvTucBackdropIn { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes rabtvTucModalPop {
+    0% { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.95); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes rabtvTucBubbleL {
+    0% { opacity: 0; transform: translate3d(-12px, 6px, 0) scale(0.97); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes rabtvTucBubbleR {
+    0% { opacity: 0; transform: translate3d(12px, 6px, 0) scale(0.97); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  .rabtv-tuc-backdrop { animation: rabtvTucBackdropIn 180ms ease-out forwards; }
+  .rabtv-tuc-bubble-l { animation: rabtvTucBubbleL 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+  .rabtv-tuc-bubble-r { animation: rabtvTucBubbleR 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+  .rabtv-tuc-chip {
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease, box-shadow 180ms ease;
+  }
+  .rabtv-tuc-chip:hover:not(:disabled),
+  .rabtv-tuc-chip:focus-visible:not(:disabled) {
+    transform: translateY(-2px) scale(1.03);
+    box-shadow: 0 8px 22px rgba(245, 158, 11, 0.28);
+  }
   .rabtv-tuc-shell {
     position: relative;
     overflow: hidden;
     box-sizing: border-box;
     padding: clamp(20px, 5%, 30px) clamp(20px, 6%, 34px) !important;
     background-color: #0c0a09;
+    animation: rabtvTucModalPop 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rabtv-tuc-backdrop, .rabtv-tuc-shell, .rabtv-tuc-bubble-l, .rabtv-tuc-bubble-r { animation: none !important; }
+    .rabtv-tuc-btn, .rabtv-tuc-chip { transition: none !important; }
   }
   .rabtv-tuc-shell-bg {
     position: absolute;
@@ -70,7 +99,7 @@ const TRIAL_CHAT_STYLES = `
     clip-path: polygon(8px 0%, calc(100% - 8px) 0%, 100% 8px, 100% calc(100% - 8px), calc(100% - 8px) 100%, 8px 100%, 0% calc(100% - 8px), 0% 8px);
     transition: transform 140ms ease, filter 140ms ease;
   }
-  .rabtv-tuc-btn:hover:not(:disabled) { transform: scale(1.02); filter: brightness(1.09); }
+  .rabtv-tuc-btn:hover:not(:disabled), .rabtv-tuc-btn:focus-visible:not(:disabled) { transform: translateY(-1px) scale(1.045); filter: brightness(1.12); box-shadow: 0 10px 24px rgba(0,0,0,0.65); }
   .rabtv-tuc-btn:active:not(:disabled) { transform: scale(0.97); }
   .rabtv-tuc-btn-art {
     position: absolute;
@@ -267,7 +296,7 @@ export function TrialUpgradeChatModal({
   const modal = (
     <div
       data-theme={appTheme}
-      className={`rabtv-vidsrc-protected fixed inset-0 z-[99995] flex items-center justify-center bg-black/86 p-2.5 sm:p-5 ${
+      className={`rabtv-vidsrc-protected rabtv-tuc-backdrop fixed inset-0 z-[99995] flex items-center justify-center bg-black/86 p-2.5 sm:p-5 ${
         isLowRam ? "" : "backdrop-blur-xl"
       } overflow-hidden`}
       role="dialog"
@@ -366,7 +395,7 @@ export function TrialUpgradeChatModal({
                       type="button"
                       disabled={sending}
                       onClick={() => void handleSendMessage(preset)}
-                      className="rounded-xl border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1.5 text-[10.5px] font-bold text-amber-200 text-left cursor-pointer"
+                      className="rabtv-tuc-chip rounded-xl border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1.5 text-[10.5px] font-bold text-amber-200 text-left cursor-pointer"
                     >
                       ⚡ {preset}
                     </button>
@@ -398,8 +427,8 @@ export function TrialUpgradeChatModal({
                         <div
                           className={`max-w-[90%] rounded-2xl px-3 py-2 text-xs leading-snug break-words ${
                             isAdmin
-                              ? "bg-emerald-950/90 border border-emerald-400/55 text-emerald-100"
-                              : "bg-zinc-900 border border-cyan-400/40 text-white"
+                              ? "rabtv-tuc-bubble-l bg-emerald-950/90 border border-emerald-400/55 text-emerald-100"
+                              : "rabtv-tuc-bubble-r bg-zinc-900 border border-cyan-400/40 text-white"
                           }`}
                         >
                           <span className="block text-[9.5px] font-black uppercase tracking-wider opacity-75 mb-0.5">
