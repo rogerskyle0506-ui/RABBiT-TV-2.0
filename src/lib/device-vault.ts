@@ -18,6 +18,7 @@
  */
 
 export type VaultFolder = "settings" | "history" | "tmdb_cache" | "catalog_cache";
+export const DEVICE_VAULT_UPDATED_EVENT = "rabtv_device_vault_updated";
 
 const IDB_NAME = "rabtv_device_vault_web_v1";
 const IDB_STORE = "entries";
@@ -185,9 +186,45 @@ export async function requestDeviceStoragePermission(): Promise<boolean> {
   if (!plugin?.requestStoragePermission) return true;
   try {
     const res = await plugin.requestStoragePermission();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(DEVICE_VAULT_UPDATED_EVENT));
+    }
     return Boolean(res?.granted);
   } catch {
     return false;
+  }
+}
+
+export async function getDeviceVaultStats(): Promise<{
+  nativeAvailable: boolean;
+  storageGranted: boolean;
+  fileCount: number;
+  totalKB: number;
+}> {
+  const plugin = getNativeVaultPlugin();
+  if (!plugin?.getVaultStats) {
+    return {
+      nativeAvailable: false,
+      storageGranted: true,
+      fileCount: 0,
+      totalKB: 0,
+    };
+  }
+  try {
+    const res = await plugin.getVaultStats();
+    return {
+      nativeAvailable: true,
+      storageGranted: Boolean(res?.storageGranted),
+      fileCount: Number(res?.fileCount) || 0,
+      totalKB: Number(res?.totalKB) || 0,
+    };
+  } catch {
+    return {
+      nativeAvailable: true,
+      storageGranted: false,
+      fileCount: 0,
+      totalKB: 0,
+    };
   }
 }
 
@@ -293,7 +330,7 @@ export function saveTmdbCatalogCache<T>(
   const fileName = `tmdb_${hashCacheKey(cacheKey)}.json`;
   return writeDeviceVaultJson("tmdb_cache", fileName, items, {
     ttlMs,
-    preferShared: false, // Keep volatile caches in app-external storage so user Documents stays neat
+    preferShared: true,
   });
 }
 
@@ -304,7 +341,7 @@ export function readTmdbCatalogCache<T>(
 ): Promise<T | null> {
   const fileName = `tmdb_${hashCacheKey(cacheKey)}.json`;
   return readDeviceVaultJson<T>("tmdb_cache", fileName, {
-    preferShared: false,
+    preferShared: true,
     allowStale,
   });
 }
