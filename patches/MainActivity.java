@@ -298,7 +298,7 @@ public class MainActivity extends BridgeActivity {
         "onesignal"
     };
 
-    // High-confidence ad script paths blocked on non-whitelisted third-party hosts
+    // High-confidence ad script & redirect paths blocked on non-whitelisted third-party hosts
     private static final String[] BLOCKED_SCRIPT_PATHS = new String[] {
         "/popunder",
         "/clickunder",
@@ -310,7 +310,61 @@ public class MainActivity extends BridgeActivity {
         "/adbanner",
         "/adblock-detect",
         "/prebid.js",
-        "betterjspop"
+        "betterjspop",
+        "/afu.php",
+        "/pop.php",
+        "/click.php",
+        "/out.php",
+        "/go.php",
+        "/redirect.php",
+        "/interstitial",
+        "/vast.xml",
+        "/vpaid",
+        "zoneid=",
+        "click_id=",
+        "clickid=",
+        "aff_id=",
+        "bannerid=",
+        "pop_id=",
+        "subid="
+    };
+
+    // Known legitimate third-party embed player sub-hosts allowed for automatic (non-click) iframe hops
+    private static final String[] SAFE_EMBED_SUBHOST_KEYWORDS = new String[] {
+        "vidsrc",
+        "cloudnestra",
+        "megacloud",
+        "rabbitstream",
+        "vidcloud",
+        "dokicloud",
+        "vizcloud",
+        "vidplay",
+        "mcloud",
+        "filemoon",
+        "streamtape",
+        "mixdrop",
+        "dood",
+        "streambucket",
+        "superembed",
+        "multiembed",
+        "autoembed",
+        "2embed",
+        "embed.su",
+        "vidlink",
+        "vidplus",
+        "vidnest",
+        "vidking",
+        "vidfast",
+        "vidify",
+        "vidcore",
+        "vidrock",
+        "smashy",
+        "videasy",
+        "bingeapi",
+        "moviesapi",
+        "cloudflare",
+        "turnstile",
+        "hcaptcha"
     };
 
     @Override
@@ -438,6 +492,12 @@ public class MainActivity extends BridgeActivity {
                     return createBlockedResponse(fullUrl);
                 }
 
+                // Block interactable third-party ad web pages trying to load as HTML inside player iframes
+                if (!isMainFrame && !isSafeEmbedSubhost(host) && isHtmlDocumentNavigation(request)) {
+                    recordInspectorEvent(uri.toString(), host, method, false, false, "BLOCKED_IFRAME_AD_PAGE", "Blocked non-player HTML page inside iframe");
+                    return createBlockedHtmlResponse();
+                }
+
                 if (inspectorCaptureEnabled.get()) {
                     recordInspectorEvent(uri.toString(), host, method, isMainFrame, false, "ALLOWED_3P", "Third-party request");
                 }
@@ -483,10 +543,16 @@ public class MainActivity extends BridgeActivity {
                     return true;
                 }
 
-                // Sub-frames (e.g. player cookie gates & internal player hops):
-                // Return false directly so Android WebView loads inside the iframe instead of
-                // letting Capacitor's BridgeWebViewClient hijack it as an external Intent!
+                // Sub-frames (player iframes):
+                // Block any user-gesture click hijack OR non-player external webpage redirect
+                // so rotating ad networks can NEVER open interactable web pages inside the iframe!
                 if (!request.isForMainFrame()) {
+                    if (!isHostWhitelisted(host) && !isSafeEmbedSubhost(host)) {
+                        if (request.hasGesture() || request.isRedirect() || hasBlockedScriptPath(lowerUrl)) {
+                            recordInspectorEvent(rawUrl, host, "NAV", false, false, "BLOCKED_IFRAME_HIJACK", "Blocked ad webpage navigation inside iframe");
+                            return true;
+                        }
+                    }
                     return false;
                 }
 
@@ -1347,6 +1413,52 @@ public class MainActivity extends BridgeActivity {
         } catch (ActivityNotFoundException | SecurityException ignored) {
             // Gracefully ignore on minimalist TV boxes without a browser/dialer
         }
+    }
+
+    private static boolean isSafeEmbedSubhost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        if (isHostWhitelisted(host)) return true;
+        for (String kw : SAFE_EMBED_SUBHOST_KEYWORDS) {
+            if (host.contains(kw)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isHtmlDocumentNavigation(WebResourceRequest request) {
+        if (request == null) return false;
+        try {
+            Map<String, String> headers = request.getRequestHeaders();
+            if (headers != null) {
+                for (Map.Entry<String, String> entry : headers.entrySet()) {
+                    String k = entry.getKey() != null ? entry.getKey().toLowerCase(Locale.US) : "";
+                    String v = entry.getValue() != null ? entry.getValue().toLowerCase(Locale.US) : "";
+                    if ("sec-fetch-dest".equals(k) && ("iframe".equals(v) || "document".equals(v))) {
+                        return true;
+                    }
+                    if ("accept".equals(k) && v.startsWith("text/html")) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private static WebResourceResponse createBlockedHtmlResponse() {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        byte[] body = "<!doctype html><html><body style="background:#0c0a09;margin:0"></body></html>"
+            .getBytes(StandardCharsets.UTF_8);
+        return new WebResourceResponse(
+            "text/html",
+            "UTF-8",
+            200,
+            "OK",
+            headers,
+            new ByteArrayInputStream(body)
+        );
     }
 
     private static WebResourceResponse createBlockedResponse(String lowerUrl) {
