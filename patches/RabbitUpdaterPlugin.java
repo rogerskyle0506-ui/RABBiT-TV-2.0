@@ -1,0 +1,715 @@
+package com.rabbittv.app;
+
+import android.Manifest;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.Settings;
+
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Native Capacitor 6 Plugin (`RabbitUpdater`):
+ *  1. Hardened GitHub-only background APK downloader with streaming SHA-256 verification,
+ *     live `downloadProgress` events, Android `REQUEST_INSTALL_PACKAGES` permission prompt,
+ *     FileProvider Package Installer + Play Protect handoff, & MY_PACKAGE_REPLACED auto-relaunch.
+ *  2. Pure File & Storage permission helper (zero Photos/Media prompts) + persistent
+ *     `/Documents/RABBiT-TV/` device vault for settings, search history, and TMDB/catalog disk caches.
+ */
+@CapacitorPlugin(name = "RabbitUpdater")
+public class RabbitUpdaterPlugin extends Plugin {
+
+    private static final String REPO_PATH_PREFIX = "/rogerskyle0506-ui/rabbit-tv-2.0/";
+    private static final int MAX_REDIRECTS = 6;
+    private static final int CONNECT_TIMEOUT_MS = 15_000;
+    private static final int READ_TIMEOUT_MS = 30_000;
+    private static final long MAX_APK_BYTES = 180L * 1024L * 1024L; // 180 MB safety ceiling
+    private static final long MAX_VAULT_FILE_BYTES = 6L * 1024L * 1024L; // 6 MB per cache file
+    private static final int REQ_CODE_LEGACY_STORAGE = 44019;
+
+    private static final Set<String> ALLOWED_HOSTS = new HashSet<>(Arrays.asList(
+        "github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
+    ));
+
+    private static final Set<String> ALLOWED_VAULT_FOLDERS = new HashSet<>(Arrays.asList(
+        "settings",
+        "history",
+        "tmdb_cache",
+        "catalog_cache",
+        "updates"
+    ));
+
+    private final ExecutorService ioExecutor = Executors.newFixedThreadPool(2);
+    private final AtomicBoolean downloadInFlight = new AtomicBoolean(false);
+
+    // ─── Security Validation Helpers ─────────────────────────────────────────
+
+    private static boolean isTrustedGitHubUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            URL u = new URL(rawUrl.trim());
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
+            boolean hostOk = ALLOWED_HOSTS.contains(host) || host.endsWith(".githubusercontent.com");
+            if (!hostOk) return false;
+            if ("github.com".equals(host) || "raw.githubusercontent.com".equals(host)) {
+                String pathLower = u.getPath() != null ? u.getPath().toLowerCase(Locale.US) : "";
+                if (!pathLower.startsWith(REPO_PATH_PREFIX)) return false;
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String sanitizeSegment(String raw, String fallback) {
+        if (raw == null) return fallback;
+        String clean = raw.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+        while (clean.contains("..")) {
+            clean = clean.replace("..", "_");
+        }
+        if (clean.isEmpty() || clean.startsWith(".")) return fallback;
+        return clean.length() > 96 ? clean.substring(0, 96) : clean;
+    }
+
+    private static String normalizeSha256(String raw) {
+        if (raw == null) return "";
+        String clean = raw.trim().toLowerCase(Locale.US);
+        if (clean.startsWith("sha256:")) clean = clean.substring(7);
+        return clean.matches("^[a-f0-9]{64}$") ? clean : "";
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format(Locale.US, "%02x", b));
+        }
+        return sb.toString();
+    }
+
+    // ─── Storage Permission & Vault Directory Resolution ─────────────────────
+
+    private boolean isStoragePermissionGranted(Context ctx) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        int write = ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        int read = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE);
+        return write == PackageManager.PERMISSION_GRANTED && read == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private File resolveVaultRoot(Context ctx, boolean preferShared) {
+        if (preferShared && isStoragePermissionGranted(ctx)) {
+            try {
+                File docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
+                if (docs != null) {
+                    File sharedRoot = new File(docs, "RABBiT-TV");
+                    if (sharedRoot.exists() || sharedRoot.mkdirs()) {
+                        return sharedRoot;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall back to app-private external files dir
+            }
+        }
+        File extFiles = ctx.getExternalFilesDir(null);
+        File fallbackRoot = extFiles != null ? new File(extFiles, "RABBiT-TV") : new File(ctx.getFilesDir(), "RABBiT-TV");
+        if (!fallbackRoot.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            fallbackRoot.mkdirs();
+        }
+        return fallbackRoot;
+    }
+
+    private File resolveVaultFile(Context ctx, String folderRaw, String fileNameRaw, boolean preferShared) {
+        String folder = sanitizeSegment(folderRaw, "catalog_cache").toLowerCase(Locale.US);
+        if (!ALLOWED_VAULT_FOLDERS.contains(folder)) {
+            folder = "catalog_cache";
+        }
+        String safeFile = sanitizeSegment(fileNameRaw, "data.json");
+        File root = resolveVaultRoot(ctx, preferShared);
+        File subDir = new File(root, folder);
+        if (!subDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            subDir.mkdirs();
+        }
+        return new File(subDir, safeFile);
+    }
+
+    // ─── Progress Event Emitter ──────────────────────────────────────────────
+
+    private void emitProgress(String stage, int percent, long loaded, long total, String message) {
+        JSObject ev = new JSObject();
+        ev.put("stage", stage);
+        ev.put("percent", Math.max(0, Math.min(100, percent)));
+        if (loaded >= 0) ev.put("loadedBytes", loaded);
+        if (total > 0) ev.put("totalBytes", total);
+        if (message != null) ev.put("message", message);
+        notifyListeners("downloadProgress", ev);
+    }
+
+    // ─── 1. In-App Background APK Download, SHA-256 Verify & Native Install ──
+
+    @PluginMethod
+    public void downloadAndInstallApk(PluginCall call) {
+        final String urlStr = call.getString("url", "");
+        final String fileNameRaw = call.getString("fileName", "rabbittv-update.apk");
+        final String expectedSha256 = normalizeSha256(call.getString("expectedSha256", ""));
+        final boolean autoRelaunch = Boolean.TRUE.equals(call.getBoolean("autoRelaunch", true));
+
+        if (!isTrustedGitHubUrl(urlStr)) {
+            call.reject("Blocked untrusted APK download URL.");
+            return;
+        }
+
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Android context unavailable.");
+            return;
+        }
+
+        if (!downloadInFlight.compareAndSet(false, true)) {
+            call.reject("An update download is already in progress.");
+            return;
+        }
+
+        final String safeName = sanitizeSegment(fileNameRaw, "rabbittv-update.apk");
+        final String finalApkName = safeName.toLowerCase(Locale.US).endsWith(".apk")
+            ? safeName
+            : safeName + ".apk";
+
+        ioExecutor.execute(() -> {
+            File targetApk = null;
+            try {
+                emitProgress("preparing", 4, 0, 0, "Connecting securely to GitHub...");
+
+                // Download into private cache/updates (always works with FileProvider & zero storage permission!)
+                File updatesDir = new File(ctx.getCacheDir(), "updates");
+                if (!updatesDir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    updatesDir.mkdirs();
+                }
+                RabbitUpdateReceiver.cleanupUpdateApks(ctx, null);
+
+                targetApk = new File(updatesDir, finalApkName);
+                File tempFile = new File(updatesDir, finalApkName + ".part");
+                if (tempFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tempFile.delete();
+                }
+
+                // Follow up to 6 redirects, validating EVERY redirect hop stays on official GitHub hosts!
+                HttpURLConnection conn = null;
+                String currentUrl = urlStr.trim();
+                for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                    if (!isTrustedGitHubUrl(currentUrl)) {
+                        throw new SecurityException("Blocked redirect to untrusted host.");
+                    }
+                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                    conn.setReadTimeout(READ_TIMEOUT_MS);
+                    conn.setRequestProperty("User-Agent", "RabbitTV-Updater");
+                    conn.setRequestProperty("Accept", "application/octet-stream");
+                    int code = conn.getResponseCode();
+                    if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                        code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                        code == HttpURLConnection.HTTP_SEE_OTHER ||
+                        code == 307 || code == 308) {
+                        String nextLoc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (nextLoc == null || nextLoc.trim().isEmpty()) {
+                            throw new IllegalStateException("Redirect missing Location header.");
+                        }
+                        currentUrl = nextLoc.trim();
+                        continue;
+                    }
+                    if (code < 200 || code >= 300) {
+                        conn.disconnect();
+                        throw new IllegalStateException("GitHub download returned HTTP " + code);
+                    }
+                    break;
+                }
+
+                if (conn == null) {
+                    throw new IllegalStateException("Could not establish download connection.");
+                }
+
+                long contentLength = conn.getContentLengthLong();
+                if (contentLength > MAX_APK_BYTES) {
+                    conn.disconnect();
+                    throw new SecurityException("APK exceeds maximum allowed size.");
+                }
+
+                MessageDigest sha256Digest = MessageDigest.getInstance("SHA-256");
+                long loaded = 0L;
+                long lastEmitMs = 0L;
+
+                try (InputStream in = new BufferedInputStream(conn.getInputStream(), 16384);
+                     FileOutputStream out = new FileOutputStream(tempFile)) {
+                    byte[] buf = new byte[16384];
+                    int read;
+                    while ((read = in.read(buf)) != -1) {
+                        loaded += read;
+                        if (loaded > MAX_APK_BYTES) {
+                            throw new SecurityException("Downloaded APK exceeded safety ceiling.");
+                        }
+                        out.write(buf, 0, read);
+                        sha256Digest.update(buf, 0, read);
+
+                        long now = System.currentTimeMillis();
+                        if (now - lastEmitMs >= 160L) {
+                            lastEmitMs = now;
+                            int pct = contentLength > 0
+                                ? (int) Math.min(94L, (loaded * 94L) / contentLength)
+                                : 50;
+                            emitProgress("downloading", pct, loaded, contentLength, null);
+                        }
+                    }
+                    out.flush();
+                } finally {
+                    conn.disconnect();
+                }
+
+                if (loaded < 100_000L) {
+                    throw new IllegalStateException("Downloaded APK is unexpectedly small (" + loaded + " bytes).");
+                }
+
+                // Cryptographic SHA-256 integrity check
+                if (!expectedSha256.isEmpty()) {
+                    emitProgress("verifying", 96, loaded, contentLength, "Verifying SHA-256 checksum...");
+                    String actualSha256 = bytesToHex(sha256Digest.digest());
+                    if (!expectedSha256.equals(actualSha256)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tempFile.delete();
+                        emitProgress("error", 0, 0, 0, "Security Alert: APK SHA-256 mismatch! Install aborted.");
+                        call.reject("SHA-256 checksum verification failed.");
+                        return;
+                    }
+                }
+
+                if (targetApk.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    targetApk.delete();
+                }
+                if (!tempFile.renameTo(targetApk)) {
+                    throw new IllegalStateException("Could not finalize downloaded APK file.");
+                }
+
+                // Persist auto-relaunch flag & APK path for RabbitUpdateReceiver
+                SharedPreferences prefs = ctx.getSharedPreferences(
+                    RabbitUpdateReceiver.PREFS_NAME,
+                    Context.MODE_PRIVATE
+                );
+                prefs.edit()
+                    .putBoolean(RabbitUpdateReceiver.KEY_PENDING_RELAUNCH, autoRelaunch)
+                    .putString(RabbitUpdateReceiver.KEY_LAST_APK_PATH, targetApk.getAbsolutePath())
+                    .apply();
+
+                // Check Android 8+ "Install unknown apps" permission before launching Package Installer
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    !ctx.getPackageManager().canRequestPackageInstalls()) {
+                    emitProgress(
+                        "permission",
+                        98,
+                        loaded,
+                        contentLength,
+                        "Allow 'Install unknown apps' for RABBiT TV, then tap Update again!"
+                    );
+                    openUnknownSourcesSettings(ctx);
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    res.put("permissionRequired", true);
+                    res.put("apkPath", targetApk.getAbsolutePath());
+                    call.resolve(res);
+                    return;
+                }
+
+                // Launch Android Package Installer (triggers Play Protect scan & Install prompt!)
+                emitProgress(
+                    "installing",
+                    100,
+                    loaded,
+                    contentLength,
+                    "Opening Android Installer & Play Protect..."
+                );
+                launchPackageInstaller(ctx, targetApk);
+
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("permissionRequired", false);
+                res.put("apkPath", targetApk.getAbsolutePath());
+                call.resolve(res);
+
+            } catch (Exception err) {
+                if (targetApk != null && targetApk.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    targetApk.delete();
+                }
+                emitProgress("error", 0, 0, 0, "Download failed: " + err.getMessage());
+                call.reject("In-app APK update failed: " + err.getMessage());
+            } finally {
+                downloadInFlight.set(false);
+            }
+        });
+    }
+
+    private void openUnknownSourcesSettings(Context ctx) {
+        if (getActivity() == null) return;
+        getActivity().runOnUiThread(() -> {
+            try {
+                Intent permIntent = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + ctx.getPackageName())
+                );
+                permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(permIntent);
+            } catch (Exception fallbackErr) {
+                // Fallback to App Info screen (also helps Android 13-16 Restricted Settings toggle!)
+                try {
+                    Intent appInfo = new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + ctx.getPackageName())
+                    );
+                    appInfo.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(appInfo);
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+
+    private void launchPackageInstaller(Context ctx, File apkFile) {
+        Uri apkUri = FileProvider.getUriForFile(
+            ctx,
+            ctx.getPackageName() + ".fileprovider",
+            apkFile
+        );
+
+        Intent installIntent = new Intent(Intent.ACTION_VIEW);
+        installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+        installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        installIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+        installIntent.putExtra(Intent.EXTRA_RETURN_RESULT, false);
+
+        if (getActivity() != null) {
+            getActivity().runOnUiThread(() -> ctx.startActivity(installIntent));
+        } else {
+            ctx.startActivity(installIntent);
+        }
+    }
+
+    // ─── 2. Pure File & Storage Permission Management (NO Photos/Media!) ─────
+
+    @PluginMethod
+    public void hasStoragePermission(PluginCall call) {
+        Context ctx = getContext();
+        boolean granted = ctx != null && isStoragePermissionGranted(ctx);
+        boolean canInstall = ctx != null && (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            ctx.getPackageManager().canRequestPackageInstalls()
+        );
+        JSObject res = new JSObject();
+        res.put("granted", granted);
+        res.put("canInstallPackages", canInstall);
+        res.put("sdkInt", Build.VERSION.SDK_INT);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void requestStoragePermission(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null || getActivity() == null) {
+            call.reject("Activity unavailable.");
+            return;
+        }
+        if (isStoragePermissionGranted(ctx)) {
+            JSObject res = new JSObject();
+            res.put("granted", true);
+            res.put("openedSettings", false);
+            call.resolve(res);
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getActivity().runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + ctx.getPackageName())
+                    );
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(intent);
+                } catch (Exception e) {
+                    try {
+                        Intent allFiles = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                        allFiles.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        ctx.startActivity(allFiles);
+                    } catch (Exception ignored) {}
+                }
+            });
+            JSObject res = new JSObject();
+            res.put("granted", false);
+            res.put("openedSettings", true);
+            call.resolve(res);
+            return;
+        }
+
+        // Android 10 and older: standard runtime storage permission (no photos!)
+        getActivity().runOnUiThread(() -> ActivityCompat.requestPermissions(
+            getActivity(),
+            new String[] {
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            },
+            REQ_CODE_LEGACY_STORAGE
+        ));
+        JSObject res = new JSObject();
+        res.put("granted", false);
+        res.put("prompted", true);
+        call.resolve(res);
+    }
+
+    // ─── 3. Persistent Local Device Vault & Disk Cache (Settings / History / TMDB) ─
+
+    @PluginMethod
+    public void writeVaultFile(PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable.");
+            return;
+        }
+        final String folder = call.getString("folder", "catalog_cache");
+        final String fileName = call.getString("fileName", "data.json");
+        final String content = call.getString("content", "");
+        final boolean preferShared = Boolean.TRUE.equals(call.getBoolean("preferShared", true));
+
+        if (content == null || content.length() > MAX_VAULT_FILE_BYTES) {
+            call.reject("Vault payload exceeds 6 MB safety cap.");
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            try {
+                File target = resolveVaultFile(ctx, folder, fileName, preferShared);
+                File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+                byte[] data = content.getBytes(StandardCharsets.UTF_8);
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(data);
+                    fos.flush();
+                }
+                if (target.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.delete();
+                }
+                //noinspection ResultOfMethodCallIgnored
+                tmp.renameTo(target);
+
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("bytes", data.length);
+                res.put("sharedStorage", preferShared && isStoragePermissionGranted(ctx));
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Failed writing device vault file: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void readVaultFile(PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable.");
+            return;
+        }
+        final String folder = call.getString("folder", "catalog_cache");
+        final String fileName = call.getString("fileName", "data.json");
+        final boolean preferShared = Boolean.TRUE.equals(call.getBoolean("preferShared", true));
+
+        ioExecutor.execute(() -> {
+            try {
+                File target = resolveVaultFile(ctx, folder, fileName, preferShared);
+                if (!target.exists() && preferShared) {
+                    // Fallback check inside private external dir if permission was granted later
+                    target = resolveVaultFile(ctx, folder, fileName, false);
+                }
+                if (!target.exists() || !target.isFile() || target.length() > MAX_VAULT_FILE_BYTES) {
+                    JSObject res = new JSObject();
+                    res.put("exists", false);
+                    res.put("content", "");
+                    call.resolve(res);
+                    return;
+                }
+
+                ByteArrayOutputStream baos = new ByteArrayOutputStream((int) Math.min(target.length(), 65536));
+                try (InputStream in = new FileInputStream(target)) {
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = in.read(buf)) != -1) {
+                        baos.write(buf, 0, r);
+                    }
+                }
+                JSObject res = new JSObject();
+                res.put("exists", true);
+                res.put("content", new String(baos.toByteArray(), StandardCharsets.UTF_8));
+                res.put("updatedAt", target.lastModified());
+                res.put("bytes", target.length());
+                call.resolve(res);
+            } catch (Exception e) {
+                JSObject res = new JSObject();
+                res.put("exists", false);
+                res.put("content", "");
+                call.resolve(res);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void deleteVaultFile(PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable.");
+            return;
+        }
+        final String folder = call.getString("folder", "catalog_cache");
+        final String fileName = call.getString("fileName", "data.json");
+
+        ioExecutor.execute(() -> {
+            boolean deleted = false;
+            try {
+                File f1 = resolveVaultFile(ctx, folder, fileName, true);
+                if (f1.exists()) deleted |= f1.delete();
+                File f2 = resolveVaultFile(ctx, folder, fileName, false);
+                if (f2.exists()) deleted |= f2.delete();
+            } catch (Exception ignored) {}
+            JSObject res = new JSObject();
+            res.put("deleted", deleted);
+            call.resolve(res);
+        });
+    }
+
+    /**
+     * Enforces strict age & disk-size caps on `tmdb_cache` / `catalog_cache` so
+     * 8 GB / 16 GB Fire Sticks never fill up while cutting TMDB & GitHub traffic!
+     */
+    @PluginMethod
+    public void pruneVaultCache(PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable.");
+            return;
+        }
+        final String folder = call.getString("folder", "tmdb_cache");
+        final long maxAgeMs = call.getInt("maxAgeHours", 24) * 3600L * 1000L;
+        final long maxBytes = call.getInt("maxMB", 20) * 1024L * 1024L;
+
+        ioExecutor.execute(() -> {
+            int removed = 0;
+            long remainingBytes = 0L;
+            try {
+                File dir = resolveVaultFile(ctx, folder, "_probe", true).getParentFile();
+                if (dir != null && dir.exists() && dir.isDirectory()) {
+                    File[] files = dir.listFiles();
+                    if (files != null && files.length > 0) {
+                        long now = System.currentTimeMillis();
+                        Arrays.sort(files, Comparator.comparingLong(File::lastModified));
+                        long total = 0L;
+                        for (File f : files) {
+                            if (f.isFile()) total += f.length();
+                        }
+                        for (File f : files) {
+                            if (!f.isFile()) continue;
+                            boolean expired = maxAgeMs > 0 && (now - f.lastModified()) > maxAgeMs;
+                            if (expired || total > maxBytes) {
+                                long sz = f.length();
+                                if (f.delete()) {
+                                    total -= sz;
+                                    removed++;
+                                }
+                            }
+                        }
+                        remainingBytes = Math.max(0L, total);
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            JSObject res = new JSObject();
+            res.put("removedCount", removed);
+            res.put("remainingBytes", remainingBytes);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void getVaultStats(PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable.");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            long totalBytes = 0L;
+            int fileCount = 0;
+            try {
+                File root = resolveVaultRoot(ctx, true);
+                for (String sub : ALLOWED_VAULT_FOLDERS) {
+                    File dir = new File(root, sub);
+                    if (dir.exists() && dir.isDirectory()) {
+                        File[] list = dir.listFiles();
+                        if (list != null) {
+                            for (File f : list) {
+                                if (f != null && f.isFile()) {
+                                    fileCount++;
+                                    totalBytes += f.length();
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            JSObject res = new JSObject();
+            res.put("storageGranted", isStoragePermissionGranted(ctx));
+            res.put("fileCount", fileCount);
+            res.put("totalBytes", totalBytes);
+            res.put("totalKB", Math.round(totalBytes / 1024.0));
+            call.resolve(res);
+        });
+    }
+}
