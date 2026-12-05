@@ -22,6 +22,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { MascotAvatar } from "@/components/MascotAvatar";
 import { generateSecureId } from "@/lib/gist-client";
+import { syncUnifiedProfileToMovieClub } from "@/lib/community-service";
 import {
   PRONOUN_OPTIONS,
   GENDER_IDENTITY_OPTIONS,
@@ -338,9 +339,14 @@ export function MemberProfileView({
         return;
       }
 
+      void syncUnifiedProfileToMovieClub({
+        displayName: res.profile.displayName,
+        bio: res.profile.bio,
+        showWatchActivity: res.profile.showWatchActivity,
+      });
       onProfileSaved(res.profile);
       setEditing(false);
-      setSaveOkMsg("✓ Public profile & watch stats updated!");
+      setSaveOkMsg("✓ Unified Public Profile synced across Messenger & Movie Club!");
       window.setTimeout(() => setSaveOkMsg(null), 3200);
     } finally {
       setSaving(false);
