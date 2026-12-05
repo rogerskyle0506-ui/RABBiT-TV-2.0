@@ -632,16 +632,14 @@ const INDEX_OVERHAUL_STYLES = `
   }
   .rabtv-idx-vault-art-top {
     position: absolute;
-    inset-inline: 0;
-    top: 0;
-    height: min(620px, 100%);
-    background-size: 100% auto;
-    background-position: top center;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    background-size: 100% 100%;
+    background-position: center center;
     background-repeat: no-repeat;
-    opacity: 0.70;
+    opacity: 0.78;
     filter: var(--rabtv-idx-plate-filter);
-    -webkit-mask-image: linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.78) 58%, transparent 100%);
-    mask-image: linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.78) 58%, transparent 100%);
     pointer-events: none;
     z-index: 0;
   }
