@@ -147,7 +147,9 @@ public class MainActivity extends BridgeActivity {
         "skyone.co.nz",
         "static9.net.au",
         "dw.com",
-        "mncdn.com"
+        "mncdn.com",
+        "translate.googleapis.com",
+        "api.mymemory.translated.net"
     ));
 
     // Built-in baseline ad, popunder, clickunder, push-scam, and overlay networks
