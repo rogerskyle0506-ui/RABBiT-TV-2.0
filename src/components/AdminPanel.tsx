@@ -40,6 +40,26 @@ import {
   safeJsonParse,
   generateSecureId,
 } from "@/lib/gist-client";
+import {
+  syncMySocialGovernance,
+  setUserFeatureRestrictions,
+  adminSetModeratorPermission,
+  clearLocalChatRemovalOnThisDevice,
+  normalizeGovernanceKey,
+  type SocialGovernanceDoc,
+} from "@/lib/social-governance";
+import {
+  fetchCompleteServerDirectory,
+  type MemberPublicProfile,
+} from "@/lib/member-profiles";
+import {
+  adminRestoreUserChatInNetwork,
+  adminSetUserChatBanned,
+} from "@/lib/user-chat-service";
+import {
+  clearLocalUnderageChatRemoval,
+  getLocalUnderageRemovalRecord,
+} from "@/lib/chat-moderation";
 
 interface AdminPanelProps {
   appTheme: AppTheme;
@@ -86,7 +106,7 @@ const ADMIN_PANEL_MOTION_STYLES = `
 
 const ADMIN_VAULT_LOCKED_KEY = "rabtv_admin_vault_locked";
 
-type AdminSection = "inbox" | "toast" | "keygen" | "fleet" | null;
+type AdminSection = "inbox" | "toast" | "keygen" | "restore" | "moderators" | "fleet" | null;
 type ToastSeverity = "info" | "warning" | "critical";
 type KeyFilterMode = "all" | "active" | "used";
 
@@ -151,6 +171,23 @@ export function AdminPanel({
     updatedAt: Date.now(),
   });
   const [fleetSyncStatus, setFleetSyncStatus] = useState<string | null>(null);
+
+  // Feature Restoration & Moderator Permissions States
+  const [govDoc, setGovDoc] = useState<SocialGovernanceDoc>({
+    v: 1,
+    updatedAt: 0,
+    restrictions: {},
+    moderators: {},
+  });
+  const [govMembers, setGovMembers] = useState<MemberPublicProfile[]>([]);
+  const [govLoading, setGovLoading] = useState(false);
+  const [govSearch, setGovSearch] = useState("");
+  const [modSearch, setModSearch] = useState("");
+  const [govBusy, setGovBusy] = useState<string | null>(null);
+  const [govStatus, setGovStatus] = useState<string | null>(null);
+  const [localUnderageLock, setLocalUnderageLock] = useState(() =>
+    getLocalUnderageRemovalRecord()
+  );
   const [brokenLinksCount, setBrokenLinksCount] = useState<number>(() =>
     getBrokenLinksCount()
   );
@@ -606,6 +643,107 @@ export function AdminPanel({
       setActiveNotifs(updatedList);
       setToastPushStatus(clearAll ? "🗑️ Cleared all queued toasts!" : "✓ Removed toast.");
       window.setTimeout(() => setToastPushStatus(null), 2500);
+    }
+  };
+
+  const loadGovernanceAndMembers = async (force = false) => {
+    setGovLoading(true);
+    try {
+      const [gov, dir] = await Promise.all([
+        syncMySocialGovernance(force),
+        fetchCompleteServerDirectory({ force }).catch(() => ({
+          members: [],
+          profilesById: {},
+        })),
+      ]);
+      setGovDoc(gov);
+      setGovMembers(dir.members);
+      setLocalUnderageLock(getLocalUnderageRemovalRecord());
+    } finally {
+      setGovLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeAdminSection === "restore" || activeAdminSection === "moderators") {
+      void loadGovernanceAndMembers(true);
+    }
+  }, [activeAdminSection]);
+
+  const handleRestoreLocalTestDevice = () => {
+    clearLocalUnderageChatRemoval(18);
+    clearLocalChatRemovalOnThisDevice(18);
+    setLocalUnderageLock(null);
+    setGovStatus("✅ Chat restored & underage test lock cleared on THIS device!");
+    window.setTimeout(() => setGovStatus(null), 4000);
+  };
+
+  const handleAdminFeatureUpdate = async (
+    target: { displayName: string; userId?: string },
+    patch: {
+      chatRemoved?: boolean;
+      movieClubRemoved?: boolean;
+      interactionsRemoved?: boolean;
+    },
+    successLabel: string
+  ) => {
+    const key = normalizeGovernanceKey(target.displayName || target.userId);
+    if (!key || govBusy) return;
+    setGovBusy(key);
+    try {
+      const res = await setUserFeatureRestrictions({
+        displayName: target.displayName,
+        userId: target.userId,
+        ...patch,
+        restoreAgeTo: 18,
+      });
+      if (res.ok && res.doc) {
+        setGovDoc(res.doc);
+        if (patch.chatRemoved === false || patch.interactionsRemoved === false) {
+          await adminRestoreUserChatInNetwork(target.displayName, target.userId);
+        } else if (patch.chatRemoved === true && target.userId) {
+          await adminSetUserChatBanned({
+            targetUserId: target.userId,
+            targetUserName: target.displayName,
+            banned: true,
+          });
+        }
+        setGovStatus(`✅ ${successLabel} for ${target.displayName}!`);
+        window.setTimeout(() => setGovStatus(null), 4000);
+      } else {
+        setGovStatus(`⚠️ ${res.error || "Failed updating feature permissions."}`);
+      }
+    } finally {
+      setGovBusy(null);
+    }
+  };
+
+  const handleToggleModerator = async (
+    target: { displayName: string; userId?: string },
+    grant: boolean
+  ) => {
+    const key = normalizeGovernanceKey(target.displayName || target.userId);
+    if (!key || govBusy) return;
+    setGovBusy(key);
+    try {
+      const res = await adminSetModeratorPermission({
+        displayName: target.displayName,
+        userId: target.userId,
+        grant,
+      });
+      if (res.ok && res.doc) {
+        setGovDoc(res.doc);
+        setGovStatus(
+          grant
+            ? `🛡️ Granted Moderator permissions to ${target.displayName}!`
+            : `Revoked Moderator permissions from ${target.displayName}.`
+        );
+        window.setTimeout(() => setGovStatus(null), 4000);
+      } else {
+        setGovStatus(`⚠️ ${res.error || "Could not update Moderator role."}`);
+      }
+    } finally {
+      setGovBusy(null);
     }
   };
 
@@ -1275,7 +1413,432 @@ export function AdminPanel({
             )}
           </div>
 
-          {/* 4. FLEET COMMAND & QUARANTINE */}
+          {/* 4. RESTORE & MANAGE REMOVED USER FEATURES (Chat / Movie Club / Comments & Reviews) */}
+          <div className="w-full box-border">
+            {renderCrimsonAccordionButton(
+              "restore",
+              "🔓",
+              "Restore User Features",
+              `${
+                Object.values(govDoc.restrictions).filter(
+                  (r) => r.chatRemoved || r.movieClubRemoved || r.interactionsRemoved
+                ).length
+              } Restricted`
+            )}
+
+            {activeAdminSection === "restore" && (
+              <div className={crimsonSubPanelClass}>
+                {/* Instant 1-Tap Local Test Account Unlock */}
+                <div className="rounded-xl border border-emerald-400/45 bg-emerald-950/35 p-2.5 space-y-2">
+                  <p className="text-[11px] font-black text-emerald-300">
+                    🔓 Quick Restore on This Device
+                  </p>
+                  <p className="text-[10px] text-zinc-300 leading-snug">
+                    {localUnderageLock
+                      ? `Local chat-removal lock detected (age set to ${localUnderageLock.age}). Tap below to restore Chat immediately.`
+                      : "Tested Chat removal on this device? Tap below to clear local chat lockouts & restore 18+ age."}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleRestoreLocalTestDevice}
+                    className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[11px] font-black text-white cursor-pointer"
+                  >
+                    ✓ Restore Chat on THIS Device Now
+                  </button>
+                </div>
+
+                {/* Search Any User (or Enter Username Directly) */}
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={govSearch}
+                    onChange={(e) => setGovSearch(e.target.value)}
+                    placeholder="Search or type username (e.g. Bugs)..."
+                    className="flex-1 min-w-0 rounded-xl border border-red-500/35 bg-black/80 px-2.5 py-2 text-xs font-bold text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-red-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={govLoading}
+                    onClick={() => void loadGovernanceAndMembers(true)}
+                    className="px-2.5 rounded-xl border border-red-500/35 bg-red-950/70 hover:bg-red-800 text-xs font-black text-white cursor-pointer shrink-0"
+                  >
+                    {govLoading ? "..." : "↻"}
+                  </button>
+                </div>
+
+                {govSearch.trim().length >= 2 && (
+                  <div className="rounded-xl border border-cyan-400/35 bg-cyan-950/25 p-2.5 space-y-2">
+                    <p className="text-[10.5px] font-black text-cyan-200">
+                      Direct Action for &ldquo;{govSearch.trim()}&rdquo;:
+                    </p>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={Boolean(govBusy)}
+                        onClick={() =>
+                          void handleAdminFeatureUpdate(
+                            { displayName: govSearch.trim() },
+                            {
+                              chatRemoved: false,
+                              movieClubRemoved: false,
+                              interactionsRemoved: false,
+                            },
+                            "Restored ALL features & Chat"
+                          )
+                        }
+                        className="py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[10.5px] font-black text-white cursor-pointer"
+                      >
+                        ✓ Return All Features
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(govBusy)}
+                        onClick={() =>
+                          void handleAdminFeatureUpdate(
+                            { displayName: govSearch.trim() },
+                            { chatRemoved: true },
+                            "Removed Chat"
+                          )
+                        }
+                        className="py-1.5 px-2 rounded-lg bg-red-700 hover:bg-red-600 text-[10.5px] font-black text-white cursor-pointer"
+                      >
+                        🔇 Remove Chat
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {govStatus && (
+                  <p className="text-[11px] font-bold text-amber-300 text-center bg-black/75 rounded-lg p-1.5 border border-amber-400/35">
+                    {govStatus}
+                  </p>
+                )}
+
+                {/* Currently Restricted Users List */}
+                <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+                  {(() => {
+                    const q = govSearch.trim().toLowerCase();
+                    const restrictedList = Object.values(govDoc.restrictions).filter(
+                      (r) =>
+                        (r.chatRemoved || r.movieClubRemoved || r.interactionsRemoved) &&
+                        (!q || r.displayName.toLowerCase().includes(q))
+                    );
+                    const matchingMembers = govMembers
+                      .filter((m) => {
+                        const k = normalizeGovernanceKey(m.displayName);
+                        if (restrictedList.some((r) => r.userKey === k)) return false;
+                        if (!q) return false;
+                        return m.displayName.toLowerCase().includes(q);
+                      })
+                      .slice(0, 6);
+
+                    if (restrictedList.length === 0 && matchingMembers.length === 0) {
+                      return (
+                        <p className="text-[11px] text-zinc-400 text-center py-3">
+                          {q
+                            ? "No matching members in directory — use Direct Action above to restore by username."
+                            : "No users currently have removed features in cloud governance. Type a username above to restore an underage test account or manage a user."}
+                        </p>
+                      );
+                    }
+
+                    return (
+                      <>
+                        {restrictedList.map((r) => (
+                          <div
+                            key={r.userKey}
+                            className="rounded-xl border border-red-400/40 bg-black/75 p-2.5 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <strong className="text-xs font-black text-white truncate">
+                                {r.displayName}
+                              </strong>
+                              <span className="text-[9px] text-zinc-400 shrink-0">
+                                by {r.updatedBy}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {r.chatRemoved && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(govBusy)}
+                                  onClick={() =>
+                                    void handleAdminFeatureUpdate(
+                                      r,
+                                      { chatRemoved: false },
+                                      "Returned Chat"
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-[10px] font-black text-white cursor-pointer"
+                                >
+                                  ↺ Return Chat
+                                </button>
+                              )}
+                              {r.movieClubRemoved && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(govBusy)}
+                                  onClick={() =>
+                                    void handleAdminFeatureUpdate(
+                                      r,
+                                      { movieClubRemoved: false },
+                                      "Returned Movie Club"
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-[10px] font-black text-white cursor-pointer"
+                                >
+                                  ↺ Return Movie Club
+                                </button>
+                              )}
+                              {r.interactionsRemoved && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(govBusy)}
+                                  onClick={() =>
+                                    void handleAdminFeatureUpdate(
+                                      r,
+                                      { interactionsRemoved: false },
+                                      "Returned Comments/Reviews"
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-[10px] font-black text-white cursor-pointer"
+                                >
+                                  ↺ Return Interactions
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={Boolean(govBusy)}
+                                onClick={() =>
+                                  void handleAdminFeatureUpdate(
+                                    r,
+                                    {
+                                      chatRemoved: false,
+                                      movieClubRemoved: false,
+                                      interactionsRemoved: false,
+                                    },
+                                    "Restored ALL features"
+                                  )
+                                }
+                                className="px-2 py-1 rounded-lg border border-emerald-400/55 bg-emerald-950/80 hover:bg-emerald-600 text-[10px] font-black text-emerald-200 hover:text-white cursor-pointer"
+                              >
+                                ✓ Return All
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+
+                        {matchingMembers.map((m) => (
+                          <div
+                            key={m.userId}
+                            className="rounded-xl border border-white/12 bg-black/65 p-2.5 space-y-1.5"
+                          >
+                            <p className="text-xs font-black text-white truncate">
+                              {m.displayName}
+                            </p>
+                            <div className="flex flex-wrap gap-1">
+                              <button
+                                type="button"
+                                disabled={Boolean(govBusy)}
+                                onClick={() =>
+                                  void handleAdminFeatureUpdate(
+                                    m,
+                                    {
+                                      chatRemoved: false,
+                                      movieClubRemoved: false,
+                                      interactionsRemoved: false,
+                                    },
+                                    "Restored Chat & Features"
+                                  )
+                                }
+                                className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[10px] font-black text-white cursor-pointer"
+                              >
+                                ✓ Restore Chat
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(govBusy)}
+                                onClick={() =>
+                                  void handleAdminFeatureUpdate(
+                                    m,
+                                    { chatRemoved: true },
+                                    "Removed Chat"
+                                  )
+                                }
+                                className="px-2 py-1 rounded-lg bg-red-800 hover:bg-red-600 text-[10px] font-black text-white cursor-pointer"
+                              >
+                                🔇 Remove Chat
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(govBusy)}
+                                onClick={() =>
+                                  void handleAdminFeatureUpdate(
+                                    m,
+                                    { movieClubRemoved: true },
+                                    "Removed Movie Club"
+                                  )
+                                }
+                                className="px-2 py-1 rounded-lg bg-amber-700 hover:bg-amber-600 text-[10px] font-black text-white cursor-pointer"
+                              >
+                                🎬 Remove Club
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(govBusy)}
+                                onClick={() =>
+                                  void handleAdminFeatureUpdate(
+                                    m,
+                                    {
+                                      chatRemoved: true,
+                                      movieClubRemoved: true,
+                                      interactionsRemoved: true,
+                                    },
+                                    "Removed All Interactions"
+                                  )
+                                }
+                                className="px-2 py-1 rounded-lg bg-rose-800 hover:bg-rose-600 text-[10px] font-black text-white cursor-pointer"
+                              >
+                                🚫 Remove All Social
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </>
+                    );
+                  })()}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 5. GRANT / REVOKE MODERATOR PERMISSIONS */}
+          <div className="w-full box-border">
+            {renderCrimsonAccordionButton(
+              "moderators",
+              "⚔️",
+              "Moderator Permissions",
+              `${Object.keys(govDoc.moderators).length} Active`
+            )}
+
+            {activeAdminSection === "moderators" && (
+              <div className={crimsonSubPanelClass}>
+                <p className="text-[10.5px] text-zinc-300 leading-snug">
+                  Moderators can remove <strong className="text-white">Chat</strong>,{" "}
+                  <strong className="text-white">Movie Club</strong>, and{" "}
+                  <strong className="text-white">Comments / Reviews / Social Interactions</strong>{" "}
+                  while keeping media watching &amp; search intact. They cannot access Keys or Admin Vault.
+                </p>
+
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={modSearch}
+                    onChange={(e) => setModSearch(e.target.value)}
+                    placeholder="Type username to grant Moderator..."
+                    className="flex-1 min-w-0 rounded-xl border border-red-500/35 bg-black/80 px-2.5 py-2 text-xs font-bold text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-red-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={!modSearch.trim() || Boolean(govBusy)}
+                    onClick={() => {
+                      const typed = modSearch.trim();
+                      const match = govMembers.find(
+                        (m) =>
+                          normalizeGovernanceKey(m.displayName) ===
+                          normalizeGovernanceKey(typed)
+                      );
+                      void handleToggleModerator(
+                        { displayName: match?.displayName || typed, userId: match?.userId },
+                        true
+                      ).then(() => setModSearch(""));
+                    }}
+                    className="px-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-black text-white cursor-pointer disabled:opacity-45 shrink-0"
+                  >
+                    + Grant
+                  </button>
+                </div>
+
+                {govStatus && (
+                  <p className="text-[11px] font-bold text-amber-300 text-center bg-black/75 rounded-lg p-1.5 border border-amber-400/35">
+                    {govStatus}
+                  </p>
+                )}
+
+                {/* Active Moderators */}
+                <div className="space-y-1.5">
+                  <p className="text-[10px] font-black uppercase tracking-wider text-cyan-300">
+                    Active Moderators ({Object.keys(govDoc.moderators).length})
+                  </p>
+                  {Object.keys(govDoc.moderators).length === 0 ? (
+                    <p className="text-[11px] text-zinc-400 py-1">
+                      No moderators granted yet.
+                    </p>
+                  ) : (
+                    Object.values(govDoc.moderators).map((mod) => (
+                      <div
+                        key={mod.userKey}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-cyan-400/40 bg-cyan-950/30 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-white truncate">
+                            🛡️ {mod.displayName}
+                          </p>
+                          <p className="text-[9.5px] text-zinc-400">
+                            Granted by {mod.grantedBy}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={Boolean(govBusy)}
+                          onClick={() => void handleToggleModerator(mod, false)}
+                          className="px-2.5 py-1 rounded-lg bg-red-700 hover:bg-red-600 text-[10px] font-black text-white cursor-pointer shrink-0"
+                        >
+                          Revoke
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* Quick Pick From Server Directory */}
+                {govMembers.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-white/10">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-zinc-400">
+                      Quick-Grant From Members
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {govMembers
+                        .filter((m) => {
+                          const k = normalizeGovernanceKey(m.displayName);
+                          if (govDoc.moderators[k]) return false;
+                          if (modSearch.trim()) {
+                            return m.displayName
+                              .toLowerCase()
+                              .includes(modSearch.trim().toLowerCase());
+                          }
+                          return true;
+                        })
+                        .slice(0, 12)
+                        .map((m) => (
+                          <button
+                            key={m.userId}
+                            type="button"
+                            disabled={Boolean(govBusy)}
+                            onClick={() => void handleToggleModerator(m, true)}
+                            className="px-2.5 py-1 rounded-full border border-white/15 bg-black/70 hover:border-cyan-400 hover:text-cyan-200 text-[10.5px] font-bold text-zinc-200 cursor-pointer transition"
+                          >
+                            + {m.displayName}
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 6. FLEET COMMAND & QUARANTINE */}
           <div className="w-full box-border">
             {renderCrimsonAccordionButton(
               "fleet",
