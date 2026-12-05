@@ -5,6 +5,14 @@ import {
   getKidsModeLocked,
   purgeOldTmdbCaches,
 } from "./settings";
+import {
+  readTmdbCatalogCache,
+  saveTmdbCatalogCache,
+} from "./device-vault";
+import {
+  getCachedTmdbCatalogSnapshot,
+  syncTmdbCatalogToDevice,
+} from "./tmdb-catalog-sync";
 
 export type MediaItem = {
   id: string;
@@ -357,6 +365,10 @@ function writeCatalogCache(
   };
   memoryCatalogCache.set(storageKey, capped);
 
+  // Persist asynchronously to phone disk vault (`/Documents/RABBiT-TV/tmdb_cache/`)
+  // so catalogs survive app restarts & low-storage localStorage purges!
+  void saveTmdbCatalogCache<CachedCatalogEntry>(storageKey, capped, CACHE_TTL_MS);
+
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(storageKey, JSON.stringify(capped));
@@ -366,9 +378,136 @@ function writeCatalogCache(
       purgeOldTmdbCaches();
       localStorage.setItem(storageKey, JSON.stringify(capped));
     } catch {
-      // Fall back to in-memory cache only
+      // Fall back to in-memory + device-vault cache
     }
   }
+}
+
+async function readCatalogCacheWithDisk(
+  storageKey: string,
+  allowStale = false
+): Promise<CachedCatalogEntry | null> {
+  const fast = readCatalogCache(storageKey);
+  if (fast) return fast;
+
+  try {
+    const diskEntry = await readTmdbCatalogCache<CachedCatalogEntry>(
+      storageKey,
+      allowStale
+    );
+    if (diskEntry && Array.isArray(diskEntry.items) && diskEntry.items.length > 0) {
+      if (allowStale || Date.now() - (diskEntry.cachedAt || 0) < CACHE_TTL_MS) {
+        memoryCatalogCache.set(storageKey, diskEntry);
+        return diskEntry;
+      }
+    }
+  } catch {
+    // non-fatal disk read error
+  }
+  return null;
+}
+
+const SNAPSHOT_GENRE_BUCKET_MAP: Record<string, string> = {
+  action: "genre_action",
+  drama: "genre_drama",
+  comedy: "genre_comedy",
+  "sci-fi": "genre_scifi",
+  horror: "genre_horror",
+  thriller: "genre_thriller",
+  animation: "genre_animation",
+  documentary: "genre_documentary",
+};
+
+/**
+ * Checks the phone's saved TMDB catalog snapshot (`/Documents/RABBiT-TV/tmdb_cache/catalog_snapshot_v1.json`)
+ * BEFORE making any live TMDB API call. When a matching bucket exists, serves it instantly with 0 API calls!
+ */
+async function tryServeFromDeviceSnapshot(params: {
+  category: string;
+  normalizedGenre: string;
+  cleanSubFeed?: string;
+  page: number;
+  imageWidth: "w342" | "w500";
+}): Promise<ScrapeResult | null> {
+  const { category, normalizedGenre, cleanSubFeed, page, imageWidth } = params;
+
+  // Provider (Netflix/Prime/Disney+) or regional language sub-feeds require live filtered queries
+  if (cleanSubFeed || providerIdMap[category]) return null;
+
+  // Read fresh snapshot from phone storage (or trigger 1-time shared snapshot pull on page 1)
+  let snap = await getCachedTmdbCatalogSnapshot(false);
+  if (!snap && page === 1) {
+    snap = await syncTmdbCatalogToDevice({ force: false });
+  }
+  if (!snap?.buckets) return null;
+
+  const isTvTab = category === "Series" || category === "TV Shows";
+  const isMovieTab = category === "Movies";
+  const isInTheaters = category === "In Theaters";
+
+  let matchedItems: MediaItem[] | null = null;
+  let totalPages = 1;
+
+  if (normalizedGenre === "trending") {
+    if (isInTheaters && page === 1 && snap.buckets.movies_now_playing?.length) {
+      matchedItems = snap.buckets.movies_now_playing;
+      totalPages = 2;
+    } else if (isMovieTab) {
+      const p1 = snap.buckets.movies_popular || [];
+      const p2 = snap.buckets.movies_popular_p2 || [];
+      if (page === 1 && p1.length) {
+        matchedItems = p1;
+        totalPages = p2.length ? 3 : 2;
+      } else if (page === 2 && p2.length) {
+        matchedItems = p2;
+        totalPages = 3;
+      }
+    } else if (isTvTab) {
+      const p1 = snap.buckets.tv_popular || [];
+      const p2 = snap.buckets.tv_popular_p2 || [];
+      if (page === 1 && p1.length) {
+        matchedItems = p1;
+        totalPages = p2.length ? 3 : 2;
+      } else if (page === 2 && p2.length) {
+        matchedItems = p2;
+        totalPages = 3;
+      }
+    } else if (category === "Home" && page === 1 && snap.buckets.home_trending?.length) {
+      matchedItems = snap.buckets.home_trending;
+      totalPages = 2;
+    }
+  } else if (!isTvTab && !isInTheaters && page === 1) {
+    const genreBucketKey = SNAPSHOT_GENRE_BUCKET_MAP[normalizedGenre];
+    if (genreBucketKey && snap.buckets[genreBucketKey]?.length) {
+      matchedItems = snap.buckets[genreBucketKey];
+      totalPages = 2;
+    }
+  }
+
+  if (!matchedItems || matchedItems.length === 0) return null;
+
+  // Respect Data Saver w342 image width preference on 1-2GB sticks
+  const adjustedItems =
+    imageWidth === "w342"
+      ? matchedItems.map((it) => ({
+          ...it,
+          image: it.image.includes("/t/p/w500/")
+            ? it.image.replace("/t/p/w500/", "/t/p/w342/")
+            : it.image,
+        }))
+      : matchedItems;
+
+  return {
+    source:
+      snap.source === "shared_snapshot"
+        ? "Device Snapshot (0 TMDB Calls)"
+        : "Device Disk Cache",
+    items: adjustedItems.slice(0, ITEMS_PER_PAGE),
+    fetchedAt: new Date(snap.generatedAt || Date.now()).toISOString(),
+    message: `Loaded ${adjustedItems.length} titles from saved device catalog.`,
+    page,
+    totalPages,
+  };
 }
 
 export async function scrapeTrendingContent(page = 1): Promise<ScrapeResult> {
@@ -414,12 +553,28 @@ export async function scrapeCategoryContent(
     let totalAvailablePages = 50;
     let isFullyLoaded = false;
 
-    const cached = readCatalogCache(storageKey);
+    // 1. Check Memory + localStorage + Phone Disk Vault (`/Documents/RABBiT-TV/tmdb_cache/`) first
+    const cached = await readCatalogCacheWithDisk(storageKey, false);
     if (cached) {
       catalogItems = [...cached.items];
       maxApiPageReached = cached.maxApiPageReached || 0;
       totalAvailablePages = cached.totalAvailablePages || 50;
       isFullyLoaded = cached.isFullyLoaded || false;
+    }
+
+    // 2. If not already cached for this exact page, serve instantly from the downloaded
+    //    on-device TMDB catalog snapshot (0 live TMDB API calls!)
+    if (catalogItems.length < requiredItemsCount) {
+      const snapshotHit = await tryServeFromDeviceSnapshot({
+        category,
+        normalizedGenre,
+        cleanSubFeed,
+        page,
+        imageWidth,
+      });
+      if (snapshotHit && snapshotHit.items.length > 0) {
+        return snapshotHit;
+      }
     }
 
     const seenIds = new Set(catalogItems.map((i) => i.id));
@@ -672,6 +827,48 @@ export async function scrapeCategoryContent(
       totalPages: isFullyLoaded ? totalPages : Math.max(totalPages, page + 1),
     };
   } catch (error) {
+    // Offline / TMDB rate-limit fallback: serve stale on-device cache if available!
+    try {
+      const imageWidth = getOptimalTmdbImageWidth();
+      const cleanSubFeed =
+        subFeed && subFeed !== "All (Default)" ? subFeed : undefined;
+      const normalizedGenre = (genreFilter || "Trending").trim().toLowerCase();
+      const feedKey = cleanSubFeed ? `_${cleanSubFeed}` : "";
+      const fallbackKey = `${STORAGE_PREFIX}${category}${feedKey}_${normalizedGenre}_${imageWidth}`;
+
+      const stale = await readCatalogCacheWithDisk(fallbackKey, true);
+      if (stale && stale.items.length > 0) {
+        const start = (page - 1) * ITEMS_PER_PAGE;
+        const slice = stale.items.slice(start, start + ITEMS_PER_PAGE);
+        if (slice.length > 0) {
+          return {
+            source: "Offline Device Cache",
+            items: slice,
+            fetchedAt: new Date(stale.cachedAt || Date.now()).toISOString(),
+            message: "Showing saved offline catalog from device storage.",
+            page,
+            totalPages: Math.max(1, Math.ceil(stale.items.length / ITEMS_PER_PAGE)),
+          };
+        }
+      }
+
+      const staleSnap = await getCachedTmdbCatalogSnapshot(true);
+      const fallbackList =
+        staleSnap?.buckets?.home_trending || staleSnap?.buckets?.movies_popular;
+      if (fallbackList && fallbackList.length > 0) {
+        return {
+          source: "Offline Device Snapshot",
+          items: fallbackList.slice(0, ITEMS_PER_PAGE),
+          fetchedAt: new Date(staleSnap.generatedAt || Date.now()).toISOString(),
+          message: "Offline mode — showing saved catalog from your device.",
+          page: 1,
+          totalPages: 1,
+        };
+      }
+    } catch {
+      // fall through to standard error response
+    }
+
     const message = error instanceof Error ? error.message : "Unknown error";
     return {
       source: "TMDB API",
