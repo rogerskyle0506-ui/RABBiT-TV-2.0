@@ -30,6 +30,18 @@ import {
   generateSecureId,
 } from "./gist-client";
 import {
+  readDeviceVaultJson,
+  writeDeviceVaultJson,
+} from "./device-vault";
+import {
+  canCurrentUserUseMovieClub,
+  canCurrentUserInteract,
+} from "./social-governance";
+import {
+  saveMyMemberPublicProfile,
+} from "./member-profiles";
+import { getMyChatIdentity } from "./user-chat-service";
+import {
   moderatePublicText,
   sanitizePublicText,
   validatePublicHandle,
@@ -42,9 +54,12 @@ const COMMUNITY_API_URL = (
   ((import.meta as any).env?.VITE_COMMUNITY_API_URL as string) || ""
 ).replace(/\/+$/, "");
 
-// Supports optional dedicated Community Gist ID for extra isolation, falling back to main Gist
+// Optional explicit override; otherwise routes cleanly via Multi-Gist `"community"` bucket!
+const EXPLICIT_COMMUNITY_GIST_ID = (
+  ((import.meta as any).env?.VITE_COMMUNITY_GIST_ID as string) || ""
+).trim();
 const COMMUNITY_GIST_ID =
-  ((import.meta as any).env?.VITE_COMMUNITY_GIST_ID as string) ||
+  EXPLICIT_COMMUNITY_GIST_ID ||
   ((import.meta as any).env?.VITE_GIST_ID as string) ||
   "";
 const GITHUB_TOKEN = ((import.meta as any).env?.VITE_GH_PAT as string) || "";
@@ -195,7 +210,12 @@ const TMDB_GENRE_NAMES: Record<number, string> = {
 // ============================================================
 
 export function isCommunityAccessLocked(): boolean {
-  return getKidsModeLocked() || getSavedUserAge() < 13;
+  return (
+    getKidsModeLocked() ||
+    getSavedUserAge() < 13 ||
+    !canCurrentUserUseMovieClub() ||
+    !canCurrentUserInteract()
+  );
 }
 
 export function isCommunityBackendConfigured(): boolean {
@@ -465,7 +485,8 @@ const GistCommunityAdapter: CommunityStorageAdapter = {
   async readFile<T>(fileName: string, fallback: T): Promise<T> {
     if (!COMMUNITY_GIST_ID || !GITHUB_TOKEN) return fallback;
     return readGistJsonFile<T>(fileName, fallback, {
-      gistId: COMMUNITY_GIST_ID,
+      gistId: EXPLICIT_COMMUNITY_GIST_ID || undefined,
+      bucket: "community",
       maxAgeMs: CACHE_TTL_MS,
       timeoutMs: NETWORK_TIMEOUT_MS,
     });
@@ -474,13 +495,14 @@ const GistCommunityAdapter: CommunityStorageAdapter = {
   async writeFile(fileName: string, data: unknown): Promise<boolean> {
     if (!COMMUNITY_GIST_ID || !GITHUB_TOKEN) return false;
     const content = JSON.stringify(data);
-    if (content.length > 480 * 1024) return false;
+    if (content.length > 720 * 1024) return false;
     return patchGistFilesSerialized(
       { [fileName]: { content } },
       {
-        gistId: COMMUNITY_GIST_ID,
+        gistId: EXPLICIT_COMMUNITY_GIST_ID || undefined,
+        bucket: "community",
         timeoutMs: NETWORK_TIMEOUT_MS,
-        maxPayloadBytes: 500 * 1024,
+        maxPayloadBytes: 750 * 1024,
       }
     );
   },
@@ -829,7 +851,104 @@ export async function fetchPublicProfiles(
   cacheMem.bundle.profiles = clean;
   cacheMem.profilesAt = Date.now();
   persistCommunityCache();
+
+  // Auto-reconcile local `isPublic` state with the live cloud profile so returning
+  // to Movie Club NEVER shows the Public checkbox unchecked when your profile IS live!
+  try {
+    const localId = getLocalCommunityIdentity();
+    const myRemote = clean.find(
+      (p) =>
+        p.publicId === localId.publicId ||
+        (localId.publicHandle &&
+          p.handle.toLowerCase() === localId.publicHandle.toLowerCase())
+    );
+    if (myRemote && !localId.isPublic) {
+      const synced: LocalCommunityIdentity = {
+        ...localId,
+        publicHandle: localId.publicHandle || myRemote.handle,
+        bio: localId.bio || myRemote.bio,
+        isPublic: true,
+        showWatchedList: myRemote.showWatchedList,
+      };
+      safeLocalWrite(LOCAL_IDENTITY_KEY, synced);
+      void writeDeviceVaultJson("settings", "movie_club_identity.json", synced, {
+        ttlMs: 0,
+        preferShared: true,
+      });
+    }
+  } catch {
+    // non-fatal
+  }
+
   return filterVisibleProfiles(clean);
+}
+
+/**
+ * Hydrates Movie Club identity from persistent on-device storage if localStorage was cleared,
+ * and exports a unified bridge so edits in MemberProfileView stay 100% synced with Movie Club!
+ */
+export async function hydrateUnifiedMovieClubIdentity(): Promise<LocalCommunityIdentity> {
+  const local = getLocalCommunityIdentity();
+  if (local.publicHandle && local.isPublic) return local;
+  try {
+    const fromVault = await readDeviceVaultJson<LocalCommunityIdentity>(
+      "settings",
+      "movie_club_identity.json",
+      { preferShared: true }
+    );
+    if (fromVault && fromVault.publicHandle) {
+      const merged: LocalCommunityIdentity = {
+        ...local,
+        ...fromVault,
+        isPublic: Boolean(local.isPublic || fromVault.isPublic),
+      };
+      safeLocalWrite(LOCAL_IDENTITY_KEY, merged);
+      return merged;
+    }
+  } catch {
+    // ignore
+  }
+  return local;
+}
+
+/**
+ * Called by `MemberProfileView` whenever the user saves their Facebook-style profile so
+ * Movie Club (`community_profiles.json` + local checkbox state) stays 100% unified!
+ */
+export async function syncUnifiedProfileToMovieClub(updates: {
+  displayName?: string;
+  bio?: string;
+  showWatchActivity?: boolean;
+}): Promise<void> {
+  try {
+    const cur = getLocalCommunityIdentity();
+    const handleCandidate = (cur.publicHandle || updates.displayName || "").trim().slice(0, 20);
+    const next: LocalCommunityIdentity = {
+      ...cur,
+      publicHandle: handleCandidate,
+      bio: updates.bio !== undefined ? sanitizePublicText(updates.bio, 140) : cur.bio,
+      isPublic: true,
+      showWatchedList:
+        updates.showWatchActivity !== undefined
+          ? updates.showWatchActivity
+          : cur.showWatchedList,
+    };
+    safeLocalWrite(LOCAL_IDENTITY_KEY, next);
+    void writeDeviceVaultJson("settings", "movie_club_identity.json", next, {
+      ttlMs: 0,
+      preferShared: true,
+    });
+    if (handleCandidate.length >= 3 && !isCommunityAccessLocked()) {
+      await saveAndPublishMyProfile({
+        publicHandle: handleCandidate,
+        bio: next.bio,
+        isPublic: true,
+        showWatchedList: next.showWatchedList,
+      });
+    }
+  } catch {
+    // non-fatal cross-sync
+  }
 }
 
 function filterVisibleProfiles(list: CommunityProfile[]): CommunityProfile[] {
@@ -927,6 +1046,12 @@ export async function saveAndPublishMyProfile(input: {
     if (!saved) return { ok: false, error: "Could not sync privacy change. Try again." };
     cacheMem.bundle.profiles = others;
     cacheMem.profilesAt = Date.now();
+    persistCommunityCache();
+    safeLocalWrite(LOCAL_IDENTITY_KEY, updatedIdentity);
+    void writeDeviceVaultJson("settings", "movie_club_identity.json", updatedIdentity, {
+      ttlMs: 0,
+      preferShared: true,
+    });
     commitActionRateLimit("profile_save");
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event(COMMUNITY_UPDATED_EVENT));
@@ -961,6 +1086,32 @@ export async function saveAndPublishMyProfile(input: {
 
   cacheMem.bundle.profiles = merged;
   cacheMem.profilesAt = Date.now();
+  persistCommunityCache();
+  // Persist local Movie Club identity (including `isPublic: true`) to device vault so it NEVER resets!
+  safeLocalWrite(LOCAL_IDENTITY_KEY, updatedIdentity);
+  void writeDeviceVaultJson("settings", "movie_club_identity.json", updatedIdentity, {
+    ttlMs: 0,
+    preferShared: true,
+  });
+
+  // Unify with the Facebook-style public profile (`member_profiles_v2.json`)!
+  try {
+    const chatMe = getMyChatIdentity();
+    void saveMyMemberPublicProfile(
+      {
+        userId: chatMe.userId,
+        displayName: updatedIdentity.publicHandle || chatMe.displayName,
+        mascot: getActiveMascotBadge(),
+      },
+      {
+        bio: updatedIdentity.bio,
+        showWatchActivity: updatedIdentity.showWatchedList,
+      }
+    );
+  } catch {
+    // non-fatal
+  }
+
   commitActionRateLimit("profile_save");
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(COMMUNITY_UPDATED_EVENT));
