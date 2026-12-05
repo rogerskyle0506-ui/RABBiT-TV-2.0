@@ -1,14 +1,22 @@
 // src/lib/user-chat-service.ts
 /**
  * ============================================================================
- * RABBiT TV — 100% GITHUB-BACKED USER-TO-USER CHAT & MOVIE CLUB NETWORK
+ * RABBiT TV — DEVICE-LOCAL CHAT LOGS + EPHEMERAL RELAY + REPORT EVIDENCE (v2)
  * ============================================================================
- * Stored in dedicated private Gist files:
- *  - `user_chats_network.json` (profiles, Watch Buddies, blocklists, DM threads)
- *  - `user_chat_reports.json`  (harassment & abuse reports for Admin review)
- *
- * Completely separate from `activation_requests.json` (Admin support chat).
- * Strict 16+ enforcement is verified inside every single read/write function.
+ * Architecture:
+ *  - FULL CHAT LOGS LIVE ON EACH USER'S OWN DEVICE (`device-vault.ts` ->
+ *    `/Documents/RABBiT-TV/history/chat_logs_v1.json` + localStorage mirror).
+ *  - GitHub Gist (`user_chats_network.json` in the `"community"` bucket) ONLY
+ *    holds member directory profiles and a tiny ephemeral `relayQueue` for
+ *    messages waiting to be delivered to the recipient's device!
+ *  - The moment the recipient's device receives a relay message and saves it
+ *    locally, the delivered envelope is pruned off the server so chats & spam
+ *    NEVER fill your GitHub Gist!
+ *  - IMMUTABLE REPORT EVIDENCE: The moment a user clicks Report, the full
+ *    conversation transcript (up to 40 messages from device logs + relay) is
+ *    snapshotted permanently into `user_chat_reports.json` so nobody can
+ *    delete evidence after being reported!
+ *  - Full moderation script (`moderateCommunityText`) watches EVERY message.
  */
 
 import { getOrCreateDeviceId } from "./settings";
@@ -25,6 +33,22 @@ import {
   sanitizeChatText,
   SAFE_QUICK_REACTIONS,
 } from "./chat-moderation";
+import {
+  isGistConfigured,
+  readGistJsonFile,
+  patchGistFilesSerialized,
+  runSerializedGistTransaction,
+} from "./gist-client";
+import {
+  readDeviceVaultJson,
+  writeDeviceVaultJson,
+} from "./device-vault";
+import {
+  getMyActiveFeatureRestrictions,
+  isCurrentUserAdmin,
+  isCurrentUserModerator,
+  normalizeGovernanceKey,
+} from "./social-governance";
 
 export const OPEN_USER_CHAT_EVENT = "rabtv_open_user_chat";
 export const USER_CHAT_UPDATED_EVENT = "rabtv_user_chat_updated";
@@ -34,9 +58,13 @@ const REPORTS_GIST_FILE = "user_chat_reports.json";
 const LOCAL_BLOCKED_KEY = "rabtv_user_chat_blocked_v1";
 const LOCAL_DM_POLICY_KEY = "rabtv_user_chat_dm_policy_v1";
 const LOCAL_LAST_READ_KEY = "rabtv_user_chat_last_read_v1";
+const LOCAL_CHAT_LOGS_MIRROR_KEY = "rabtv_device_chat_logs_v1";
+const VAULT_CHAT_LOGS_FILE = "chat_logs_v1.json";
 
-const MAX_MESSAGES_PER_THREAD = 80;
-const MAX_TOTAL_THREADS = 180;
+const MAX_LOCAL_MESSAGES_PER_THREAD = 180;
+const MAX_LOCAL_THREADS = 120;
+const MAX_RELAY_QUEUE_TOTAL = 160;
+const RELAY_TTL_MS = 7 * 24 * 60 * 60 * 1000; // Auto-expire uncollected relay envelopes after 7d
 const MIN_SEND_INTERVAL_MS = 1800;
 
 export type DmPrivacyPolicy = "everyone" | "buddies" | "off";
@@ -101,11 +129,22 @@ export interface UserChatThread {
   topicContext?: ChatMediaContext;
 }
 
+export interface RelayMessageEnvelope {
+  id: string;
+  threadId: string;
+  toUserId: string;
+  toUserName: string;
+  toMascot: string;
+  message: UserChatMessage;
+  createdAt: number;
+}
+
 export interface UserChatNetworkDoc {
   v: 1;
   updatedAt: number;
   users: Record<string, NetworkUserProfile>;
   threads: Record<string, UserChatThread>;
+  relayQueue?: RelayMessageEnvelope[];
   deletedIds?: string[];
 }
 
@@ -118,15 +157,17 @@ export interface UserChatReport {
   reason: string;
   messageSnippet?: string;
   threadId?: string;
+  /** Immutable server-archived snapshot captured ONLY when reported so nobody can delete evidence! */
+  evidenceTranscript?: UserChatMessage[];
   createdAt: number;
   status: "open" | "reviewed";
 }
 
-// ─── Global Event Dispatcher (Allows Comment Cards & Sidebar to Open Chat) ──
+// ─── Global Event Dispatcher ────────────────────────────────────────────────
 
 export function triggerOpenUserChat(payload?: OpenUserChatPayload): void {
   if (typeof window === "undefined") return;
-  if (!isUserChatLauncherVisible()) return; // Hard under-16 & Kids Lock guard (allows 1-time web age check)
+  if (!isUserChatLauncherVisible()) return;
   window.dispatchEvent(
     new CustomEvent<OpenUserChatPayload>(OPEN_USER_CHAT_EVENT, {
       detail: payload || {},
@@ -228,39 +269,305 @@ export function makeCanonicalThreadId(userA: string, userB: string): string {
   return `dm__${sorted[0]}__${sorted[1]}`;
 }
 
-// ─── GitHub Gist Transport (ETag-Cached, Zero External Servers) ──────────────
+// ─── ON-DEVICE PERSISTENT CHAT LOGS STORE (`device-vault.ts` + localStorage) ─
 
-let cachedEtag: string | null = null;
+interface LocalDeviceChatLogs {
+  v: 1;
+  updatedAt: number;
+  threads: Record<string, UserChatThread>;
+}
+
+let localLogsMem: LocalDeviceChatLogs | null = null;
+let localLogsHydratedFromVault = false;
+
+function readLocalLogsSync(): LocalDeviceChatLogs {
+  if (localLogsMem) return localLogsMem;
+  if (typeof window !== "undefined") {
+    try {
+      const raw = localStorage.getItem(LOCAL_CHAT_LOGS_MIRROR_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && parsed.threads) {
+          localLogsMem = {
+            v: 1,
+            updatedAt: Number(parsed.updatedAt) || Date.now(),
+            threads: parsed.threads as Record<string, UserChatThread>,
+          };
+          return localLogsMem;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  localLogsMem = { v: 1, updatedAt: Date.now(), threads: {} };
+  return localLogsMem;
+}
+
+async function ensureLocalLogsHydrated(): Promise<LocalDeviceChatLogs> {
+  const cur = readLocalLogsSync();
+  if (localLogsHydratedFromVault) return cur;
+  localLogsHydratedFromVault = true;
+  try {
+    const fromVault = await readDeviceVaultJson<LocalDeviceChatLogs>(
+      "history",
+      VAULT_CHAT_LOGS_FILE,
+      { preferShared: true }
+    );
+    if (fromVault && fromVault.threads && typeof fromVault.threads === "object") {
+      // Merge vault logs with any localStorage logs cleanly
+      const merged = mergeThreadMaps(cur.threads, fromVault.threads);
+      localLogsMem = {
+        v: 1,
+        updatedAt: Math.max(cur.updatedAt, fromVault.updatedAt || 0, Date.now()),
+        threads: merged,
+      };
+      persistLocalLogs(localLogsMem);
+    }
+  } catch {
+    // non-fatal
+  }
+  return localLogsMem!;
+}
+
+function pruneLocalThreads(
+  threads: Record<string, UserChatThread>
+): Record<string, UserChatThread> {
+  const entries = Object.entries(threads);
+  entries.sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
+  const out: Record<string, UserChatThread> = {};
+  for (const [tid, t] of entries.slice(0, MAX_LOCAL_THREADS)) {
+    out[tid] = {
+      ...t,
+      messages: (t.messages || []).slice(-MAX_LOCAL_MESSAGES_PER_THREAD),
+    };
+  }
+  return out;
+}
+
+function persistLocalLogs(logs: LocalDeviceChatLogs): void {
+  const pruned: LocalDeviceChatLogs = {
+    v: 1,
+    updatedAt: Date.now(),
+    threads: pruneLocalThreads(logs.threads),
+  };
+  localLogsMem = pruned;
+
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.setItem(LOCAL_CHAT_LOGS_MIRROR_KEY, JSON.stringify(pruned));
+    } catch {
+      // If localStorage is tight, device-vault still stores full history on disk
+    }
+  }
+  // Persist asynchronously to native Android `/Documents/RABBiT-TV/history/` or Web IndexedDB
+  void writeDeviceVaultJson("history", VAULT_CHAT_LOGS_FILE, pruned, {
+    ttlMs: 0,
+    preferShared: true,
+  });
+}
+
+function mergeMessageLists(
+  listA: UserChatMessage[],
+  listB: UserChatMessage[]
+): UserChatMessage[] {
+  const byId = new Map<string, UserChatMessage>();
+  for (const m of [...(listA || []), ...(listB || [])]) {
+    if (!m || !m.id) continue;
+    const prev = byId.get(m.id);
+    if (!prev) {
+      byId.set(m.id, m);
+    } else {
+      // Merge reactions if both have them
+      const mergedReactions = { ...(prev.reactions || {}), ...(m.reactions || {}) };
+      byId.set(m.id, {
+        ...prev,
+        ...m,
+        reactions: Object.keys(mergedReactions).length > 0 ? mergedReactions : undefined,
+      });
+    }
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+    .slice(-MAX_LOCAL_MESSAGES_PER_THREAD);
+}
+
+function mergeThreadMaps(
+  mapA: Record<string, UserChatThread>,
+  mapB: Record<string, UserChatThread>
+): Record<string, UserChatThread> {
+  const out: Record<string, UserChatThread> = { ...(mapA || {}) };
+  for (const [tid, incoming] of Object.entries(mapB || {})) {
+    if (!incoming || !tid) continue;
+    const prev = out[tid];
+    if (!prev) {
+      out[tid] = {
+        ...incoming,
+        messages: mergeMessageLists([], incoming.messages || []),
+      };
+    } else {
+      const mergedMsgs = mergeMessageLists(prev.messages || [], incoming.messages || []);
+      const newest = mergedMsgs[mergedMsgs.length - 1];
+      out[tid] = {
+        ...prev,
+        ...incoming,
+        participantNames: {
+          ...(prev.participantNames || {}),
+          ...(incoming.participantNames || {}),
+        },
+        participantMascots: {
+          ...(prev.participantMascots || {}),
+          ...(incoming.participantMascots || {}),
+        },
+        createdAt: Math.min(prev.createdAt || Date.now(), incoming.createdAt || Date.now()),
+        updatedAt: Math.max(
+          prev.updatedAt || 0,
+          incoming.updatedAt || 0,
+          newest?.createdAt || 0
+        ),
+        lastPreview: newest?.text?.slice(0, 90) || incoming.lastPreview || prev.lastPreview,
+        lastSenderId: newest?.senderId || incoming.lastSenderId || prev.lastSenderId,
+        topicContext: incoming.topicContext || prev.topicContext,
+        messages: mergedMsgs,
+      };
+    }
+  }
+  return out;
+}
+
+function appendMessageToThreadMap(
+  threads: Record<string, UserChatThread>,
+  params: {
+    threadId: string;
+    participants: [string, string];
+    names: Record<string, string>;
+    mascots: Record<string, string>;
+    message: UserChatMessage;
+  }
+): UserChatThread {
+  const prev = threads[params.threadId];
+  const mergedMsgs = mergeMessageLists(prev?.messages || [], [params.message]);
+  const latest = mergedMsgs[mergedMsgs.length - 1] || params.message;
+  const next: UserChatThread = {
+    id: params.threadId,
+    participants: params.participants,
+    participantNames: {
+      ...(prev?.participantNames || {}),
+      ...params.names,
+    },
+    participantMascots: {
+      ...(prev?.participantMascots || {}),
+      ...params.mascots,
+    },
+    createdAt: prev?.createdAt || params.message.createdAt,
+    updatedAt: Math.max(prev?.updatedAt || 0, latest.createdAt),
+    lastPreview: latest.text.slice(0, 90),
+    lastSenderId: latest.senderId,
+    topicContext: params.message.mediaContext || prev?.topicContext,
+    messages: mergedMsgs,
+  };
+  threads[params.threadId] = next;
+  return next;
+}
+
+// ─── Multi-Gist Transport (Routed via `gist-client.ts` `"community"` bucket) ─
+
 let cachedDoc: UserChatNetworkDoc | null = null;
 let cachedFetchedAt = 0;
 let lastMessageSentAt = 0;
 let lastMessageSentText = "";
 
-function getGistCredentials(): { pat: string; gistId: string } {
-  const env = ((import.meta as any)?.env || {}) as Record<string, string | undefined>;
-  const pat = (env.VITE_WEB_GIST_PAT || env.VITE_GH_PAT || "").trim();
-  const gistId = (env.VITE_WEB_GIST_ID || env.VITE_GIST_ID || "").trim();
-  return { pat, gistId };
-}
-
 function emptyNetworkDoc(): UserChatNetworkDoc {
-  return { v: 1, updatedAt: Date.now(), users: {}, threads: {}, deletedIds: [] };
+  return {
+    v: 1,
+    updatedAt: Date.now(),
+    users: {},
+    threads: {},
+    relayQueue: [],
+    deletedIds: [],
+  };
 }
 
+/**
+ * Strips full conversation history before writing `user_chats_network.json` to GitHub:
+ * ONLY member profiles, tombstones, and undelivered ephemeral relay envelopes live on Gist!
+ */
+function buildLeanCloudNetworkPayload(doc: UserChatNetworkDoc): UserChatNetworkDoc {
+  const now = Date.now();
+  const cleanRelay = (doc.relayQueue || [])
+    .filter((env) => env && env.id && env.toUserId && now - (env.createdAt || 0) < RELAY_TTL_MS)
+    .slice(-MAX_RELAY_QUEUE_TOTAL);
+
+  return {
+    v: 1,
+    updatedAt: now,
+    users: doc.users || {},
+    // Intentionally empty on server: full chat logs stay on each user's device!
+    threads: {},
+    relayQueue: cleanRelay,
+    deletedIds: (doc.deletedIds || []).slice(-1000),
+  };
+}
+
+async function readCloudChatNetworkDoc(force = false): Promise<{
+  ok: boolean;
+  cloudDoc: UserChatNetworkDoc;
+  error?: string;
+}> {
+  if (!isGistConfigured()) {
+    return {
+      ok: false,
+      cloudDoc: emptyNetworkDoc(),
+      error: "Community Chat sync is temporarily unavailable.",
+    };
+  }
+  const parsed = await readGistJsonFile<any>(CHAT_GIST_FILE, null, {
+    bucket: "community",
+    force,
+    maxAgeMs: force ? 0 : 10_000,
+  });
+
+  if (!parsed || typeof parsed !== "object") {
+    return { ok: true, cloudDoc: emptyNetworkDoc() };
+  }
+
+  return {
+    ok: true,
+    cloudDoc: {
+      v: 1,
+      updatedAt: Number(parsed.updatedAt) || Date.now(),
+      users: parsed.users && typeof parsed.users === "object" ? parsed.users : {},
+      threads: parsed.threads && typeof parsed.threads === "object" ? parsed.threads : {},
+      relayQueue: Array.isArray(parsed.relayQueue) ? parsed.relayQueue : [],
+      deletedIds: Array.isArray(parsed.deletedIds)
+        ? parsed.deletedIds.filter((x: any) => typeof x === "string")
+        : [],
+    },
+  };
+}
+
+async function writeCloudChatNetworkDoc(doc: UserChatNetworkDoc): Promise<boolean> {
+  const lean = buildLeanCloudNetworkPayload(doc);
+  return patchGistFilesSerialized(
+    {
+      [CHAT_GIST_FILE]: { content: JSON.stringify(lean) },
+    },
+    { bucket: "community" }
+  );
+}
+
+/**
+ * Loads the user's complete chat view by:
+ *  1. Hydrating full chat logs from the user's OWN DEVICE (`device-vault.ts`).
+ *  2. Fetching member profiles + pending ephemeral relay messages from `"community"` Gist.
+ *  3. Ingesting any incoming messages addressed to me (plus any legacy Gist threads) into
+ *     my local device logs and automatically pruning delivered envelopes off the server!
+ */
 export async function fetchUserChatNetwork(
   options?: { force?: boolean; maxAgeMs?: number }
 ): Promise<{ ok: boolean; doc: UserChatNetworkDoc; error?: string }> {
   if (!isUserChatAllowed()) {
     return { ok: false, doc: emptyNetworkDoc(), error: "AGE_RESTRICTED" };
-  }
-
-  const { pat, gistId } = getGistCredentials();
-  if (!pat || !gistId) {
-    return {
-      ok: false,
-      doc: cachedDoc || emptyNetworkDoc(),
-      error: "Community Chat sync is temporarily unavailable.",
-    };
   }
 
   const now = Date.now();
@@ -269,128 +576,122 @@ export async function fetchUserChatNetwork(
     return { ok: true, doc: cachedDoc };
   }
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${pat}`,
-    Accept: "application/vnd.github+json",
-  };
-  if (!options?.force && cachedEtag) {
-    headers["If-None-Match"] = cachedEtag;
-  }
+  const [localLogs, cloudRes] = await Promise.all([
+    ensureLocalLogsHydrated(),
+    readCloudChatNetworkDoc(Boolean(options?.force)),
+  ]);
 
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 11_000);
-  try {
-    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-      signal: controller.signal,
-    });
+  const me = getMyChatIdentity();
+  const cloudDoc = cloudRes.cloudDoc;
+  const mergedThreads = { ...localLogs.threads };
+  let localDirty = false;
+  let shouldPruneServer = false;
 
-    if (res.status === 304 && cachedDoc) {
-      cachedFetchedAt = now;
-      return { ok: true, doc: cachedDoc };
-    }
-    if (!res.ok) {
-      return {
-        ok: false,
-        doc: cachedDoc || emptyNetworkDoc(),
-        error: `Sync failed (HTTP ${res.status}).`,
-      };
-    }
-
-    const gist = await res.json();
-    const rawFile = gist?.files?.[CHAT_GIST_FILE]?.content;
-    let doc: UserChatNetworkDoc = emptyNetworkDoc();
-    if (rawFile && rawFile.trim()) {
-      try {
-        const parsed = JSON.parse(rawFile);
-        doc = {
-          v: 1,
-          updatedAt: parsed.updatedAt || now,
-          users: parsed.users && typeof parsed.users === "object" ? parsed.users : {},
-          threads: parsed.threads && typeof parsed.threads === "object" ? parsed.threads : {},
-          deletedIds: Array.isArray(parsed.deletedIds)
-            ? parsed.deletedIds.filter((x: any) => typeof x === "string")
-            : [],
-        };
-      } catch {
-        doc = emptyNetworkDoc();
+  // 1. Absorb any legacy server-stored threads involving me into my local device log
+  for (const [tid, legacyThread] of Object.entries(cloudDoc.threads || {})) {
+    if (legacyThread?.participants?.includes(me.userId)) {
+      const beforeCount = mergedThreads[tid]?.messages?.length || 0;
+      const merged = mergeThreadMaps(mergedThreads, { [tid]: legacyThread });
+      mergedThreads[tid] = merged[tid];
+      if ((mergedThreads[tid]?.messages?.length || 0) > beforeCount) {
+        localDirty = true;
       }
     }
+  }
 
-    const me = getMyChatIdentity();
-    const cloudBlocked = doc.users[me.userId]?.blockedIds || [];
-    if (cloudBlocked.length > 0) {
-      saveLocalBlockedUserIds([...getLocalBlockedUserIds(), ...cloudBlocked]);
+  // 2. Pull pending ephemeral relay envelopes addressed to me -> save locally & mark for server cleanup!
+  const remainingRelay: RelayMessageEnvelope[] = [];
+  for (const env of cloudDoc.relayQueue || []) {
+    if (!env || !env.id || !env.message) continue;
+    const isExpired = now - (env.createdAt || 0) > RELAY_TTL_MS;
+    if (isExpired) {
+      shouldPruneServer = true;
+      continue;
     }
 
-    cachedEtag = res.headers.get("ETag");
-    cachedDoc = doc;
-    cachedFetchedAt = now;
-    return { ok: true, doc };
-  } catch {
-    return {
-      ok: false,
-      doc: cachedDoc || emptyNetworkDoc(),
-      error: "Network error reaching RABBiT TV Community Chat.",
-    };
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
+    const isForMe =
+      env.toUserId === me.userId ||
+      normalizeGovernanceKey(env.toUserName) === normalizeGovernanceKey(me.displayName);
 
-async function patchGistFile(
-  filename: string,
-  content: string
-): Promise<{ ok: boolean; error?: string }> {
-  const { pat, gistId } = getGistCredentials();
-  if (!pat || !gistId) return { ok: false, error: "Missing GitHub sync credentials." };
-
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 14_000);
-  try {
-    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-      method: "PATCH",
-      headers: {
-        Authorization: `Bearer ${pat}`,
-        Accept: "application/vnd.github+json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        files: {
-          [filename]: { content },
+    if (isForMe) {
+      const tid = makeCanonicalThreadId(me.userId, env.message.senderId);
+      const participants = [me.userId, env.message.senderId].sort() as [string, string];
+      appendMessageToThreadMap(mergedThreads, {
+        threadId: tid,
+        participants,
+        names: {
+          [me.userId]: me.displayName,
+          [env.message.senderId]: env.message.senderName || "Member",
         },
-      }),
-      signal: controller.signal,
+        mascots: {
+          [me.userId]: me.mascot,
+          [env.message.senderId]: env.message.senderMascot || "🐰",
+        },
+        message: env.message,
+      });
+      localDirty = true;
+      shouldPruneServer = true; // Delivered to recipient's device -> prune off GitHub Gist!
+      continue;
+    }
+
+    // If I sent this pending envelope from another device, mirror it to my local log too
+    if (env.message.senderId === me.userId) {
+      const tid = makeCanonicalThreadId(me.userId, env.toUserId);
+      const participants = [me.userId, env.toUserId].sort() as [string, string];
+      appendMessageToThreadMap(mergedThreads, {
+        threadId: tid,
+        participants,
+        names: {
+          [me.userId]: me.displayName,
+          [env.toUserId]: env.toUserName || "Member",
+        },
+        mascots: {
+          [me.userId]: me.mascot,
+          [env.toUserId]: env.toMascot || "🐰",
+        },
+        message: env.message,
+      });
+      localDirty = true;
+    }
+
+    remainingRelay.push(env);
+  }
+
+  if (localDirty) {
+    persistLocalLogs({
+      v: 1,
+      updatedAt: now,
+      threads: mergedThreads,
     });
+  }
 
-    if (!res.ok) {
-      return { ok: false, error: `Could not sync chat (HTTP ${res.status}).` };
-    }
-    cachedEtag = res.headers.get("ETag");
-    return { ok: true };
-  } catch {
-    return { ok: false, error: "Network error saving chat update." };
-  } finally {
-    window.clearTimeout(timer);
+  // Prune delivered/expired relay envelopes off Gist in the background (non-blocking)
+  if (cloudRes.ok && (shouldPruneServer || Object.keys(cloudDoc.threads || {}).length > 0)) {
+    const nextCloud: UserChatNetworkDoc = {
+      ...cloudDoc,
+      threads: {},
+      relayQueue: remainingRelay,
+    };
+    void writeCloudChatNetworkDoc(nextCloud);
   }
-}
 
-function pruneNetworkDoc(doc: UserChatNetworkDoc): UserChatNetworkDoc {
-  for (const tid of Object.keys(doc.threads)) {
-    const t = doc.threads[tid];
-    if (t.messages && t.messages.length > MAX_MESSAGES_PER_THREAD) {
-      t.messages = t.messages.slice(-MAX_MESSAGES_PER_THREAD);
-    }
+  const cloudBlocked = cloudDoc.users[me.userId]?.blockedIds || [];
+  if (cloudBlocked.length > 0) {
+    saveLocalBlockedUserIds([...getLocalBlockedUserIds(), ...cloudBlocked]);
   }
-  const threadEntries = Object.entries(doc.threads);
-  if (threadEntries.length > MAX_TOTAL_THREADS) {
-    threadEntries.sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
-    doc.threads = Object.fromEntries(threadEntries.slice(0, MAX_TOTAL_THREADS));
-  }
-  doc.updatedAt = Date.now();
-  return doc;
+
+  const hydratedDoc: UserChatNetworkDoc = {
+    v: 1,
+    updatedAt: Math.max(cloudDoc.updatedAt, localLogs.updatedAt),
+    users: cloudDoc.users,
+    threads: mergedThreads,
+    relayQueue: remainingRelay,
+    deletedIds: cloudDoc.deletedIds || [],
+  };
+
+  cachedDoc = hydratedDoc;
+  cachedFetchedAt = now;
+  return { ok: cloudRes.ok, doc: hydratedDoc, error: cloudRes.error };
 }
 
 export async function syncMyNetworkProfile(options?: {
@@ -430,55 +731,56 @@ export async function syncMyNetworkProfile(options?: {
     }
   }
 
-  const fetched = await fetchUserChatNetwork({ force: true });
-  const doc = fetched.doc;
-  const me = getMyChatIdentity();
-  const existing = doc.users[me.userId];
-  const policy = options?.dmPolicy ?? getLocalDmPolicy();
-  setLocalDmPolicy(policy);
+  return runSerializedGistTransaction(async () => {
+    const fetched = await fetchUserChatNetwork({ force: true });
+    const doc = fetched.doc;
+    const me = getMyChatIdentity();
+    const existing = doc.users[me.userId];
+    const policy = options?.dmPolicy ?? getLocalDmPolicy();
+    setLocalDmPolicy(policy);
 
-  const mergedBlocked = Array.from(
-    new Set([...getLocalBlockedUserIds(), ...(existing?.blockedIds || [])])
-  );
-  saveLocalBlockedUserIds(mergedBlocked);
+    const mergedBlocked = Array.from(
+      new Set([...getLocalBlockedUserIds(), ...(existing?.blockedIds || [])])
+    );
+    saveLocalBlockedUserIds(mergedBlocked);
 
-  const mergedAliases = Array.from(
-    new Set(
-      [
-        ...(existing?.aliases || []),
-        me.displayName,
-        me.username,
-        me.isAdmin ? "admin" : "",
-      ].filter(Boolean)
-    )
-  );
+    const mergedAliases = Array.from(
+      new Set(
+        [
+          ...(existing?.aliases || []),
+          me.displayName,
+          me.username,
+          me.isAdmin ? "admin" : "",
+        ].filter(Boolean)
+      )
+    );
 
-  doc.users[me.userId] = {
-    userId: me.userId,
-    displayName: me.displayName,
-    username: me.username,
-    aliases: mergedAliases,
-    mascot: me.mascot,
-    source: "messenger",
-    dmPolicy: policy,
-    buddies: existing?.buddies || [],
-    blockedIds: mergedBlocked,
-    lastActiveAt: Date.now(),
-    bio: safeBio !== undefined ? safeBio : existing?.bio,
-    nowWatching: existing?.nowWatching,
-    watchLaterNote: safeWatchNote !== undefined ? safeWatchNote : existing?.watchLaterNote,
-    underageRemoved: existing?.underageRemoved ? true : false,
-    chatBanned: Boolean(existing?.chatBanned),
-  };
+    doc.users[me.userId] = {
+      userId: me.userId,
+      displayName: me.displayName,
+      username: me.username,
+      aliases: mergedAliases,
+      mascot: me.mascot,
+      source: "messenger",
+      dmPolicy: policy,
+      buddies: existing?.buddies || [],
+      blockedIds: mergedBlocked,
+      lastActiveAt: Date.now(),
+      bio: safeBio !== undefined ? safeBio : existing?.bio,
+      nowWatching: existing?.nowWatching,
+      watchLaterNote: safeWatchNote !== undefined ? safeWatchNote : existing?.watchLaterNote,
+      underageRemoved: existing?.underageRemoved ? true : false,
+      chatBanned: Boolean(existing?.chatBanned),
+    };
 
-  pruneNetworkDoc(doc);
-  const save = await patchGistFile(CHAT_GIST_FILE, JSON.stringify(doc));
-  if (save.ok) {
-    cachedDoc = doc;
-    cachedFetchedAt = Date.now();
-    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
-  }
-  return { ok: save.ok, doc };
+    const saved = await writeCloudChatNetworkDoc(doc);
+    if (saved) {
+      cachedDoc = doc;
+      cachedFetchedAt = Date.now();
+      window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    }
+    return { ok: saved, doc };
+  });
 }
 
 export function canMessageUser(
@@ -487,7 +789,14 @@ export function canMessageUser(
   targetUserId: string
 ): { allowed: boolean; reason?: string } {
   if (!isUserChatAllowed()) {
-    return { allowed: false, reason: "Chat is restricted to members aged 16+." };
+    return { allowed: false, reason: "Chat is unavailable for this account." };
+  }
+  const myRestrictions = getMyActiveFeatureRestrictions();
+  if (myRestrictions.chatRemoved || myRestrictions.interactionsRemoved) {
+    return {
+      allowed: false,
+      reason: "Your Community Chat access has been restricted by moderation.",
+    };
   }
   if (!targetUserId || targetUserId === myUserId) {
     return { allowed: false, reason: "Select another member to message." };
@@ -497,11 +806,17 @@ export function canMessageUser(
   const meProfile = doc.users[myUserId];
   const targetProfile = doc.users[targetUserId];
 
-  if (meProfile?.chatBanned) {
-    return { allowed: false, reason: "Your Community Chat access has been suspended by an administrator." };
+  if (meProfile?.chatBanned && !isCurrentUserAdmin()) {
+    return {
+      allowed: false,
+      reason: "Your Community Chat access has been suspended by an administrator.",
+    };
   }
   if (localBlocked.includes(targetUserId) || meProfile?.blockedIds?.includes(targetUserId)) {
-    return { allowed: false, reason: "You have blocked this user. Unblock them in Safety to chat again." };
+    return {
+      allowed: false,
+      reason: "You have blocked this user. Unblock them in Safety to chat again.",
+    };
   }
   if (targetProfile?.blockedIds?.includes(myUserId)) {
     return { allowed: false, reason: "This member is not accepting messages from you." };
@@ -538,7 +853,7 @@ export async function sendUserChatMessage(input: {
   underageRemoved?: number;
 }> {
   if (!isUserChatAllowed()) {
-    return { ok: false, error: "Community Chat is restricted to members aged 16+." };
+    return { ok: false, error: "Community Chat is restricted for this account." };
   }
 
   const now = Date.now();
@@ -546,10 +861,10 @@ export async function sendUserChatMessage(input: {
     return { ok: false, error: "Slow down a moment before sending another message." };
   }
 
+  // Full moderation script watches EVERY outgoing message!
   const mod = moderateCommunityText(input.rawText);
   if (!mod.allowed) {
     if (mod.severity === "underage_admission" && mod.detectedUnderage) {
-      // Also lock their cloud directory entry so nobody can message them
       void lockCloudProfileForUnderage();
       return {
         ok: false,
@@ -567,119 +882,109 @@ export async function sendUserChatMessage(input: {
     return { ok: false, error: "Please avoid sending duplicate messages back-to-back." };
   }
 
-  const fetched = await fetchUserChatNetwork({ force: true });
-  if (!fetched.ok) {
-    return { ok: false, error: fetched.error || "Could not connect to chat." };
-  }
+  return runSerializedGistTransaction(async () => {
+    const fetched = await fetchUserChatNetwork({ force: true });
+    if (!fetched.ok) {
+      return { ok: false, error: fetched.error || "Could not connect to chat." };
+    }
 
-  const doc = fetched.doc;
-  const me = getMyChatIdentity();
+    const doc = fetched.doc;
+    const me = getMyChatIdentity();
+    const perm = canMessageUser(doc, me.userId, input.targetUserId);
+    if (!perm.allowed) {
+      return { ok: false, error: perm.reason };
+    }
 
-  const perm = canMessageUser(doc, me.userId, input.targetUserId);
-  if (!perm.allowed) {
-    return { ok: false, error: perm.reason };
-  }
-
-  if (!doc.users[me.userId]) {
-    doc.users[me.userId] = {
-      userId: me.userId,
-      displayName: me.displayName,
-      mascot: me.mascot,
-      dmPolicy: getLocalDmPolicy(),
-      buddies: [],
-      blockedIds: getLocalBlockedUserIds(),
-      lastActiveAt: now,
-    };
-  } else {
-    doc.users[me.userId].displayName = me.displayName;
-    doc.users[me.userId].mascot = me.mascot;
-    doc.users[me.userId].lastActiveAt = now;
-  }
-
-  if (!doc.users[input.targetUserId]) {
-    doc.users[input.targetUserId] = {
-      userId: input.targetUserId,
-      displayName: input.targetUserName.trim().slice(0, 28) || "Member",
-      mascot: input.targetMascot || "🐰",
-      dmPolicy: "everyone",
-      buddies: [],
-      blockedIds: [],
-      lastActiveAt: now,
-    };
-  }
-
-  const threadId = makeCanonicalThreadId(me.userId, input.targetUserId);
-  const existingThread = doc.threads[threadId];
-
-  const newMsg: UserChatMessage = {
-    id: `m_${now}_${Math.random().toString(36).slice(2, 7)}`,
-    senderId: me.userId,
-    senderName: me.displayName,
-    senderMascot: me.mascot,
-    text: mod.cleanedText,
-    createdAt: now,
-    mediaContext: input.mediaContext,
-  };
-
-  const targetName =
-    doc.users[input.targetUserId]?.displayName || input.targetUserName || "Member";
-  const targetMascot =
-    doc.users[input.targetUserId]?.mascot || input.targetMascot || "🐰";
-
-  const updatedThread: UserChatThread = existingThread
-    ? {
-        ...existingThread,
-        participantNames: {
-          ...existingThread.participantNames,
-          [me.userId]: me.displayName,
-          [input.targetUserId]: targetName,
-        },
-        participantMascots: {
-          ...existingThread.participantMascots,
-          [me.userId]: me.mascot,
-          [input.targetUserId]: targetMascot,
-        },
-        updatedAt: now,
-        lastPreview: mod.cleanedText.slice(0, 90),
-        lastSenderId: me.userId,
-        topicContext: input.mediaContext || existingThread.topicContext,
-        messages: [...(existingThread.messages || []), newMsg].slice(-MAX_MESSAGES_PER_THREAD),
-      }
-    : {
-        id: threadId,
-        participants: [me.userId, input.targetUserId].sort() as [string, string],
-        participantNames: {
-          [me.userId]: me.displayName,
-          [input.targetUserId]: targetName,
-        },
-        participantMascots: {
-          [me.userId]: me.mascot,
-          [input.targetUserId]: targetMascot,
-        },
-        createdAt: now,
-        updatedAt: now,
-        lastPreview: mod.cleanedText.slice(0, 90),
-        lastSenderId: me.userId,
-        topicContext: input.mediaContext,
-        messages: [newMsg],
+    if (!doc.users[me.userId]) {
+      doc.users[me.userId] = {
+        userId: me.userId,
+        displayName: me.displayName,
+        mascot: me.mascot,
+        dmPolicy: getLocalDmPolicy(),
+        buddies: [],
+        blockedIds: getLocalBlockedUserIds(),
+        lastActiveAt: now,
       };
+    } else {
+      doc.users[me.userId].displayName = me.displayName;
+      doc.users[me.userId].mascot = me.mascot;
+      doc.users[me.userId].lastActiveAt = now;
+    }
 
-  doc.threads[threadId] = updatedThread;
-  pruneNetworkDoc(doc);
+    if (!doc.users[input.targetUserId]) {
+      doc.users[input.targetUserId] = {
+        userId: input.targetUserId,
+        displayName: input.targetUserName.trim().slice(0, 28) || "Member",
+        mascot: input.targetMascot || "🐰",
+        dmPolicy: "everyone",
+        buddies: [],
+        blockedIds: [],
+        lastActiveAt: now,
+      };
+    }
 
-  const save = await patchGistFile(CHAT_GIST_FILE, JSON.stringify(doc));
-  if (!save.ok) {
-    return { ok: false, error: save.error || "Message failed to send." };
-  }
+    const targetName =
+      doc.users[input.targetUserId]?.displayName || input.targetUserName || "Member";
+    const targetMascot =
+      doc.users[input.targetUserId]?.mascot || input.targetMascot || "🐰";
 
-  lastMessageSentAt = now;
-  lastMessageSentText = mod.cleanedText;
-  cachedDoc = doc;
-  cachedFetchedAt = now;
-  markThreadAsRead(threadId, now);
-  window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    const threadId = makeCanonicalThreadId(me.userId, input.targetUserId);
+    const participants = [me.userId, input.targetUserId].sort() as [string, string];
 
-  return { ok: true, thread: updatedThread, doc };
+    const newMsg: UserChatMessage = {
+      id: `m_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      senderId: me.userId,
+      senderName: me.displayName,
+      senderMascot: me.mascot,
+      text: mod.cleanedText,
+      createdAt: now,
+      mediaContext: input.mediaContext,
+    };
+
+    // 1. Save message permanently to SENDER'S OWN DEVICE LOGS (`device-vault.ts` + localStorage)
+    const localLogs = await ensureLocalLogsHydrated();
+    const updatedThread = appendMessageToThreadMap(localLogs.threads, {
+      threadId,
+      participants,
+      names: {
+        [me.userId]: me.displayName,
+        [input.targetUserId]: targetName,
+      },
+      mascots: {
+        [me.userId]: me.mascot,
+        [input.targetUserId]: targetMascot,
+      },
+      message: newMsg,
+    });
+    persistLocalLogs(localLogs);
+    doc.threads[threadId] = updatedThread;
+
+    // 2. Push ONLY a lightweight ephemeral relay envelope for recipient delivery!
+    const envelope: RelayMessageEnvelope = {
+      id: newMsg.id,
+      threadId,
+      toUserId: input.targetUserId,
+      toUserName: targetName,
+      toMascot: targetMascot,
+      message: newMsg,
+      createdAt: now,
+    };
+    doc.relayQueue = [...(doc.relayQueue || []), envelope].slice(-MAX_RELAY_QUEUE_TOTAL);
+
+    const saved = await writeCloudChatNetworkDoc(doc);
+    if (!saved) {
+      return { ok: false, error: "Message failed to deliver to relay." };
+    }
+
+    lastMessageSentAt = now;
+    lastMessageSentText = mod.cleanedText;
+    cachedDoc = doc;
+    cachedFetchedAt = now;
+    markThreadAsRead(threadId, now);
+    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+
+    return { ok: true, thread: updatedThread, doc };
+  });
 }
 
 export async function blockChatUserImmediately(
@@ -690,31 +995,33 @@ export async function blockChatUserImmediately(
   saveLocalBlockedUserIds(nextLocal);
   window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
 
-  const fetched = await fetchUserChatNetwork({ force: true });
-  const doc = fetched.doc;
-  const me = getMyChatIdentity();
-  const cur = doc.users[me.userId] || {
-    userId: me.userId,
-    displayName: me.displayName,
-    mascot: me.mascot,
-    dmPolicy: getLocalDmPolicy(),
-    buddies: [],
-    blockedIds: [],
-    lastActiveAt: Date.now(),
-  };
+  return runSerializedGistTransaction(async () => {
+    const fetched = await fetchUserChatNetwork({ force: true });
+    const doc = fetched.doc;
+    const me = getMyChatIdentity();
+    const cur = doc.users[me.userId] || {
+      userId: me.userId,
+      displayName: me.displayName,
+      mascot: me.mascot,
+      dmPolicy: getLocalDmPolicy(),
+      buddies: [],
+      blockedIds: [],
+      lastActiveAt: Date.now(),
+    };
 
-  cur.blockedIds = Array.from(new Set([...(cur.blockedIds || []), targetUserId]));
-  cur.buddies = (cur.buddies || []).filter((id) => id !== targetUserId);
-  cur.lastActiveAt = Date.now();
-  doc.users[me.userId] = cur;
+    cur.blockedIds = Array.from(new Set([...(cur.blockedIds || []), targetUserId]));
+    cur.buddies = (cur.buddies || []).filter((id) => id !== targetUserId);
+    cur.lastActiveAt = Date.now();
+    doc.users[me.userId] = cur;
 
-  const save = await patchGistFile(CHAT_GIST_FILE, JSON.stringify(doc));
-  if (save.ok) {
-    cachedDoc = doc;
-    cachedFetchedAt = Date.now();
-    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
-  }
-  return { ok: true, doc };
+    const saved = await writeCloudChatNetworkDoc(doc);
+    if (saved) {
+      cachedDoc = doc;
+      cachedFetchedAt = Date.now();
+      window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    }
+    return { ok: true, doc };
+  });
 }
 
 export async function unblockChatUser(
@@ -724,22 +1031,24 @@ export async function unblockChatUser(
   saveLocalBlockedUserIds(nextLocal);
   window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
 
-  const fetched = await fetchUserChatNetwork({ force: true });
-  const doc = fetched.doc;
-  const me = getMyChatIdentity();
-  if (doc.users[me.userId]) {
-    doc.users[me.userId].blockedIds = (doc.users[me.userId].blockedIds || []).filter(
-      (id) => id !== targetUserId
-    );
-    doc.users[me.userId].lastActiveAt = Date.now();
-    const save = await patchGistFile(CHAT_GIST_FILE, JSON.stringify(doc));
-    if (save.ok) {
-      cachedDoc = doc;
-      cachedFetchedAt = Date.now();
-      window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+  return runSerializedGistTransaction(async () => {
+    const fetched = await fetchUserChatNetwork({ force: true });
+    const doc = fetched.doc;
+    const me = getMyChatIdentity();
+    if (doc.users[me.userId]) {
+      doc.users[me.userId].blockedIds = (doc.users[me.userId].blockedIds || []).filter(
+        (id) => id !== targetUserId
+      );
+      doc.users[me.userId].lastActiveAt = Date.now();
+      const saved = await writeCloudChatNetworkDoc(doc);
+      if (saved) {
+        cachedDoc = doc;
+        cachedFetchedAt = Date.now();
+        window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+      }
     }
-  }
-  return { ok: true, doc };
+    return { ok: true, doc };
+  });
 }
 
 export async function toggleWatchBuddy(
@@ -747,50 +1056,59 @@ export async function toggleWatchBuddy(
   targetSeed?: { displayName?: string; username?: string; mascot?: string }
 ): Promise<{ ok: boolean; isBuddy: boolean; doc?: UserChatNetworkDoc }> {
   if (!isUserChatAllowed() || !targetUserId) return { ok: false, isBuddy: false };
-  const fetched = await fetchUserChatNetwork({ force: true });
-  const doc = fetched.doc;
-  const me = getMyChatIdentity();
-  const now = Date.now();
-  const cur = doc.users[me.userId] || {
-    userId: me.userId,
-    displayName: me.displayName,
-    username: me.username,
-    mascot: me.mascot,
-    dmPolicy: getLocalDmPolicy(),
-    buddies: [],
-    blockedIds: getLocalBlockedUserIds(),
-    lastActiveAt: now,
-  };
 
-  if (!doc.users[targetUserId] && targetSeed?.displayName) {
-    doc.users[targetUserId] = {
-      userId: targetUserId,
-      displayName: targetSeed.displayName.trim().slice(0, 28) || "Member",
-      username: targetSeed.username || targetSeed.displayName,
-      mascot: targetSeed.mascot || "🐰",
-      dmPolicy: "everyone",
+  return runSerializedGistTransaction(async () => {
+    const fetched = await fetchUserChatNetwork({ force: true });
+    const doc = fetched.doc;
+    const me = getMyChatIdentity();
+    const now = Date.now();
+    const cur = doc.users[me.userId] || {
+      userId: me.userId,
+      displayName: me.displayName,
+      username: me.username,
+      mascot: me.mascot,
+      dmPolicy: getLocalDmPolicy(),
       buddies: [],
-      blockedIds: [],
+      blockedIds: getLocalBlockedUserIds(),
       lastActiveAt: now,
     };
-  }
 
-  const exists = (cur.buddies || []).includes(targetUserId);
-  cur.buddies = exists
-    ? cur.buddies.filter((id) => id !== targetUserId)
-    : Array.from(new Set([...(cur.buddies || []), targetUserId]));
-  cur.lastActiveAt = now;
-  doc.users[me.userId] = cur;
+    if (!doc.users[targetUserId] && targetSeed?.displayName) {
+      doc.users[targetUserId] = {
+        userId: targetUserId,
+        displayName: targetSeed.displayName.trim().slice(0, 28) || "Member",
+        username: targetSeed.username || targetSeed.displayName,
+        mascot: targetSeed.mascot || "🐰",
+        dmPolicy: "everyone",
+        buddies: [],
+        blockedIds: [],
+        lastActiveAt: now,
+      };
+    }
 
-  const save = await patchGistFile(CHAT_GIST_FILE, JSON.stringify(doc));
-  if (save.ok) {
-    cachedDoc = doc;
-    cachedFetchedAt = Date.now();
-    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
-  }
-  return { ok: save.ok, isBuddy: !exists, doc };
+    const exists = (cur.buddies || []).includes(targetUserId);
+    cur.buddies = exists
+      ? cur.buddies.filter((id) => id !== targetUserId)
+      : Array.from(new Set([...(cur.buddies || []), targetUserId]));
+    cur.lastActiveAt = now;
+    doc.users[me.userId] = cur;
+
+    const saved = await writeCloudChatNetworkDoc(doc);
+    if (saved) {
+      cachedDoc = doc;
+      cachedFetchedAt = Date.now();
+      window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    }
+    return { ok: saved, isBuddy: !exists, doc };
+  });
 }
 
+/**
+ * REPORT-ONLY SERVER ARCHIVE:
+ * Captures an IMMUTABLE snapshot of the entire conversation transcript (up to 40
+ * messages from local device logs + relay) and writes it permanently to
+ * `user_chat_reports.json` so neither user can ever delete evidence once reported!
+ */
 export async function reportChatHarassment(input: {
   reportedUserId: string;
   reportedUserName: string;
@@ -803,50 +1121,63 @@ export async function reportChatHarassment(input: {
     await blockChatUserImmediately(input.reportedUserId);
   }
 
-  const { pat, gistId } = getGistCredentials();
-  if (!pat || !gistId) return { ok: false, error: "Could not reach moderation inbox." };
-
-  const me = getMyChatIdentity();
-  let existingReports: UserChatReport[] = [];
-
-  try {
-    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-      headers: {
-        Authorization: `Bearer ${pat}`,
-        Accept: "application/vnd.github+json",
-      },
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const gist = await res.json();
-      const raw = gist?.files?.[REPORTS_GIST_FILE]?.content;
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) existingReports = parsed;
-      }
-    }
-  } catch {
-    // proceed with fresh array
+  if (!isGistConfigured()) {
+    return { ok: false, error: "Could not reach moderation inbox." };
   }
 
-  const report: UserChatReport = {
-    id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    reporterId: me.userId,
-    reporterName: me.displayName,
-    reportedUserId: input.reportedUserId,
-    reportedUserName: input.reportedUserName,
-    reason: sanitizeChatText(input.reason).slice(0, 120),
-    messageSnippet: input.messageSnippet
-      ? sanitizeChatText(input.messageSnippet).slice(0, 220)
-      : undefined,
-    threadId: input.threadId,
-    createdAt: Date.now(),
-    status: "open",
-  };
+  const me = getMyChatIdentity();
+  const resolvedThreadId =
+    input.threadId || makeCanonicalThreadId(me.userId, input.reportedUserId);
 
-  const nextReports = [report, ...existingReports].slice(0, 200);
-  const save = await patchGistFile(REPORTS_GIST_FILE, JSON.stringify(nextReports, null, 2));
-  return { ok: save.ok, error: save.error };
+  // Pull complete local conversation evidence BEFORE saving to server!
+  const localLogs = await ensureLocalLogsHydrated();
+  const threadEvidence = (localLogs.threads[resolvedThreadId]?.messages || [])
+    .slice(-40)
+    .map((m) => ({
+      id: m.id,
+      senderId: m.senderId,
+      senderName: m.senderName,
+      senderMascot: m.senderMascot,
+      text: sanitizeChatText(m.text).slice(0, 320),
+      createdAt: m.createdAt,
+    }));
+
+  return runSerializedGistTransaction(async () => {
+    const existing = await readGistJsonFile<UserChatReport[]>(REPORTS_GIST_FILE, [], {
+      bucket: "community",
+      force: true,
+    });
+    const list = Array.isArray(existing) ? existing : [];
+
+    const report: UserChatReport = {
+      id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      reporterId: me.userId,
+      reporterName: me.displayName,
+      reportedUserId: input.reportedUserId,
+      reportedUserName: input.reportedUserName,
+      reason: sanitizeChatText(input.reason).slice(0, 120),
+      messageSnippet: input.messageSnippet
+        ? sanitizeChatText(input.messageSnippet).slice(0, 220)
+        : threadEvidence[threadEvidence.length - 1]?.text,
+      threadId: resolvedThreadId,
+      evidenceTranscript: threadEvidence.length > 0 ? threadEvidence : undefined,
+      createdAt: Date.now(),
+      status: "open",
+    };
+
+    const nextReports = [report, ...list].slice(0, 200);
+    const saved = await patchGistFilesSerialized(
+      {
+        [REPORTS_GIST_FILE]: { content: JSON.stringify(nextReports, null, 2) },
+      },
+      { bucket: "community" }
+    );
+    if (saved) {
+      cachedReports = nextReports;
+      cachedReportsAt = Date.now();
+    }
+    return { ok: saved, error: saved ? undefined : "Failed archiving chat report." };
+  });
 }
 
 export function getMyVisibleThreads(doc: UserChatNetworkDoc): UserChatThread[] {
@@ -885,19 +1216,32 @@ export function countUnreadUserMessages(doc: UserChatNetworkDoc): number {
 async function lockCloudProfileForUnderage(): Promise<void> {
   try {
     const me = getMyChatIdentity();
-    if (!cachedDoc || !cachedDoc.users[me.userId]) return;
-    cachedDoc.users[me.userId].dmPolicy = "off";
-    cachedDoc.users[me.userId].underageRemoved = true;
-    cachedDoc.users[me.userId].lastActiveAt = Date.now();
-    await patchGistFile(CHAT_GIST_FILE, JSON.stringify(cachedDoc));
+    const res = await readCloudChatNetworkDoc(true);
+    const doc = res.cloudDoc;
+    const prev = doc.users[me.userId] || {
+      userId: me.userId,
+      displayName: me.displayName,
+      username: me.username,
+      mascot: me.mascot,
+      dmPolicy: "off" as DmPrivacyPolicy,
+      buddies: [],
+      blockedIds: [],
+      lastActiveAt: Date.now(),
+    };
+    doc.users[me.userId] = {
+      ...prev,
+      dmPolicy: "off",
+      underageRemoved: true,
+      lastActiveAt: Date.now(),
+    };
+    await writeCloudChatNetworkDoc(doc);
   } catch {
-    // local lockout is already strictly active
+    // local lockout is already active
   }
 }
 
 /**
- * Messenger-style 1-tap safe emoji reaction on a chat message.
- * Strictly validates against `SAFE_QUICK_REACTIONS` so no suggestive emojis can ever be injected.
+ * 1-Tap safe emoji reaction on a chat message (stored cleanly in local device logs).
  */
 export async function toggleMessageReaction(input: {
   threadId: string;
@@ -907,11 +1251,8 @@ export async function toggleMessageReaction(input: {
   if (!isUserChatAllowed()) return { ok: false };
   if (!SAFE_QUICK_REACTIONS.includes(input.emoji)) return { ok: false };
 
-  const fetched = await fetchUserChatNetwork({ force: true });
-  if (!fetched.ok) return { ok: false };
-
-  const doc = fetched.doc;
-  const thread = doc.threads[input.threadId];
+  const localLogs = await ensureLocalLogsHydrated();
+  const thread = localLogs.threads[input.threadId];
   if (!thread) return { ok: false };
 
   const me = getMyChatIdentity();
@@ -933,91 +1274,73 @@ export async function toggleMessageReaction(input: {
     nextReactions[input.emoji] = Array.from(usersForEmoji);
   }
   msg.reactions = nextReactions;
-  doc.updatedAt = Date.now();
+  persistLocalLogs(localLogs);
 
-  const save = await patchGistFile(CHAT_GIST_FILE, JSON.stringify(doc));
-  if (save.ok) {
-    cachedDoc = doc;
-    cachedFetchedAt = Date.now();
-    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+  if (cachedDoc) {
+    cachedDoc = {
+      ...cachedDoc,
+      threads: { ...cachedDoc.threads, [input.threadId]: thread },
+    };
   }
-  return { ok: save.ok, doc };
+  window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+  return { ok: true, doc: cachedDoc || undefined };
 }
 
-// ─── ADMIN INBOX: REPORTED CHATS & INSTANT ENFORCEMENT ───────────────────────
+// ─── ADMIN & MODERATOR INBOX: REPORTED CHATS & RESTORATION ───────────────────
 
 let cachedReports: UserChatReport[] = [];
 let cachedReportsAt = 0;
 
-/**
- * Fetches all reported chats from `user_chat_reports.json` for Admin Command Inbox.
- */
 export async function fetchChatReportsForAdmin(
   force = false
 ): Promise<UserChatReport[]> {
-  const { pat, gistId } = getGistCredentials();
-  if (!pat || !gistId) return cachedReports;
+  if (!isCurrentUserAdmin() && !isCurrentUserModerator()) return [];
+  if (!isGistConfigured()) return cachedReports;
 
   const now = Date.now();
   if (!force && cachedReports.length > 0 && now - cachedReportsAt < 12_000) {
     return cachedReports;
   }
 
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 11_000);
-  try {
-    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${pat}`,
-        Accept: "application/vnd.github+json",
-      },
-      cache: "no-store",
-      signal: controller.signal,
-    });
-    if (!res.ok) return cachedReports;
-    const gist = await res.json();
-    const raw = gist?.files?.[REPORTS_GIST_FILE]?.content;
-    if (!raw || !raw.trim()) {
-      cachedReports = [];
-      cachedReportsAt = now;
-      return [];
-    }
-    const parsed = JSON.parse(raw);
-    const list: UserChatReport[] = Array.isArray(parsed)
-      ? parsed.sort((a: UserChatReport, b: UserChatReport) => (b.createdAt || 0) - (a.createdAt || 0))
-      : [];
-    cachedReports = list;
-    cachedReportsAt = now;
-    return list;
-  } catch {
-    return cachedReports;
-  } finally {
-    window.clearTimeout(timer);
-  }
+  const parsed = await readGistJsonFile<UserChatReport[]>(REPORTS_GIST_FILE, [], {
+    bucket: "community",
+    force,
+    maxAgeMs: force ? 0 : 12_000,
+  });
+
+  const list: UserChatReport[] = Array.isArray(parsed)
+    ? [...parsed].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    : [];
+  cachedReports = list;
+  cachedReportsAt = now;
+  return list;
 }
 
-/**
- * Marks a reported chat item as `reviewed` or reopens it (`open`).
- */
 export async function updateChatReportStatus(
   reportId: string,
   status: "open" | "reviewed"
 ): Promise<boolean> {
-  const list = await fetchChatReportsForAdmin(true);
-  const next = list.map((r) => (r.id === reportId ? { ...r, status } : r));
-  const save = await patchGistFile(REPORTS_GIST_FILE, JSON.stringify(next, null, 2));
-  if (save.ok) {
-    cachedReports = next;
-    cachedReportsAt = Date.now();
-    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
-  }
-  return save.ok;
+  if (!isCurrentUserAdmin() && !isCurrentUserModerator()) return false;
+  return runSerializedGistTransaction(async () => {
+    const list = await fetchChatReportsForAdmin(true);
+    const next = list.map((r) => (r.id === reportId ? { ...r, status } : r));
+    const saved = await patchGistFilesSerialized(
+      {
+        [REPORTS_GIST_FILE]: { content: JSON.stringify(next, null, 2) },
+      },
+      { bucket: "community" }
+    );
+    if (saved) {
+      cachedReports = next;
+      cachedReportsAt = Date.now();
+      window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    }
+    return saved;
+  });
 }
 
 /**
- * Admin 1-Tap Action: Bans or unbans a reported user from Community Chat across the
- * network, optionally purging the offending DM thread and marking their reports reviewed.
+ * Admin / Moderator action: Bans (or Admin-restores) a user in `user_chats_network.json`.
  */
 export async function adminSetUserChatBanned(input: {
   targetUserId: string;
@@ -1026,50 +1349,105 @@ export async function adminSetUserChatBanned(input: {
   purgeThreadId?: string;
   resolveReportId?: string;
 }): Promise<{ ok: boolean; error?: string }> {
-  const fetched = await fetchUserChatNetwork({ force: true });
-  if (!fetched.ok) {
-    return { ok: false, error: fetched.error || "Could not load chat network." };
+  const isAdmin = isCurrentUserAdmin();
+  if (!isAdmin && !isCurrentUserModerator()) {
+    return { ok: false, error: "Admin or Moderator permissions required." };
+  }
+  if (!isAdmin && !input.banned) {
+    return { ok: false, error: "Only the Admin can restore removed Chat access." };
   }
 
-  const doc = fetched.doc;
-  const now = Date.now();
-  const existing = doc.users[input.targetUserId] || {
-    userId: input.targetUserId,
-    displayName: input.targetUserName || "Member",
-    mascot: "🚫",
-    dmPolicy: "off" as DmPrivacyPolicy,
-    buddies: [],
-    blockedIds: [],
-    lastActiveAt: now,
-  };
+  return runSerializedGistTransaction(async () => {
+    const cloud = await readCloudChatNetworkDoc(true);
+    const doc = cloud.cloudDoc;
+    const now = Date.now();
+    const existing = doc.users[input.targetUserId] || {
+      userId: input.targetUserId,
+      displayName: input.targetUserName || "Member",
+      mascot: "🐰",
+      dmPolicy: "everyone" as DmPrivacyPolicy,
+      buddies: [],
+      blockedIds: [],
+      lastActiveAt: now,
+    };
 
-  doc.users[input.targetUserId] = {
-    ...existing,
-    chatBanned: input.banned,
-    dmPolicy: input.banned ? "off" : existing.dmPolicy === "off" ? "everyone" : existing.dmPolicy,
-    lastActiveAt: now,
-  };
+    doc.users[input.targetUserId] = {
+      ...existing,
+      chatBanned: input.banned,
+      underageRemoved: input.banned ? existing.underageRemoved : false,
+      dmPolicy: input.banned
+        ? "off"
+        : existing.dmPolicy === "off"
+          ? "everyone"
+          : existing.dmPolicy,
+      lastActiveAt: now,
+    };
 
-  if (input.purgeThreadId && doc.threads[input.purgeThreadId]) {
-    delete doc.threads[input.purgeThreadId];
-  }
+    if (!input.banned && doc.deletedIds?.length) {
+      doc.deletedIds = doc.deletedIds.filter((id) => id !== input.targetUserId);
+    }
 
-  pruneNetworkDoc(doc);
-  const save = await patchGistFile(CHAT_GIST_FILE, JSON.stringify(doc));
-  if (!save.ok) {
-    return { ok: false, error: save.error || "Could not update user chat ban." };
-  }
+    const saved = await writeCloudChatNetworkDoc(doc);
+    if (!saved) {
+      return { ok: false, error: "Could not update user chat status." };
+    }
 
-  cachedDoc = doc;
-  cachedFetchedAt = now;
+    if (input.resolveReportId) {
+      await updateChatReportStatus(input.resolveReportId, "reviewed");
+    } else {
+      window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    }
+    return { ok: true };
+  });
+}
 
-  if (input.resolveReportId) {
-    await updateChatReportStatus(input.resolveReportId, "reviewed");
-  } else {
-    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
-  }
+/**
+ * Admin Restore Helper: Finds any matching user entries by userId OR displayName in
+ * `user_chats_network.json` and clears `underageRemoved`, `chatBanned`, and `dmPolicy: "off"`.
+ */
+export async function adminRestoreUserChatInNetwork(
+  targetDisplayName: string,
+  targetUserId?: string
+): Promise<boolean> {
+  if (!isCurrentUserAdmin()) return false;
+  const targetNorm = normalizeGovernanceKey(targetDisplayName);
 
-  return { ok: true };
+  return runSerializedGistTransaction(async () => {
+    const cloud = await readCloudChatNetworkDoc(true);
+    const doc = cloud.cloudDoc;
+    let touched = false;
+
+    for (const [uid, prof] of Object.entries(doc.users || {})) {
+      const matches =
+        (targetUserId && uid === targetUserId) ||
+        (targetNorm &&
+          (normalizeGovernanceKey(prof.displayName) === targetNorm ||
+            normalizeGovernanceKey(prof.username) === targetNorm));
+      if (matches) {
+        doc.users[uid] = {
+          ...prof,
+          underageRemoved: false,
+          chatBanned: false,
+          dmPolicy: prof.dmPolicy === "off" ? "everyone" : prof.dmPolicy,
+          lastActiveAt: Date.now(),
+        };
+        touched = true;
+      }
+    }
+
+    if (targetUserId && doc.deletedIds?.includes(targetUserId)) {
+      doc.deletedIds = doc.deletedIds.filter((id) => id !== targetUserId);
+      touched = true;
+    }
+
+    if (!touched) return true;
+    const saved = await writeCloudChatNetworkDoc(doc);
+    if (saved) {
+      cachedDoc = null;
+      window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    }
+    return saved;
+  });
 }
 
 // ─── UNIFIED GLOBAL USER DATABASE DIRECTORY (DEDUPLICATED + ADMIN CLEANUP) ───
@@ -1174,12 +1552,6 @@ function mergeProfilePair(
   };
 }
 
-/**
- * Queries the ENTIRE RABBiT TV user database inside your GitHub Gist, skips any
- * Admin-deleted tombstones (`deletedIds`), and AUTOMATICALLY deduplicates repeat
- * accounts (e.g. Web `Bugz` + App `Bugz` + Movie Club `Bugz` -> ONE unified `Bugz`)
- * while preserving the richest mascot, bio, and most recent activity!
- */
 export async function fetchGlobalUserDirectory(options?: {
   force?: boolean;
   existingDoc?: UserChatNetworkDoc;
@@ -1199,7 +1571,6 @@ export async function fetchGlobalUserDirectory(options?: {
     options?.existingDoc ||
     (await fetchUserChatNetwork({ force: Boolean(options?.force) })).doc;
   const deletedSet = new Set<string>(baseDoc.deletedIds || []);
-
   const byId = new Map<string, NetworkUserProfile>();
 
   const upsert = (candidate: NetworkUserProfile) => {
@@ -1223,183 +1594,132 @@ export async function fetchGlobalUserDirectory(options?: {
     };
 
     const prev = byId.get(candidate.userId);
-    if (!prev) {
-      byId.set(candidate.userId, normalizedCandidate);
-    } else {
-      byId.set(candidate.userId, mergeProfilePair(prev, normalizedCandidate));
-    }
+    if (!prev) byId.set(candidate.userId, normalizedCandidate);
+    else byId.set(candidate.userId, mergeProfilePair(prev, normalizedCandidate));
   };
 
-  // 1. Seed from Messenger network doc first
   for (const u of Object.values(baseDoc.users || {})) {
-    if (u && u.userId) {
-      upsert({ ...u, source: u.source || "messenger" });
-    }
+    if (u && u.userId) upsert({ ...u, source: u.source || "messenger" });
   }
 
-  // 2. Merge ALL Web Login accounts from web_users_vault.json (safe public fields only)
-  try {
-    const webUsers = await fetchPublicWebDirectoryUsers(Boolean(options?.force));
-    for (const wu of webUsers) {
+  const [webUsers, commRaw, refRaw, trialsRaw, reqRaw] = await Promise.all([
+    fetchPublicWebDirectoryUsers(Boolean(options?.force)).catch(() => []),
+    readGistJsonFile<any>("community_profiles.json", null, {
+      bucket: "community",
+      force: Boolean(options?.force),
+      maxAgeMs: 25_000,
+    }).catch(() => null),
+    readGistJsonFile<any>("referrals.json", null, {
+      force: Boolean(options?.force),
+      maxAgeMs: 25_000,
+    }).catch(() => null),
+    readGistJsonFile<any>("trial_devices.json", [], {
+      force: Boolean(options?.force),
+      maxAgeMs: 25_000,
+    }).catch(() => []),
+    readGistJsonFile<any>("activation_requests.json", [], {
+      force: Boolean(options?.force),
+      maxAgeMs: 25_000,
+    }).catch(() => []),
+  ]);
+
+  for (const wu of webUsers) {
+    upsert({
+      userId: wu.userId,
+      displayName: wu.username,
+      username: wu.username,
+      aliases: [wu.username, wu.userId],
+      mascot: "🐰",
+      dmPolicy: "everyone",
+      buddies: [],
+      blockedIds: [],
+      lastActiveAt: wu.lastSeenAt || now,
+      platformLabel: wu.platformLabel,
+      source: "web",
+    });
+  }
+
+  const commList = Array.isArray(commRaw)
+    ? commRaw
+    : commRaw?.profiles && typeof commRaw.profiles === "object"
+      ? Object.values(commRaw.profiles)
+      : [];
+  for (const p of commList as any[]) {
+    const pid = String(p?.publicId || p?.id || p?.authorId || "").trim();
+    const handle = String(p?.handle || p?.publicHandle || p?.name || "").trim();
+    if (!pid || !handle) continue;
+    upsert({
+      userId: pid,
+      displayName: handle,
+      username: handle,
+      mascot: String(p?.mascot || "🎬"),
+      dmPolicy: "everyone",
+      buddies: [],
+      blockedIds: [],
+      lastActiveAt: Number(p?.updatedAt || p?.lastActiveAt || 0) || now - 3600_000,
+      bio: typeof p?.bio === "string" ? p.bio : undefined,
+      source: "movie_club",
+    });
+  }
+
+  for (const p of Object.values((refRaw?.profiles || {}) as Record<string, any>)) {
+    const devId = String(p?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
+    const name = String(p?.name || "").trim();
+    if (!devId || !name) continue;
+    const userId = p?.webUsername
+      ? `web_${String(p.webUsername).toLowerCase().replace(/[^a-z0-9._-]/g, "")}`
+      : `usr_${devId}`;
+    upsert({
+      userId,
+      displayName: name,
+      username: String(p?.webUsername || name),
+      aliases: [name, String(p?.webUsername || ""), p?.isAdminAccount ? "admin" : ""].filter(Boolean),
+      mascot: p?.isAdminAccount ? "👑" : "🐰",
+      dmPolicy: "everyone",
+      buddies: [],
+      blockedIds: [],
+      lastActiveAt: Number(p?.lastSyncedAt || p?.createdAt || 0) || now - 7200_000,
+      platformLabel: typeof p?.platformLabel === "string" ? p.platformLabel : "Android APK",
+      source: "member",
+    });
+  }
+
+  for (const rawList of [trialsRaw, reqRaw]) {
+    const arr: any[] = Array.isArray(rawList)
+      ? rawList
+      : Array.isArray(rawList?.records)
+        ? rawList.records
+        : Array.isArray(rawList?.threads)
+          ? rawList.threads
+          : [];
+    for (const item of arr) {
+      const devId = String(item?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
+      const name = String(item?.name || item?.requesterName || "").trim();
+      const ageVal = Number(item?.age || 0);
+      if (ageVal > 0 && ageVal < 16) continue;
+      if (!devId || !name) continue;
       upsert({
-        userId: wu.userId,
-        displayName: wu.username,
-        username: wu.username,
-        aliases: [wu.username, wu.userId],
+        userId: `usr_${devId}`,
+        displayName: name,
+        username: name,
         mascot: "🐰",
         dmPolicy: "everyone",
         buddies: [],
         blockedIds: [],
-        lastActiveAt: wu.lastSeenAt || now,
-        platformLabel: wu.platformLabel,
-        source: "web",
+        lastActiveAt:
+          Number(item?.updatedAt || item?.lastSeenAt || item?.startedAt || 0) || now - 86400_000,
+        platformLabel: "App Member",
+        source: "member",
       });
-    }
-  } catch {
-    // non-fatal
-  }
-
-  // 3. Single Gist read to pull Movie Club profiles + Referrals + Trials + Activations
-  const { pat, gistId } = getGistCredentials();
-  if (pat && gistId) {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 11_000);
-    try {
-      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${pat}`,
-          Accept: "application/vnd.github+json",
-        },
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (res.ok) {
-        const gist = await res.json();
-        const files = (gist?.files || {}) as Record<string, { content?: string }>;
-
-        // 3A. Movie Club / Community profiles
-        for (const [fname, fobj] of Object.entries(files)) {
-          const fl = fname.toLowerCase();
-          if (!fobj?.content) continue;
-          if (fl.includes("community") || fl.includes("club")) {
-            try {
-              const parsed = JSON.parse(fobj.content);
-              const profMap =
-                parsed?.profiles && typeof parsed.profiles === "object"
-                  ? Object.values(parsed.profiles)
-                  : Array.isArray(parsed)
-                    ? parsed
-                    : [];
-              for (const p of profMap as any[]) {
-                const pid = String(p?.publicId || p?.id || p?.authorId || "").trim();
-                const handle = String(p?.handle || p?.publicHandle || p?.name || "").trim();
-                if (!pid || !handle) continue;
-                upsert({
-                  userId: pid,
-                  displayName: handle,
-                  username: handle,
-                  mascot: String(p?.mascot || "🎬"),
-                  dmPolicy: "everyone",
-                  buddies: [],
-                  blockedIds: [],
-                  lastActiveAt: Number(p?.updatedAt || p?.lastActiveAt || 0) || now - 3600_000,
-                  bio: typeof p?.bio === "string" ? p.bio : undefined,
-                  source: "movie_club",
-                });
-              }
-            } catch {
-              // ignore
-            }
-          }
-        }
-
-        // 3B. Referrals profiles (`referrals.json`)
-        if (files["referrals.json"]?.content) {
-          try {
-            const refData = JSON.parse(files["referrals.json"].content);
-            for (const p of Object.values((refData?.profiles || {}) as Record<string, any>)) {
-              const devId = String(p?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
-              const name = String(p?.name || "").trim();
-              if (!devId || !name) continue;
-              const userId = p?.webUsername
-                ? `web_${String(p.webUsername).toLowerCase().replace(/[^a-z0-9._-]/g, "")}`
-                : `usr_${devId}`;
-              upsert({
-                userId,
-                displayName: name,
-                username: String(p?.webUsername || name),
-                aliases: [name, String(p?.webUsername || ""), p?.isAdminAccount ? "admin" : ""].filter(Boolean),
-                mascot: p?.isAdminAccount ? "👑" : "🐰",
-                dmPolicy: "everyone",
-                buddies: [],
-                blockedIds: [],
-                lastActiveAt: Number(p?.lastSyncedAt || p?.createdAt || 0) || now - 7200_000,
-                platformLabel: typeof p?.platformLabel === "string" ? p.platformLabel : "Android APK",
-                source: "member",
-              });
-            }
-          } catch {
-            // ignore
-          }
-        }
-
-        // 3C. Trial & Activation records (`trial_devices.json`, `activation_requests.json`)
-        for (const fn of ["trial_devices.json", "activation_requests.json"]) {
-          if (!files[fn]?.content) continue;
-          try {
-            const parsed = JSON.parse(files[fn].content);
-            const arr: any[] = Array.isArray(parsed)
-              ? parsed
-              : Array.isArray(parsed?.records)
-                ? parsed.records
-                : Array.isArray(parsed?.threads)
-                  ? parsed.threads
-                  : [];
-            for (const item of arr) {
-              const devId = String(item?.deviceId || "")
-                .replace(/[^a-zA-Z0-9_-]/g, "")
-                .slice(0, 28);
-              const name = String(item?.name || item?.requesterName || "").trim();
-              const ageVal = Number(item?.age || 0);
-              if (ageVal > 0 && ageVal < 16) continue;
-              if (!devId || !name) continue;
-              upsert({
-                userId: `usr_${devId}`,
-                displayName: name,
-                username: name,
-                mascot: "🐰",
-                dmPolicy: "everyone",
-                buddies: [],
-                blockedIds: [],
-                lastActiveAt: Number(item?.updatedAt || item?.lastSeenAt || item?.startedAt || 0) || now - 86400_000,
-                platformLabel: "App Member",
-                source: "member",
-              });
-            }
-          } catch {
-            // ignore
-          }
-        }
-      }
-    } catch {
-      // keep gathered profiles
-    } finally {
-      window.clearTimeout(timer);
     }
   }
 
-  // 4. DEDUPLICATE BY CANONICAL USERNAME / HANDLE so Bugz, Rabbit, Kyle each appear ONCE!
   const byCanonicalName = new Map<string, NetworkUserProfile>();
   for (const prof of byId.values()) {
-    const groupKey =
-      canonicalNameGroupKey(prof.username || prof.displayName) || prof.userId;
+    const groupKey = canonicalNameGroupKey(prof.username || prof.displayName) || prof.userId;
     const existing = byCanonicalName.get(groupKey);
-    if (!existing) {
-      byCanonicalName.set(groupKey, prof);
-    } else {
-      byCanonicalName.set(groupKey, mergeProfilePair(existing, prof));
-    }
+    if (!existing) byCanonicalName.set(groupKey, prof);
+    else byCanonicalName.set(groupKey, mergeProfilePair(existing, prof));
   }
 
   const list = Array.from(byCanonicalName.values());
@@ -1408,10 +1728,6 @@ export async function fetchGlobalUserDirectory(options?: {
   return list;
 }
 
-/**
- * Searches ANY user in the deduplicated global directory by username, display name,
- * alias, userId, bio, or Watch Later title — works even if the user is NOT a friend yet!
- */
 export function searchDirectoryUsers(
   directory: NetworkUserProfile[],
   rawQuery: string,
@@ -1427,7 +1743,11 @@ export function searchDirectoryUsers(
     .filter((u) => {
       if (!u.userId || u.userId === myUserId) return false;
       if (u.mergedIds?.includes(myUserId)) return false;
-      if (myNameGroup && canonicalNameGroupKey(u.displayName) === myNameGroup && u.userId === myUserId) {
+      if (
+        myNameGroup &&
+        canonicalNameGroupKey(u.displayName) === myNameGroup &&
+        u.userId === myUserId
+      ) {
         return false;
       }
       if (u.underageRemoved || u.chatBanned) return false;
@@ -1453,16 +1773,14 @@ export function searchDirectoryUsers(
     .sort((a, b) => {
       if (q) {
         const aExact =
-          a.displayName.toLowerCase() === q ||
-          (a.username || "").toLowerCase() === q
+          a.displayName.toLowerCase() === q || (a.username || "").toLowerCase() === q
             ? 2
             : a.displayName.toLowerCase().startsWith(q) ||
                 (a.username || "").toLowerCase().startsWith(q)
               ? 1
               : 0;
         const bExact =
-          b.displayName.toLowerCase() === q ||
-          (b.username || "").toLowerCase() === q
+          b.displayName.toLowerCase() === q || (b.username || "").toLowerCase() === q
             ? 2
             : b.displayName.toLowerCase().startsWith(q) ||
                 (b.username || "").toLowerCase().startsWith(q)
@@ -1489,9 +1807,9 @@ export type AdminAccountSourceKind =
   | "activation";
 
 export interface AdminRawAccountRecord {
-  recordKey: string; // Unique key for React list & deletion
-  userId: string; // Matching chat userId (e.g. web_bugz, usr_xxx, pub_xxx)
-  rawId: string; // Raw identifier inside the source file (usernameLower, deviceId, profile key, publicId)
+  recordKey: string;
+  userId: string;
+  rawId: string;
   displayName: string;
   canonicalGroup: string;
   mascot: string;
@@ -1501,7 +1819,6 @@ export interface AdminRawAccountRecord {
   lastActiveAt: number;
   isDuplicate: boolean;
   duplicateCount: number;
-  /** True for the single highest-priority record in a duplicate group */
   isPrimaryInGroup: boolean;
   detailNote?: string;
 }
@@ -1518,215 +1835,160 @@ function adminRecordRank(r: AdminRawAccountRecord): number {
   return score;
 }
 
-/**
- * Fetches EVERY individual raw account across ALL Gist files (un-collapsed) so
- * Admin can inspect, spot duplicates (like Bugz x3, Rabbit x3, Kyle x2), and
- * permanently delete any redundant account or clean all duplicates in 1 tap.
- */
 export async function fetchAllRawAccountsForAdmin(
   force = true
 ): Promise<{ ok: boolean; records: AdminRawAccountRecord[]; error?: string }> {
-  const isAdmin =
-    typeof window !== "undefined" && localStorage.getItem("rabtv_is_admin") === "true";
-  if (!isAdmin) {
+  if (!isCurrentUserAdmin()) {
     return { ok: false, records: [], error: "Admin access required." };
   }
-
-  const { pat, gistId } = getGistCredentials();
-  if (!pat || !gistId) {
+  if (!isGistConfigured()) {
     return { ok: false, records: [], error: "GitHub Gist credentials missing." };
   }
 
-  const rawList: Omit<AdminRawAccountRecord, "isDuplicate" | "duplicateCount" | "isPrimaryInGroup">[] = [];
+  const rawList: Omit<
+    AdminRawAccountRecord,
+    "isDuplicate" | "duplicateCount" | "isPrimaryInGroup"
+  >[] = [];
   const now = Date.now();
 
-  // 1. Web Login Accounts (`web_users_vault.json`)
-  try {
-    const webUsers = await fetchPublicWebDirectoryUsers(force);
-    for (const wu of webUsers) {
+  const [webUsers, netRes, commRaw, refRaw, trialsRaw, reqRaw] = await Promise.all([
+    fetchPublicWebDirectoryUsers(force).catch(() => []),
+    readCloudChatNetworkDoc(force).catch(() => ({ ok: false, cloudDoc: emptyNetworkDoc() })),
+    readGistJsonFile<any>("community_profiles.json", null, {
+      bucket: "community",
+      force,
+    }).catch(() => null),
+    readGistJsonFile<any>("referrals.json", null, { force }).catch(() => null),
+    readGistJsonFile<any>("trial_devices.json", [], { force }).catch(() => []),
+    readGistJsonFile<any>("activation_requests.json", [], { force }).catch(() => []),
+  ]);
+
+  const deletedSet = new Set<string>(netRes.cloudDoc.deletedIds || []);
+
+  for (const wu of webUsers) {
+    rawList.push({
+      recordKey: `web:${wu.userId}`,
+      userId: wu.userId,
+      rawId: wu.username.toLowerCase(),
+      displayName: wu.username,
+      canonicalGroup: canonicalNameGroupKey(wu.username) || wu.userId,
+      mascot: "🌐",
+      sourceKind: "web",
+      sourceFile: "web_users_vault.json",
+      platformLabel: wu.platformLabel || "Web Browser",
+      lastActiveAt: wu.lastSeenAt || now,
+      detailNote: "Encrypted Web Login Account",
+    });
+  }
+
+  for (const u of Object.values(netRes.cloudDoc.users || {})) {
+    if (!u?.userId) continue;
+    rawList.push({
+      recordKey: `msg:${u.userId}`,
+      userId: u.userId,
+      rawId: u.userId,
+      displayName: u.displayName || "Member",
+      canonicalGroup: canonicalNameGroupKey(u.username || u.displayName) || u.userId,
+      mascot: u.mascot || "🐰",
+      sourceKind: "messenger",
+      sourceFile: CHAT_GIST_FILE,
+      platformLabel: u.platformLabel || "Rabbit Messenger",
+      lastActiveAt: u.lastActiveAt || 0,
+      detailNote: u.underageRemoved
+        ? "Underage Chat Removed"
+        : u.chatBanned
+          ? "Chat Banned"
+          : u.bio || "Messenger Profile",
+    });
+  }
+
+  const commEntries: [string, any][] =
+    commRaw?.profiles && typeof commRaw.profiles === "object"
+      ? Object.entries(commRaw.profiles)
+      : Array.isArray(commRaw)
+        ? commRaw.map((x: any, idx: number) => [String(x?.publicId || x?.id || idx), x])
+        : [];
+  for (const [k, p] of commEntries) {
+    const pid = String(p?.publicId || p?.id || k || "").trim();
+    const handle = String(p?.handle || p?.publicHandle || p?.name || "").trim();
+    if (!pid || !handle || deletedSet.has(pid)) continue;
+    rawList.push({
+      recordKey: `club:community_profiles.json:${pid}`,
+      userId: pid,
+      rawId: k,
+      displayName: handle,
+      canonicalGroup: canonicalNameGroupKey(handle) || pid,
+      mascot: String(p?.mascot || "🎬"),
+      sourceKind: "movie_club",
+      sourceFile: "community_profiles.json",
+      platformLabel: "Movie Club",
+      lastActiveAt: Number(p?.updatedAt || p?.lastActiveAt || 0),
+      detailNote: p?.bio ? String(p.bio).slice(0, 60) : "Movie Club Public Profile",
+    });
+  }
+
+  for (const [refCode, p] of Object.entries((refRaw?.profiles || {}) as Record<string, any>)) {
+    const devId = String(p?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
+    const name = String(p?.name || "").trim();
+    if (!name) continue;
+    const uid = p?.webUsername
+      ? `web_${String(p.webUsername).toLowerCase().replace(/[^a-z0-9._-]/g, "")}`
+      : `usr_${devId || refCode}`;
+    if (deletedSet.has(uid)) continue;
+    const refCount = (refRaw?.referrals || []).filter(
+      (r: any) => String(r?.referrerCode || "").toUpperCase() === refCode.toUpperCase()
+    ).length;
+    rawList.push({
+      recordKey: `ref:${refCode}`,
+      userId: uid,
+      rawId: refCode,
+      displayName: name,
+      canonicalGroup: canonicalNameGroupKey(name) || uid,
+      mascot: p?.isAdminAccount ? "👑" : "🐰",
+      sourceKind: "referral",
+      sourceFile: "referrals.json",
+      platformLabel: p?.platformLabel || "Referral Profile",
+      lastActiveAt: Number(p?.lastSyncedAt || p?.createdAt || 0),
+      detailNote: `Code: ${refCode} • ${refCount} referral(s)`,
+    });
+  }
+
+  for (const [fn, kind, parsed] of [
+    ["trial_devices.json", "trial" as const, trialsRaw],
+    ["activation_requests.json", "activation" as const, reqRaw],
+  ] as const) {
+    const arr: any[] = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.records)
+        ? parsed.records
+        : Array.isArray(parsed?.threads)
+          ? parsed.threads
+          : [];
+    for (let idx = 0; idx < arr.length; idx++) {
+      const item = arr[idx];
+      const devId = String(item?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
+      const name = String(item?.name || item?.requesterName || "").trim();
+      if (!devId || !name) continue;
+      const uid = `usr_${devId}`;
+      if (deletedSet.has(uid)) continue;
       rawList.push({
-        recordKey: `web:${wu.userId}`,
-        userId: wu.userId,
-        rawId: wu.username.toLowerCase(),
-        displayName: wu.username,
-        canonicalGroup: canonicalNameGroupKey(wu.username) || wu.userId,
-        mascot: "🌐",
-        sourceKind: "web",
-        sourceFile: "web_users_vault.json",
-        platformLabel: wu.platformLabel || "Web Browser",
-        lastActiveAt: wu.lastSeenAt || now,
-        detailNote: "Encrypted Web Login Account",
+        recordKey: `${kind}:${item?.id || item?.recordId || devId}:${idx}`,
+        userId: uid,
+        rawId: String(item?.id || item?.recordId || devId),
+        displayName: name,
+        canonicalGroup: canonicalNameGroupKey(name) || uid,
+        mascot: "🐰",
+        sourceKind: kind,
+        sourceFile: fn,
+        platformLabel: kind === "trial" ? "Trial Device" : "Activation Request",
+        lastActiveAt: Number(
+          item?.updatedAt || item?.lastSeenAt || item?.startedAt || item?.requestedAt || 0
+        ),
+        detailNote: `Device: ${devId.slice(0, 14)}${item?.age ? ` • Age ${item.age}` : ""}`,
       });
     }
-  } catch {
-    // non-fatal
   }
 
-  // 2. Fetch full Gist snapshot for all remaining account files
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 12_000);
-  try {
-    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${pat}`,
-        Accept: "application/vnd.github+json",
-      },
-      cache: "no-store",
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      return { ok: false, records: [], error: `GitHub Gist HTTP ${res.status}` };
-    }
-
-    const gist = await res.json();
-    const files = (gist?.files || {}) as Record<string, { content?: string }>;
-
-    // 2A. Messenger Users (`user_chats_network.json`)
-    let deletedSet = new Set<string>();
-    if (files[CHAT_GIST_FILE]?.content) {
-      try {
-        const net = JSON.parse(files[CHAT_GIST_FILE].content) as UserChatNetworkDoc;
-        deletedSet = new Set(net.deletedIds || []);
-        for (const u of Object.values(net.users || {})) {
-          if (!u?.userId) continue;
-          rawList.push({
-            recordKey: `msg:${u.userId}`,
-            userId: u.userId,
-            rawId: u.userId,
-            displayName: u.displayName || "Member",
-            canonicalGroup: canonicalNameGroupKey(u.username || u.displayName) || u.userId,
-            mascot: u.mascot || "🐰",
-            sourceKind: "messenger",
-            sourceFile: CHAT_GIST_FILE,
-            platformLabel: u.platformLabel || "Rabbit Messenger",
-            lastActiveAt: u.lastActiveAt || 0,
-            detailNote: u.bio || (u.chatBanned ? "Chat Banned" : "Messenger Profile"),
-          });
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    // 2B. Movie Club / Community Profiles
-    for (const [fname, fobj] of Object.entries(files)) {
-      const fl = fname.toLowerCase();
-      if (!fobj?.content || (!fl.includes("community") && !fl.includes("club"))) continue;
-      try {
-        const parsed = JSON.parse(fobj.content);
-        const entries: [string, any][] =
-          parsed?.profiles && typeof parsed.profiles === "object"
-            ? Object.entries(parsed.profiles)
-            : Array.isArray(parsed)
-              ? parsed.map((x: any, idx: number) => [String(x?.publicId || x?.id || idx), x])
-              : [];
-        for (const [k, p] of entries) {
-          const pid = String(p?.publicId || p?.id || k || "").trim();
-          const handle = String(p?.handle || p?.publicHandle || p?.name || "").trim();
-          if (!pid || !handle || deletedSet.has(pid)) continue;
-          rawList.push({
-            recordKey: `club:${fname}:${pid}`,
-            userId: pid,
-            rawId: k,
-            displayName: handle,
-            canonicalGroup: canonicalNameGroupKey(handle) || pid,
-            mascot: String(p?.mascot || "🎬"),
-            sourceKind: "movie_club",
-            sourceFile: fname,
-            platformLabel: "Movie Club",
-            lastActiveAt: Number(p?.updatedAt || p?.lastActiveAt || 0),
-            detailNote: p?.bio ? String(p.bio).slice(0, 60) : "Movie Club Public Profile",
-          });
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    // 2C. Referrals Profiles (`referrals.json`)
-    if (files["referrals.json"]?.content) {
-      try {
-        const refData = JSON.parse(files["referrals.json"].content);
-        for (const [refCode, p] of Object.entries((refData?.profiles || {}) as Record<string, any>)) {
-          const devId = String(p?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
-          const name = String(p?.name || "").trim();
-          if (!name) continue;
-          const uid = p?.webUsername
-            ? `web_${String(p.webUsername).toLowerCase().replace(/[^a-z0-9._-]/g, "")}`
-            : `usr_${devId || refCode}`;
-          if (deletedSet.has(uid)) continue;
-          const refCount = (refData?.referrals || []).filter(
-            (r: any) => String(r?.referrerCode || "").toUpperCase() === refCode.toUpperCase()
-          ).length;
-          rawList.push({
-            recordKey: `ref:${refCode}`,
-            userId: uid,
-            rawId: refCode,
-            displayName: name,
-            canonicalGroup: canonicalNameGroupKey(name) || uid,
-            mascot: p?.isAdminAccount ? "👑" : "🐰",
-            sourceKind: "referral",
-            sourceFile: "referrals.json",
-            platformLabel: p?.platformLabel || "Referral Profile",
-            lastActiveAt: Number(p?.lastSyncedAt || p?.createdAt || 0),
-            detailNote: `Code: ${refCode} • ${refCount} referral(s)`,
-          });
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    // 2D. Trials (`trial_devices.json`) & Activations (`activation_requests.json`)
-    for (const [fn, kind] of [
-      ["trial_devices.json", "trial"] as const,
-      ["activation_requests.json", "activation"] as const,
-    ]) {
-      if (!files[fn]?.content) continue;
-      try {
-        const parsed = JSON.parse(files[fn].content);
-        const arr: any[] = Array.isArray(parsed)
-          ? parsed
-          : Array.isArray(parsed?.records)
-            ? parsed.records
-            : Array.isArray(parsed?.threads)
-              ? parsed.threads
-              : [];
-        for (let idx = 0; idx < arr.length; idx++) {
-          const item = arr[idx];
-          const devId = String(item?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
-          const name = String(item?.name || item?.requesterName || "").trim();
-          if (!devId || !name) continue;
-          const uid = `usr_${devId}`;
-          if (deletedSet.has(uid)) continue;
-          rawList.push({
-            recordKey: `${kind}:${item?.id || item?.recordId || devId}:${idx}`,
-            userId: uid,
-            rawId: String(item?.id || item?.recordId || devId),
-            displayName: name,
-            canonicalGroup: canonicalNameGroupKey(name) || uid,
-            mascot: "🐰",
-            sourceKind: kind,
-            sourceFile: fn,
-            platformLabel: kind === "trial" ? "Trial Device" : "Activation Request",
-            lastActiveAt: Number(
-              item?.updatedAt || item?.lastSeenAt || item?.startedAt || item?.requestedAt || 0
-            ),
-            detailNote: `Device: ${devId.slice(0, 14)}${item?.age ? ` • Age ${item.age}` : ""}`,
-          });
-        }
-      } catch {
-        // ignore
-      }
-    }
-  } catch {
-    return { ok: false, records: [], error: "Network error loading accounts." };
-  } finally {
-    window.clearTimeout(timer);
-  }
-
-  // Group by canonicalGroup to tag duplicates & identify the primary record in each group
   const groups = new Map<string, typeof rawList>();
   for (const r of rawList) {
     const list = groups.get(r.canonicalGroup) || [];
@@ -1753,7 +2015,6 @@ export async function fetchAllRawAccountsForAdmin(
     });
   }
 
-  // Sort: Duplicates first (grouped together), then newest activity
   finalRecords.sort((a, b) => {
     if (a.isDuplicate !== b.isDuplicate) return a.isDuplicate ? -1 : 1;
     if (a.canonicalGroup !== b.canonicalGroup) {
@@ -1766,34 +2027,23 @@ export async function fetchAllRawAccountsForAdmin(
   return { ok: true, records: finalRecords };
 }
 
-/**
- * Permanently deletes one or more redundant accounts across their exact source
- * Gist files AND tombstones their IDs in `user_chats_network.json` so they can
- * never reappear in Messenger, Friends search, or directory lists!
- */
 export async function adminDeleteAccountRecords(
   records: AdminRawAccountRecord[]
 ): Promise<{ ok: boolean; deletedCount: number; touchedFiles: string[]; error?: string }> {
-  const isAdmin =
-    typeof window !== "undefined" && localStorage.getItem("rabtv_is_admin") === "true";
-  if (!isAdmin) {
+  if (!isCurrentUserAdmin()) {
     return { ok: false, deletedCount: 0, touchedFiles: [], error: "Admin access required." };
   }
   if (!records || records.length === 0) {
     return { ok: true, deletedCount: 0, touchedFiles: [] };
   }
-
-  const { pat, gistId } = getGistCredentials();
-  if (!pat || !gistId) {
+  if (!isGistConfigured()) {
     return { ok: false, deletedCount: 0, touchedFiles: [], error: "Gist credentials missing." };
   }
 
   const touchedFiles = new Set<string>();
   let deletedCount = 0;
 
-  // 1. Delete any selected Web Login accounts from encrypted `web_users_vault.json`
-  const webRecords = records.filter((r) => r.sourceKind === "web");
-  for (const wr of webRecords) {
+  for (const wr of records.filter((r) => r.sourceKind === "web")) {
     const res = await adminDeleteWebAccountInApp(wr.rawId || wr.displayName);
     if (res.ok && res.deleted) {
       deletedCount++;
@@ -1801,158 +2051,98 @@ export async function adminDeleteAccountRecords(
     }
   }
 
-  // 2. Read current Gist snapshot & prepare one atomic multi-file PATCH
-  const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${pat}`,
-      Accept: "application/vnd.github+json",
-    },
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    return { ok: false, deletedCount, touchedFiles: Array.from(touchedFiles), error: `Gist read HTTP ${res.status}` };
-  }
-  const gist = await res.json();
-  const files = (gist?.files || {}) as Record<string, { content?: string }>;
-  const patchPayload: Record<string, { content: string }> = {};
+  return runSerializedGistTransaction(async () => {
+    const idsToRemove = new Set(records.map((r) => r.userId).filter(Boolean));
+    const netCloud = (await readCloudChatNetworkDoc(true)).cloudDoc;
+    const tombstoneSet = new Set(netCloud.deletedIds || []);
 
-  // 2A. Update `user_chats_network.json` (remove users, threads, buddy refs & add tombstones)
-  let netDoc: UserChatNetworkDoc = emptyNetworkDoc();
-  if (files[CHAT_GIST_FILE]?.content) {
-    try {
-      const parsed = JSON.parse(files[CHAT_GIST_FILE].content);
-      netDoc = {
-        v: 1,
-        updatedAt: Date.now(),
-        users: parsed?.users || {},
-        threads: parsed?.threads || {},
-        deletedIds: Array.isArray(parsed?.deletedIds) ? parsed.deletedIds : [],
-      };
-    } catch {
-      netDoc = emptyNetworkDoc();
-    }
-  }
-
-  const idsToRemove = new Set(records.map((r) => r.userId).filter(Boolean));
-  const tombstoneSet = new Set(netDoc.deletedIds || []);
-
-  for (const uid of idsToRemove) {
-    tombstoneSet.add(uid);
-    if (netDoc.users[uid]) {
-      delete netDoc.users[uid];
-      if (records.some((r) => r.sourceKind === "messenger" && r.userId === uid)) {
-        deletedCount++;
+    for (const uid of idsToRemove) {
+      tombstoneSet.add(uid);
+      if (netCloud.users[uid]) {
+        delete netCloud.users[uid];
+        if (records.some((r) => r.sourceKind === "messenger" && r.userId === uid)) {
+          deletedCount++;
+        }
       }
     }
-  }
-  for (const u of Object.values(netDoc.users)) {
-    if (u.buddies?.length) u.buddies = u.buddies.filter((id) => !idsToRemove.has(id));
-    if (u.blockedIds?.length) u.blockedIds = u.blockedIds.filter((id) => !idsToRemove.has(id));
-  }
-  for (const [tid, t] of Object.entries(netDoc.threads)) {
-    if (t.participants?.some((p) => idsToRemove.has(p))) {
-      delete netDoc.threads[tid];
+    for (const u of Object.values(netCloud.users)) {
+      if (u.buddies?.length) u.buddies = u.buddies.filter((id) => !idsToRemove.has(id));
+      if (u.blockedIds?.length) u.blockedIds = u.blockedIds.filter((id) => !idsToRemove.has(id));
     }
-  }
-  netDoc.deletedIds = Array.from(tombstoneSet).slice(-1000);
-  netDoc.updatedAt = Date.now();
-  patchPayload[CHAT_GIST_FILE] = { content: JSON.stringify(netDoc) };
-  touchedFiles.add(CHAT_GIST_FILE);
+    netCloud.relayQueue = (netCloud.relayQueue || []).filter(
+      (e) => !idsToRemove.has(e.toUserId) && !idsToRemove.has(e.message.senderId)
+    );
+    netCloud.deletedIds = Array.from(tombstoneSet).slice(-1000);
+    await writeCloudChatNetworkDoc(netCloud);
+    touchedFiles.add(CHAT_GIST_FILE);
 
-  // 2B. Delete from Movie Club / Community files
-  const clubRecordsByFile = new Map<string, AdminRawAccountRecord[]>();
-  for (const r of records.filter((x) => x.sourceKind === "movie_club")) {
-    const arr = clubRecordsByFile.get(r.sourceFile) || [];
-    arr.push(r);
-    clubRecordsByFile.set(r.sourceFile, arr);
-  }
-  for (const [fname, recs] of clubRecordsByFile.entries()) {
-    if (!files[fname]?.content) continue;
-    try {
-      const parsed = JSON.parse(files[fname].content);
-      const rawIds = new Set(recs.map((x) => x.rawId));
-      const userIds = new Set(recs.map((x) => x.userId));
-      let changed = false;
-      if (parsed?.profiles && typeof parsed.profiles === "object") {
-        for (const k of Object.keys(parsed.profiles)) {
-          const p = parsed.profiles[k];
-          if (rawIds.has(k) || userIds.has(String(p?.publicId || p?.id || ""))) {
-            delete parsed.profiles[k];
+    const clubRecs = records.filter((r) => r.sourceKind === "movie_club");
+    if (clubRecs.length > 0) {
+      const parsed = await readGistJsonFile<any>("community_profiles.json", null, {
+        bucket: "community",
+        force: true,
+      });
+      if (Array.isArray(parsed)) {
+        const userIds = new Set(clubRecs.map((x) => x.userId));
+        const filtered = parsed.filter(
+          (p: any) => !userIds.has(String(p?.publicId || p?.id || ""))
+        );
+        if (filtered.length !== parsed.length) {
+          await patchGistFilesSerialized(
+            { "community_profiles.json": { content: JSON.stringify(filtered, null, 2) } },
+            { bucket: "community" }
+          );
+          deletedCount += parsed.length - filtered.length;
+          touchedFiles.add("community_profiles.json");
+        }
+      }
+    }
+
+    const refRecs = records.filter((r) => r.sourceKind === "referral");
+    if (refRecs.length > 0) {
+      const refData = await readGistJsonFile<any>("referrals.json", null, { force: true });
+      if (refData?.profiles) {
+        let changed = false;
+        for (const rr of refRecs) {
+          const code = rr.rawId;
+          const hasConfirmed = (refData.referrals || []).some(
+            (e: any) =>
+              String(e?.referrerCode || "").toUpperCase() === code.toUpperCase() &&
+              e?.status === "confirmed_paid"
+          );
+          if (!hasConfirmed && refData.profiles?.[code]) {
+            delete refData.profiles[code];
             changed = true;
             deletedCount++;
           }
         }
-      } else if (Array.isArray(parsed)) {
-        const before = parsed.length;
-        const filtered = parsed.filter(
-          (p: any) => !userIds.has(String(p?.publicId || p?.id || ""))
-        );
-        if (filtered.length !== before) {
-          patchPayload[fname] = { content: JSON.stringify(filtered, null, 2) };
-          touchedFiles.add(fname);
-          deletedCount += before - filtered.length;
-          continue;
+        if (changed) {
+          refData.updatedAt = Date.now();
+          await patchGistFilesSerialized({
+            "referrals.json": { content: JSON.stringify(refData, null, 2) },
+          });
+          touchedFiles.add("referrals.json");
         }
       }
-      if (changed) {
-        patchPayload[fname] = { content: JSON.stringify(parsed, null, 2) };
-        touchedFiles.add(fname);
-      }
-    } catch {
-      // ignore
     }
-  }
 
-  // 2C. Delete orphan/redundant referral profiles ONLY if they have 0 confirmed referrals!
-  const refRecs = records.filter((r) => r.sourceKind === "referral");
-  if (refRecs.length > 0 && files["referrals.json"]?.content) {
-    try {
-      const refData = JSON.parse(files["referrals.json"].content);
-      let changed = false;
-      for (const rr of refRecs) {
-        const code = rr.rawId;
-        const hasConfirmed = (refData.referrals || []).some(
-          (e: any) =>
-            String(e?.referrerCode || "").toUpperCase() === code.toUpperCase() &&
-            e?.status === "confirmed_paid"
-        );
-        if (!hasConfirmed && refData.profiles?.[code]) {
-          delete refData.profiles[code];
-          changed = true;
-          deletedCount++;
-        }
-      }
-      if (changed) {
-        refData.updatedAt = Date.now();
-        patchPayload["referrals.json"] = { content: JSON.stringify(refData, null, 2) };
-        touchedFiles.add("referrals.json");
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  // 2D. Delete redundant Trial & Activation records
-  for (const [fn, kind] of [
-    ["trial_devices.json", "trial"] as const,
-    ["activation_requests.json", "activation"] as const,
-  ]) {
-    const subRecs = records.filter((r) => r.sourceKind === kind);
-    if (subRecs.length === 0 || !files[fn]?.content) continue;
-    try {
-      const parsed = JSON.parse(files[fn].content);
+    for (const [fn, kind] of [
+      ["trial_devices.json", "trial"] as const,
+      ["activation_requests.json", "activation"] as const,
+    ]) {
+      const subRecs = records.filter((r) => r.sourceKind === kind);
+      if (subRecs.length === 0) continue;
+      const parsed = await readGistJsonFile<any>(fn, null, { force: true });
+      if (!parsed) continue;
       const targetRawIds = new Set(subRecs.map((x) => x.rawId));
       const targetDevIds = new Set(
         subRecs.map((x) => x.userId.replace(/^usr_/, "")).filter(Boolean)
       );
-
       const shouldRemove = (item: any) => {
         const rid = String(item?.id || item?.recordId || "");
         const did = String(item?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28);
         return (rid && targetRawIds.has(rid)) || (did && targetDevIds.has(did));
       };
-
       let removedHere = 0;
       if (Array.isArray(parsed)) {
         const next = parsed.filter((item) => {
@@ -1963,81 +2153,26 @@ export async function adminDeleteAccountRecords(
           return true;
         });
         if (removedHere > 0) {
-          patchPayload[fn] = { content: JSON.stringify(next, null, 2) };
-          touchedFiles.add(fn);
-          deletedCount += removedHere;
-        }
-      } else if (Array.isArray(parsed?.records)) {
-        parsed.records = parsed.records.filter((item: any) => {
-          if (shouldRemove(item)) {
-            removedHere++;
-            return false;
-          }
-          return true;
-        });
-        if (removedHere > 0) {
-          patchPayload[fn] = { content: JSON.stringify(parsed, null, 2) };
-          touchedFiles.add(fn);
-          deletedCount += removedHere;
-        }
-      } else if (Array.isArray(parsed?.threads)) {
-        parsed.threads = parsed.threads.filter((item: any) => {
-          if (shouldRemove(item)) {
-            removedHere++;
-            return false;
-          }
-          return true;
-        });
-        if (removedHere > 0) {
-          patchPayload[fn] = { content: JSON.stringify(parsed, null, 2) };
+          await patchGistFilesSerialized({ [fn]: { content: JSON.stringify(next, null, 2) } });
           touchedFiles.add(fn);
           deletedCount += removedHere;
         }
       }
-    } catch {
-      // ignore
     }
-  }
 
-  // 3. Commit atomic multi-file PATCH to GitHub Gist
-  const patchRes = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-    method: "PATCH",
-    headers: {
-      Authorization: `Bearer ${pat}`,
-      Accept: "application/vnd.github+json",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ files: patchPayload }),
-  });
+    cachedDoc = null;
+    cachedGlobalDirectory = [];
+    cachedGlobalDirectoryAt = 0;
+    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
 
-  if (!patchRes.ok) {
     return {
-      ok: false,
-      deletedCount,
+      ok: true,
+      deletedCount: Math.max(deletedCount, records.length),
       touchedFiles: Array.from(touchedFiles),
-      error: `Failed to save deletions (HTTP ${patchRes.status}).`,
     };
-  }
-
-  cachedDoc = netDoc;
-  cachedFetchedAt = Date.now();
-  cachedEtag = patchRes.headers.get("ETag");
-  cachedGlobalDirectory = [];
-  cachedGlobalDirectoryAt = 0;
-  window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
-
-  return {
-    ok: true,
-    deletedCount: Math.max(deletedCount, records.length),
-    touchedFiles: Array.from(touchedFiles),
-  };
+  });
 }
 
-/**
- * 1-Tap Admin Auto-Cleanup: keeps the single highest-priority primary record for
- * every duplicate username (e.g. keeps primary `Bugz`, `Rabbit`, `Kyle`) and
- * permanently deletes all redundant duplicates across the Gist!
- */
 export async function adminPurgeAllRedundantDuplicates(): Promise<{
   ok: boolean;
   removedCount: number;
