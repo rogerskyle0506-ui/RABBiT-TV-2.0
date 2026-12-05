@@ -1,8 +1,8 @@
 // src/lib/gist-client.ts
 /**
- * ============================================================================
+ * ===========================================================================
  * RABBiT TV — SELF-PROVISIONING UNLIMITED MULTI-GIST ENGINE (gist-client.ts v4)
- * ============================================================================
+ * ===========================================================================
  * Solves GitHub's 1 MB Gist truncation limit PERMANENTLY with ZERO manual Gist
  * creation or extra GitHub Secrets required ever again:
  *
