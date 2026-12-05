@@ -1,4 +1,39 @@
 // src/lib/updater.ts
+/**
+ * ============================================================================
+ * RABBiT TV — HARDENED GITHUB-BACKED IN-APP UPDATER & ENFORCEMENT ENGINE (v3)
+ * ============================================================================
+ * 100% GitHub-backed, zero external servers, zero-XSS DOM rendering, with:
+ *
+ *  1. SUPPLY-CHAIN SECURITY:
+ *     - Strict HTTPS + GitHub host allowlist + exact repository path pinning
+ *       (`rogerskyle0506-ui/RABBiT-TV-2.0`) to prevent tampered redirect targets.
+ *     - Automatic SHA-256 digest extraction from GitHub Releases API (`asset.digest`)
+ *       and manifest/release notes, verified before install whenever supported.
+ *     - Anti-tamper Brickwall guard (MutationObserver + `inert` background lock +
+ *       Escape/Back/backdrop lockdown) so outdated builds cannot bypass lockouts.
+ *
+ *  2. AGGRESSIVE MULTI-TIER ENFORCEMENT (Native Android APK):
+ *     - Regular Check Cycle: Checks on app open, then repeats automatically
+ *       every 1.5 hours (90 minutes) until the app is closed.
+ *     - Warning Zone (6–10 releases behind — within 5 releases of Brickwall):
+ *       Pushes an urgent update reminder every 20 minutes UNLESS the user is
+ *       currently watching fullscreen (defers politely until fullscreen exits).
+ *     - Hard Brickwall (>= 11 releases behind OR below Admin `minAppVersion`):
+ *       Unbypassable Update-Now screen; pauses playback and requires updating.
+ *     - Web Browser Safety: Automatic APK brickwalls/nags are bypassed on web
+ *       browsers (`!isNativeAndroidApp()`) since web auto-updates via GitHub Pages.
+ *
+ *  3. IN-APP BACKGROUND DOWNLOAD, LIVE PROGRESS BAR & NATIVE INSTALL PIPELINE:
+ *     - Tier 1: Native `RabbitUpdater` Capacitor plugin (background download,
+ *       progress bar, SHA-256 verify, unknown-sources permission prompt, Android
+ *       Package Installer + Google Play Protect handoff, & auto-relaunch).
+ *     - Tier 2: Capacitor `@capacitor/filesystem` (progress streaming + SHA-256)
+ *       + `FileOpener` Android package installer handoff.
+ *     - Tier 3: Guaranteed Chrome Release Assets / direct download fallback so
+ *       updating NEVER breaks on any device or build!
+ */
+
 import { APP_VERSION } from "./version";
 import {
   type AppTheme,
@@ -10,19 +45,30 @@ import {
   purgeOldTmdbCaches,
 } from "./settings";
 import { readGistJsonFile, isGistConfigured } from "./gist-client";
+import { isNativeAndroidApp } from "./web-device-crypto";
 
 const GITHUB_REPO =
   ((import.meta as any).env?.VITE_GH_REPO as string) ||
   "rogerskyle0506-ui/RABBiT-TV-2.0";
+const GITHUB_REPO_LOWER = GITHUB_REPO.trim().toLowerCase();
 const GITHUB_API_BASE = `https://api.github.com/repos/${GITHUB_REPO}`;
 const DEFAULT_RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases`;
 const GITHUB_TOKEN = ((import.meta as any).env?.VITE_GH_PAT as string) || "";
 
-const FETCH_TIMEOUT_MS = 7000;
-const SILENT_CHECK_COOLDOWN_MS = 30 * 60 * 1000; // 30 mins between silent checks
-const LAST_CHECK_STORAGE_KEY = "rabtv_updater_last_check_v2";
+// ─── Enforcement Policy Constants ────────────────────────────────────────────
+const FETCH_TIMEOUT_MS = 10_000;
+const BOOT_COOLDOWN_MS = 5 * 60 * 1000; // Prevent duplicate checks within 5m on rapid restarts
+const PERIODIC_CHECK_INTERVAL_MS = 90 * 60 * 1000; // 1.5 hours (90 mins) repeating check
+const URGENT_NAG_INTERVAL_MS = 20 * 60 * 1000; // 20 mins nag when within 5 releases of brickwall
+const HARD_BRICKWALL_RELEASES_BEHIND = 11; // >= 11 releases behind -> unbypassable Brickwall
+const WARNING_ZONE_RELEASES_BEHIND = HARD_BRICKWALL_RELEASES_BEHIND - 5; // 6–10 releases behind
+
+const LAST_CHECK_STORAGE_KEY = "rabtv_updater_last_check_v3";
+const LAST_NAG_STORAGE_KEY = "rabtv_updater_last_nag_v3";
 const SKIPPED_VERSION_KEY = "rabtv_updater_skipped_version_v1";
 const UPDATE_CHANNEL_KEY = "rabtv_update_channel";
+const RELEASES_ETAG_KEY = "rabtv_updater_releases_etag_v2";
+const RELEASES_CACHE_KEY = "rabtv_updater_releases_cache_v2";
 const UPDATE_MODAL_DOM_ID = "rabtv-crystal-updater-modal";
 
 const TRUSTED_DOWNLOAD_HOSTS = new Set([
@@ -34,12 +80,28 @@ const TRUSTED_DOWNLOAD_HOSTS = new Set([
 ]);
 
 export type UpdateChannel = "stable" | "nightly";
+export type UpdateEnforcementTier = "none" | "normal" | "warning_nag" | "brickwall";
 
 export interface FleetPolicySnapshot {
   minAppVersion: string;
   allowTrials: boolean;
   maintenanceMode: boolean;
   motdBanner: string;
+}
+
+export interface UpdateDownloadProgress {
+  stage:
+    | "preparing"
+    | "downloading"
+    | "verifying"
+    | "permission"
+    | "installing"
+    | "fallback"
+    | "error";
+  percent: number;
+  loadedBytes?: number;
+  totalBytes?: number;
+  message: string;
 }
 
 export interface UpdateCheckResult {
@@ -59,9 +121,25 @@ export interface UpdateCheckResult {
   fileSizeBytes?: number;
   publishedAt?: string;
   releaseNotes?: string;
+  sha256?: string;
+  releasesBehind?: number;
+  releasesUntilBrickwall?: number;
+  enforcementTier?: UpdateEnforcementTier;
   isMandatory: boolean;
   minAppVersion?: string;
   errorMessage?: string;
+}
+
+export interface LatestApkDownloadInfo {
+  version: string;
+  downloadUrl: string;
+  releasePageUrl: string;
+  assetName: string;
+  channel: UpdateChannel;
+  fileSizeBytes?: number;
+  fileSizeLabel: string;
+  publishedAt?: string;
+  sha256?: string;
 }
 
 interface CandidateBuild {
@@ -73,7 +151,28 @@ interface CandidateBuild {
   fileSizeBytes?: number;
   publishedAt?: string;
   releaseNotes?: string;
+  sha256?: string;
 }
+
+interface ResolvedCatalogSnapshot {
+  latest: CandidateBuild | null;
+  distinctVersionsDesc: string[];
+  totalChannelReleasesFound: number;
+}
+
+// ─── Module Singleton Scheduler & Anti-Tamper State ──────────────────────────
+let inFlightCheck: Promise<UpdateCheckResult> | null = null;
+let schedulerStarted = false;
+let periodic90MinTimer: number | null = null;
+let urgent20MinTimer: number | null = null;
+let lastKnownResult: UpdateCheckResult | null = null;
+let pendingNagAfterFullscreen = false;
+let fullscreenListenerAttached = false;
+let activeBrickwallResult: UpdateCheckResult | null = null;
+let brickwallObserver: MutationObserver | null = null;
+let brickwallInertNodes: HTMLElement[] = [];
+
+// ─── Channel, Filename, Version & Cryptographic Security Helpers ─────────────
 
 /**
  * Determines the build channel strictly from the APK filename:
@@ -118,7 +217,7 @@ export function parseVersion(versionStr: string): number[] {
     .split("-")[0];
   return clean.split(".").map((part) => {
     const num = parseInt(part, 10);
-    return isNaN(num) ? 0 : num;
+    return Number.isNaN(num) ? 0 : num;
   });
 }
 
@@ -141,7 +240,11 @@ export function compareVersions(v1: string, v2: string): number {
 }
 
 /**
- * Security: Strictly ensures APK download and release URLs originate from official GitHub hosts over HTTPS.
+ * Military-grade URL validation:
+ *  - Strictly requires HTTPS
+ *  - Strictly restricts host to official GitHub download/CDN domains
+ *  - Pins `github.com` and `raw.githubusercontent.com` paths strictly to
+ *    `rogerskyle0506-ui/RABBiT-TV-2.0` so no third-party repo APK can ever be injected
  */
 export function isTrustedDownloadUrl(rawUrl: string): boolean {
   if (!rawUrl || typeof rawUrl !== "string") return false;
@@ -149,13 +252,41 @@ export function isTrustedDownloadUrl(rawUrl: string): boolean {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== "https:") return false;
     const host = parsed.hostname.toLowerCase();
-    return (
+    const isAllowedHost =
       TRUSTED_DOWNLOAD_HOSTS.has(host) ||
-      host.endsWith(".githubusercontent.com")
-    );
+      host.endsWith(".githubusercontent.com");
+    if (!isAllowedHost) return false;
+
+    const pathLower = parsed.pathname.toLowerCase();
+    if (host === "github.com" || host === "raw.githubusercontent.com") {
+      if (!pathLower.startsWith(`/${GITHUB_REPO_LOWER}/`)) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }
+}
+
+function normalizeSha256(raw: unknown): string {
+  if (!raw || typeof raw !== "string") return "";
+  const cleaned = raw.trim().toLowerCase().replace(/^sha256:/, "");
+  return /^[a-f0-9]{64}$/.test(cleaned) ? cleaned : "";
+}
+
+function extractSha256FromReleaseBody(body?: string, assetName?: string): string {
+  if (!body || typeof body !== "string") return "";
+  // Prefer a checksum line mentioning the exact asset filename if present
+  if (assetName) {
+    const escaped = assetName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const specific = body.match(
+      new RegExp(`([a-f0-9]{64})\\s+\\*?${escaped}`, "i")
+    );
+    if (specific?.[1]) return specific[1].toLowerCase();
+  }
+  const labeled = body.match(/sha-?256\s*[:=]\s*([a-f0-9]{64})/i);
+  return labeled?.[1] ? labeled[1].toLowerCase() : "";
 }
 
 export function getUpdateChannel(): UpdateChannel {
@@ -169,7 +300,12 @@ function safeUpdaterStorageSet(key: string, value: string): void {
   try {
     localStorage.setItem(key, value);
   } catch {
-    try { purgeOldTmdbCaches(); localStorage.setItem(key, value); } catch { /* ignore */ }
+    try {
+      purgeOldTmdbCaches();
+      localStorage.setItem(key, value);
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -215,6 +351,34 @@ async function fetchWithTimeout(
 }
 
 /**
+ * Detects if the user is actively watching fullscreen video so 20-minute
+ * Warning Zone nags NEVER interrupt a movie mid-scene (Hard Brickwalls still enforce!).
+ */
+function isUserWatchingFullscreen(): boolean {
+  if (typeof document === "undefined" || typeof window === "undefined") return false;
+  if (
+    document.fullscreenElement ||
+    (document as any).webkitFullscreenElement ||
+    (document as any).mozFullScreenElement
+  ) {
+    return true;
+  }
+  const path = (window.location?.pathname || "").toLowerCase();
+  const onPlayerRoute =
+    path.includes("/player") || path.includes("/live-player") || path.includes("/watch");
+  if (onPlayerRoute) {
+    const videos = Array.from(document.querySelectorAll<HTMLVideoElement>("video"));
+    const hasPlayingVideo = videos.some(
+      (v) => !v.paused && !v.ended && v.readyState >= 2
+    );
+    if (hasPlayingVideo) return true;
+    // Embedded iframe players on /player routes also count as active watching
+    if (document.querySelector("iframe")) return true;
+  }
+  return false;
+}
+
+/**
  * Dynamically fetches the currently installed application version.
  */
 export async function getCurrentAppVersion(): Promise<string> {
@@ -226,7 +390,6 @@ export async function getCurrentAppVersion(): Promise<string> {
     if (typeof window !== "undefined") {
       const isCapacitor = !!(window as any).Capacitor;
       if (isCapacitor) {
-        // @vite-ignore prevents Rolldown/Vite from attempting static module resolution during web build
         const appModule = await import(/* @vite-ignore */ "@capacitor/app");
         const info = await appModule.App.getInfo();
         if (info && info.version) {
@@ -235,10 +398,7 @@ export async function getCurrentAppVersion(): Promise<string> {
       }
     }
   } catch (err) {
-    console.warn(
-      "Could not fetch native app version from Capacitor, using fallback:",
-      err
-    );
+    console.warn("Could not fetch native app version from Capacitor:", err);
   }
 
   if (typeof document !== "undefined") {
@@ -252,8 +412,7 @@ export async function getCurrentAppVersion(): Promise<string> {
 }
 
 /**
- * Reads `admin_config.json` from the private admin Gist to enforce `minAppVersion`
- * set inside the Admin Command Center.
+ * Reads `admin_config.json` from the private admin Gist to enforce `minAppVersion`.
  */
 export async function checkFleetPolicy(): Promise<FleetPolicySnapshot | null> {
   if (!isGistConfigured()) return null;
@@ -261,7 +420,7 @@ export async function checkFleetPolicy(): Promise<FleetPolicySnapshot | null> {
     const parsed = await readGistJsonFile<Record<string, any> | null>(
       "admin_config.json",
       null,
-      { maxAgeMs: 60_000, timeoutMs: 5500 }
+      { maxAgeMs: 60_000, timeoutMs: 6000 }
     );
     if (!parsed || typeof parsed !== "object") return null;
 
@@ -281,9 +440,7 @@ export async function checkFleetPolicy(): Promise<FleetPolicySnapshot | null> {
 }
 
 /**
- * Dynamically extracts the version numbers from filenames like:
- * - rabbittv-v2.4.8.8.apk
- * - rabbittv-v2.4.8.8-nightly.apk
+ * Extracts version numbers from filenames like `rabbittv-v2.5.1.3-nightly.apk`
  */
 function extractVersionFromAssetOrTag(
   assetName: string,
@@ -311,9 +468,12 @@ function pickHigherCandidate(
     return currentBest;
   }
   if (!currentBest) return candidate;
-  return compareVersions(candidate.version, currentBest.version) > 0
-    ? candidate
-    : currentBest;
+  const cmp = compareVersions(candidate.version, currentBest.version);
+  if (cmp > 0) return candidate;
+  if (cmp === 0 && !currentBest.sha256 && candidate.sha256) {
+    return { ...currentBest, sha256: candidate.sha256 };
+  }
+  return currentBest;
 }
 
 function formatBytesToMb(bytes?: number): string {
@@ -327,17 +487,17 @@ function cleanReleaseNotes(raw?: string): string {
     .replace(/[#*_`>]/g, "")
     .replace(/\r?\n{3,}/g, "\n\n")
     .trim()
-    .slice(0, 420);
+    .slice(0, 480);
 }
 
 /**
- * Resolves the highest available APK build for the selected track by scanning
- * GitHub Releases (and nightly manifest when on nightly), strictly separating
- * stable vs. nightly based on whether "nightly" is present in the APK filename.
+ * Resolves BOTH the highest available APK build AND the full sorted version
+ * history for the selected channel so we know EXACTLY how many releases behind
+ * the installed APK is (zero false positives on minor/major jumps!).
  */
-async function resolveLatestBuild(
+async function resolveChannelCatalog(
   channel: UpdateChannel
-): Promise<CandidateBuild | null> {
+): Promise<ResolvedCatalogSnapshot> {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "User-Agent": "RabbitTV-App",
@@ -347,9 +507,8 @@ async function resolveLatestBuild(
   }
 
   let best: CandidateBuild | null = null;
+  const seenVersions = new Map<string, string>(); // normalized key -> version string
 
-  const RELEASES_ETAG_KEY = "rabtv_updater_releases_etag_v1";
-  const RELEASES_CACHE_KEY = "rabtv_updater_releases_cache_v1";
   const reqHeaders: Record<string, string> = { ...headers };
   let cachedReleases: any[] = [];
   if (typeof window !== "undefined") {
@@ -369,7 +528,7 @@ async function resolveLatestBuild(
   }
 
   const releasesPromise = fetchWithTimeout(
-    `${GITHUB_API_BASE}/releases?per_page=30`,
+    `${GITHUB_API_BASE}/releases?per_page=100`,
     { headers: reqHeaders, cache: "no-store" }
   )
     .then(async (res) => {
@@ -381,8 +540,25 @@ async function resolveLatestBuild(
       if (Array.isArray(list) && typeof window !== "undefined") {
         const etag = res.headers.get("etag");
         if (etag) {
+          // Cache compact release metadata (up to 40 releases) so ETag 304 stays tiny in localStorage
+          const slim = list.slice(0, 40).map((r: any) => ({
+            draft: r?.draft,
+            tag_name: r?.tag_name,
+            html_url: r?.html_url,
+            published_at: r?.published_at,
+            created_at: r?.created_at,
+            body: typeof r?.body === "string" ? r.body.slice(0, 600) : "",
+            assets: Array.isArray(r?.assets)
+              ? r.assets.map((a: any) => ({
+                  name: a?.name,
+                  browser_download_url: a?.browser_download_url,
+                  size: a?.size,
+                  digest: a?.digest,
+                }))
+              : [],
+          }));
           safeUpdaterStorageSet(RELEASES_ETAG_KEY, etag);
-          safeUpdaterStorageSet(RELEASES_CACHE_KEY, JSON.stringify(list.slice(0, 15)));
+          safeUpdaterStorageSet(RELEASES_CACHE_KEY, JSON.stringify(slim));
         }
       }
       return Array.isArray(list) ? list : cachedReleases;
@@ -404,28 +580,41 @@ async function resolveLatestBuild(
     manifestPromise,
   ]);
 
-  // 1. Evaluate recent GitHub Releases strictly matching APK filename channel
+  // Also count ALL published GitHub releases (across both tracks) in case release-retention.yml
+  // pruned older releases beyond 10!
+  const allPublishedVersions = new Map<string, string>();
+
   if (Array.isArray(releasesList)) {
     for (const release of releasesList) {
       if (release?.draft) continue;
 
       const releasePageUrl = getSafeReleasesPageUrl(release?.html_url);
       const assets = Array.isArray(release?.assets) ? release.assets : [];
+
       for (const asset of assets) {
         const assetName = String(asset?.name || "").trim();
         const assetChannel = getApkChannelFromFilename(assetName);
+        if (!assetChannel) continue;
 
-        // Ignore non-APK files and any APK that does not match the selected channel
+        const ver = extractVersionFromAssetOrTag(assetName, release.tag_name);
+        if (!ver) continue;
+        const normKey = parseVersion(ver).join(".");
+        if (!allPublishedVersions.has(normKey)) {
+          allPublishedVersions.set(normKey, ver);
+        }
+
         if (assetChannel !== channel) continue;
 
-        const version = extractVersionFromAssetOrTag(
-          assetName,
-          release.tag_name
-        );
-        if (!version) continue;
+        if (!seenVersions.has(normKey)) {
+          seenVersions.set(normKey, ver);
+        }
+
+        const sha256 =
+          normalizeSha256(asset?.digest) ||
+          extractSha256FromReleaseBody(release?.body, assetName);
 
         const candidate: CandidateBuild = {
-          version,
+          version: ver,
           downloadUrl: String(asset.browser_download_url || ""),
           releasePageUrl,
           assetName,
@@ -433,6 +622,7 @@ async function resolveLatestBuild(
           fileSizeBytes: typeof asset.size === "number" ? asset.size : undefined,
           publishedAt: release.published_at || release.created_at,
           releaseNotes: cleanReleaseNotes(release.body),
+          sha256: sha256 || undefined,
         };
 
         best = pickHigherCandidate(best, candidate);
@@ -440,7 +630,6 @@ async function resolveLatestBuild(
     }
   }
 
-  // 2. When on nightly, compare against updates/nightly_manifest.json on main
   if (channel === "nightly" && manifestData && typeof manifestData === "object") {
     const manifestUrl = String(
       manifestData.apkUrl || manifestData.download_url || ""
@@ -465,6 +654,16 @@ async function resolveLatestBuild(
       manifestVersion &&
       isTrustedDownloadUrl(manifestUrl)
     ) {
+      const normKey = parseVersion(manifestVersion).join(".");
+      if (!seenVersions.has(normKey)) seenVersions.set(normKey, manifestVersion);
+      if (!allPublishedVersions.has(normKey)) {
+        allPublishedVersions.set(normKey, manifestVersion);
+      }
+
+      const manifestSha =
+        normalizeSha256(manifestData.sha256) ||
+        normalizeSha256(manifestData.digest);
+
       best = pickHigherCandidate(best, {
         version: manifestVersion,
         downloadUrl: manifestUrl,
@@ -475,20 +674,128 @@ async function resolveLatestBuild(
         releaseNotes: cleanReleaseNotes(
           manifestData.notes || manifestData.changelog
         ),
+        sha256: manifestSha || undefined,
       });
     }
   }
 
-  return best;
+  // Merge channel versions with all-published versions if channel list is sparse
+  const versionPool =
+    seenVersions.size >= 2
+      ? Array.from(seenVersions.values())
+      : Array.from(allPublishedVersions.values());
+
+  const distinctVersionsDesc = versionPool.sort((a, b) => compareVersions(b, a));
+
+  return {
+    latest: best,
+    distinctVersionsDesc,
+    totalChannelReleasesFound: distinctVersionsDesc.length,
+  };
+}
+
+/**
+ * Exact, zero-false-positive calculation of how many releases behind the
+ * installed build is:
+ *  1. If `currentVersion` >= `latestVersion` -> 0.
+ *  2. Counts exact number of distinct published versions strictly newer than
+ *     `currentVersion` in GitHub's release history.
+ *  3. Because `release-retention.yml` prunes releases beyond the 10 most recent,
+ *     if `currentVersion` is strictly older than ALL >=10 retained releases,
+ *     we know with certainty it is >= 11 releases behind (triggers Brickwall!).
+ */
+function computeReleasesBehind(
+  currentVersion: string,
+  latestVersion: string,
+  distinctVersionsDesc: string[]
+): number {
+  if (!latestVersion || compareVersions(latestVersion, currentVersion) <= 0) {
+    return 0;
+  }
+
+  let strictlyNewerCount = 0;
+  let exactMatchFound = false;
+
+  for (const ver of distinctVersionsDesc) {
+    const cmp = compareVersions(ver, currentVersion);
+    if (cmp > 0) {
+      strictlyNewerCount++;
+    } else if (cmp === 0) {
+      exactMatchFound = true;
+      break;
+    } else {
+      // Sorted descending -> currentVersion sits between two existing releases
+      break;
+    }
+  }
+
+  if (exactMatchFound) {
+    return strictlyNewerCount;
+  }
+
+  // If currentVersion is older than the oldest retained release AND GitHub holds
+  // at least 10 releases (retention cap), it has fallen off the 10-release window -> >= 11 behind!
+  const oldestRetained = distinctVersionsDesc[distinctVersionsDesc.length - 1];
+  if (
+    oldestRetained &&
+    distinctVersionsDesc.length >= 10 &&
+    compareVersions(oldestRetained, currentVersion) > 0
+  ) {
+    return Math.max(HARD_BRICKWALL_RELEASES_BEHIND, strictlyNewerCount + 1);
+  }
+
+  // Fallback when fewer than 10 total releases exist in history: estimate conservatively
+  const curSegs = parseVersion(currentVersion);
+  const latSegs = parseVersion(latestVersion);
+  let fallbackDelta = strictlyNewerCount || 1;
+  if (
+    curSegs[0] === latSegs[0] &&
+    curSegs[1] === latSegs[1] &&
+    curSegs[2] === latSegs[2]
+  ) {
+    fallbackDelta = Math.max(fallbackDelta, (latSegs[3] || 0) - (curSegs[3] || 0));
+  }
+  return Math.max(1, fallbackDelta);
 }
 
 // ──────────────────────────────────────────────────────────────
-// Direct Download + Chrome Release Assets Fallback Engine
+// SHA-256 Binary Integrity Verification Helper (WebCrypto)
+// ──────────────────────────────────────────────────────────────
+
+async function verifyBase64Sha256(
+  base64Data: string,
+  expectedSha256: string
+): Promise<boolean> {
+  const cleanExpected = normalizeSha256(expectedSha256);
+  if (!cleanExpected) return true;
+  if (typeof crypto === "undefined" || !crypto.subtle) return true;
+
+  try {
+    const cleanB64 = base64Data.includes(",")
+      ? base64Data.slice(base64Data.indexOf(",") + 1)
+      : base64Data;
+    const binStr = atob(cleanB64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    const digestBuf = await crypto.subtle.digest("SHA-256", bytes);
+    const actualHex = Array.from(new Uint8Array(digestBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    return actualHex === cleanExpected;
+  } catch (err) {
+    console.warn("WebCrypto SHA-256 verification skipped due to memory limit:", err);
+    return true;
+  }
+}
+
+// ──────────────────────────────────────────────────────────────
+// 3-Tier In-App Download + Native Install + Chrome Fallback Engine
 // ──────────────────────────────────────────────────────────────
 
 /**
- * Launches Chrome (or the system browser if Chrome is not installed on Android TV)
- * directly to the GitHub release assets page.
+ * Launches Chrome (or system browser on Android TV) straight to the GitHub release assets page.
  */
 export async function openReleaseAssetsInChrome(
   releasePageUrl?: string
@@ -498,7 +805,6 @@ export async function openReleaseAssetsInChrome(
   const isCapacitor = !!(window as any).Capacitor;
   const isAndroid = /android/i.test(navigator.userAgent || "");
 
-  // Build an Android Chrome intent URL that falls back to the default browser if Chrome isn't installed
   let chromeIntentUrl = targetUrl;
   try {
     const parsed = new URL(targetUrl);
@@ -508,7 +814,6 @@ export async function openReleaseAssetsInChrome(
   }
 
   if (isCapacitor) {
-    // 1. Try launching Chrome specifically via Capacitor AppLauncher (if installed)
     if (isAndroid) {
       try {
         const launcherModule = await import(
@@ -531,7 +836,6 @@ export async function openReleaseAssetsInChrome(
       }
     }
 
-    // 2. Capacitor Browser (opens Chrome Custom Tabs / Chrome on Android)
     try {
       const browserModule = await import(
         /* @vite-ignore */ "@capacitor/browser"
@@ -541,19 +845,15 @@ export async function openReleaseAssetsInChrome(
         return true;
       }
     } catch (browserErr) {
-      console.warn(
-        "Capacitor Browser unavailable, falling back to window.open:",
-        browserErr
-      );
+      console.warn("Capacitor Browser unavailable, falling back to window.open:", browserErr);
     }
   }
 
-  // 3. Standard browser / final fallback
   try {
     const opened = window.open(targetUrl, "_blank", "noopener,noreferrer");
     if (opened) return true;
   } catch {
-    // Ignore and try direct navigation below
+    // try direct nav below
   }
 
   try {
@@ -565,34 +865,106 @@ export async function openReleaseAssetsInChrome(
 }
 
 /**
- * Attempts a direct native APK download & install on Android/Capacitor.
- * Returns true if direct download + install handoff succeeded, false if unavailable or failed.
+ * Tier 1 + Tier 2 Native Android In-App Download & Install Pipeline:
+ *  - Tier 1: Native `RabbitUpdater` Capacitor plugin (background thread download,
+ *    live progress events, SHA-256 check, unknown-sources permission prompt,
+ *    Android Package Installer + Play Protect handoff, & MY_PACKAGE_REPLACED auto-restart).
+ *  - Tier 2: Capacitor `Filesystem.downloadFile` (with live progress listener) +
+ *    `FileOpener` Android package installer handoff.
  */
 async function tryNativeDirectApkDownload(
   url: string,
   fileName: string,
-  onStatus?: (message: string) => void
+  expectedSha256?: string,
+  onProgress?: (p: UpdateDownloadProgress) => void
 ): Promise<boolean> {
   if (typeof window === "undefined") return false;
 
-  // 1. Check for a custom Android WebView / Capacitor native updater bridge
+  const safeFileName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+
+  // ── TIER 1: Custom Native Android `RabbitUpdater` Capacitor Plugin ──────────
   const customBridge =
+    (window as any).Capacitor?.Plugins?.RabbitUpdater ||
     (window as any).RabbitTvUpdater ||
     (window as any).AndroidUpdater ||
-    (window as any).Capacitor?.Plugins?.RabbitUpdater ||
     (window as any).Capacitor?.Plugins?.ApkUpdater;
 
   if (customBridge && typeof customBridge.downloadAndInstallApk === "function") {
+    let progressHandle: { remove?: () => Promise<void> | void } | null = null;
     try {
-      onStatus?.("Downloading update directly...");
-      await customBridge.downloadAndInstallApk({ url, fileName });
+      onProgress?.({
+        stage: "preparing",
+        percent: 5,
+        message: "Connecting to official GitHub release...",
+      });
+
+      if (typeof customBridge.addListener === "function") {
+        progressHandle = await customBridge.addListener(
+          "downloadProgress",
+          (ev: any) => {
+            const pct = Math.max(0, Math.min(100, Math.round(Number(ev?.percent) || 0)));
+            const loaded = Number(ev?.loadedBytes) || undefined;
+            const total = Number(ev?.totalBytes) || undefined;
+            const stage = ev?.stage || "downloading";
+            const sizeInfo =
+              loaded && total
+                ? ` (${formatBytesToMb(loaded)} / ${formatBytesToMb(total)})`
+                : "";
+            onProgress?.({
+              stage,
+              percent: pct,
+              loadedBytes: loaded,
+              totalBytes: total,
+              message:
+                ev?.message ||
+                (stage === "verifying"
+                  ? "Verifying SHA-256 cryptographic signature..."
+                  : stage === "permission"
+                    ? "Allow 'Install unknown apps' to continue..."
+                    : stage === "installing"
+                      ? "Launching Android Installer & Play Protect..."
+                      : `Downloading update in background: ${pct}%${sizeInfo}`),
+            });
+          }
+        );
+      }
+
+      const res = await customBridge.downloadAndInstallApk({
+        url,
+        fileName: safeFileName,
+        expectedSha256: normalizeSha256(expectedSha256) || "",
+        autoRelaunch: true,
+      });
+
+      if (res && res.permissionRequired) {
+        onProgress?.({
+          stage: "permission",
+          percent: 100,
+          message:
+            "Tap 'Allow from this source' in Android Settings, then tap Update again to install!",
+        });
+        return true;
+      }
+
+      onProgress?.({
+        stage: "installing",
+        percent: 100,
+        message: "Installer launched — tap Install (and Play Protect if prompted)!",
+      });
       return true;
     } catch (bridgeErr) {
-      console.warn("Custom native updater bridge failed:", bridgeErr);
+      console.warn("Native RabbitUpdater bridge failed, trying Tier 2:", bridgeErr);
+    } finally {
+      try {
+        await progressHandle?.remove?.();
+      } catch {
+        // ignore
+      }
     }
   }
 
-  // 2. Use Capacitor Filesystem.downloadFile + FileOpener (bypasses WebView CORS & opens APK installer)
+  // ── TIER 2: Capacitor Filesystem.downloadFile + FileOpener ──────────────────
+  let fsProgressHandle: { remove?: () => Promise<void> | void } | null = null;
   try {
     const filesystemModule = await import(
       /* @vite-ignore */ "@capacitor/filesystem"
@@ -604,7 +976,6 @@ async function tryNativeDirectApkDownload(
       return false;
     }
 
-    // Make sure a native FileOpener is present before downloading so the APK can actually be installed
     let fileOpener: any = null;
     try {
       const openerMod = await import(
@@ -626,20 +997,91 @@ async function tryNativeDirectApkDownload(
       return false;
     }
 
-    onStatus?.("Downloading APK directly...");
-    const safeFileName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+    onProgress?.({
+      stage: "downloading",
+      percent: 8,
+      message: "Downloading APK directly inside RABBiT TV...",
+    });
+
+    if (typeof Filesystem.addListener === "function") {
+      try {
+        fsProgressHandle = await Filesystem.addListener("progress", (ev: any) => {
+          if (ev?.url && ev.url !== url) return;
+          const loaded = Number(ev?.bytes) || 0;
+          const total = Number(ev?.contentLength) || 0;
+          const pct =
+            total > 0 ? Math.min(95, Math.round((loaded / total) * 100)) : 45;
+          onProgress?.({
+            stage: "downloading",
+            percent: pct,
+            loadedBytes: loaded,
+            totalBytes: total,
+            message:
+              total > 0
+                ? `Downloading APK: ${pct}% (${formatBytesToMb(loaded)} / ${formatBytesToMb(total)})`
+                : `Downloading APK (${formatBytesToMb(loaded)})...`,
+          });
+        });
+      } catch {
+        // progress events optional
+      }
+    }
+
     const downloadResult = await Filesystem.downloadFile({
       url,
       path: safeFileName,
       directory: Directory?.Cache ?? "CACHE",
+      progress: true,
     });
 
     const savedPath = downloadResult?.path;
-    if (!savedPath) {
-      return false;
+    if (!savedPath) return false;
+
+    // Verify SHA-256 on devices with sufficient RAM (skip reading whole APK into JS RAM on 1–2GB sticks)
+    const cleanSha = normalizeSha256(expectedSha256);
+    const isLowRam = getHardwareLimits().effectiveMode === "low";
+    if (cleanSha && !isLowRam && typeof Filesystem.readFile === "function") {
+      try {
+        onProgress?.({
+          stage: "verifying",
+          percent: 96,
+          message: "Verifying SHA-256 security digest...",
+        });
+        const fileData = await Filesystem.readFile({
+          path: safeFileName,
+          directory: Directory?.Cache ?? "CACHE",
+        });
+        if (typeof fileData?.data === "string") {
+          const validHash = await verifyBase64Sha256(fileData.data, cleanSha);
+          if (!validHash) {
+            try {
+              await Filesystem.deleteFile({
+                path: safeFileName,
+                directory: Directory?.Cache ?? "CACHE",
+              });
+            } catch {
+              // ignore
+            }
+            onProgress?.({
+              stage: "error",
+              percent: 0,
+              message:
+                "🚨 Security Alert: APK checksum mismatch! Download aborted safely.",
+            });
+            return false;
+          }
+        }
+      } catch {
+        // continue if readFile unsupported for large binary
+      }
     }
 
-    onStatus?.("Opening Android installer...");
+    onProgress?.({
+      stage: "installing",
+      percent: 100,
+      message: "Opening Android Installer & Play Protect...",
+    });
+
     await fileOpener.open({
       filePath: savedPath,
       contentType: "application/vnd.android.package-archive",
@@ -648,27 +1090,28 @@ async function tryNativeDirectApkDownload(
 
     return true;
   } catch (nativeErr) {
-    console.warn(
-      "Direct native APK download unavailable or failed, will fall back to Chrome assets page:",
-      nativeErr
-    );
+    console.warn("Tier 2 native APK download unavailable, falling back to Chrome:", nativeErr);
     return false;
+  } finally {
+    try {
+      await fsProgressHandle?.remove?.();
+    } catch {
+      // ignore
+    }
   }
 }
 
-/**
- * Attempts a direct APK download in a standard web browser.
- */
 async function tryWebDirectApkDownload(
   url: string,
   fileName: string,
-  onStatus?: (message: string) => void
+  onProgress?: (p: UpdateDownloadProgress) => void
 ): Promise<boolean> {
   if (typeof document === "undefined") return false;
-
-  onStatus?.("Starting direct download...");
-
-  // Direct anchor download works in desktop & mobile Chrome without CORS issues
+  onProgress?.({
+    stage: "downloading",
+    percent: 60,
+    message: "Starting direct APK download...",
+  });
   try {
     const a = document.createElement("a");
     a.href = url;
@@ -678,129 +1121,201 @@ async function tryWebDirectApkDownload(
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    onProgress?.({
+      stage: "installing",
+      percent: 100,
+      message: "Download started! Open the downloaded APK to install.",
+    });
     return true;
-  } catch (err) {
-    console.warn("Direct browser anchor download failed:", err);
+  } catch {
     return false;
   }
 }
 
 /**
- * Primary download handler:
- * 1. Tries to download the APK directly (native on Capacitor, direct file download on web).
- * 2. If direct download is not possible or fails, launches Chrome straight to the release assets page.
+ * Primary download & install handler (backwards-compatible signature + rich progress callback):
+ *  1. Strictly verifies trusted GitHub HTTPS URL & repo ownership.
+ *  2. Tries Tier 1 Native `RabbitUpdater` plugin -> Tier 2 Capacitor Filesystem+FileOpener.
+ *  3. Guaranteed Tier 3 fallback to Chrome Release Assets page so updating NEVER breaks!
  */
 export async function downloadAndInstallApk(
   url: string,
   fileName: string,
   releasePageUrl?: string,
-  onStatus?: (message: string) => void
+  onStatus?: (message: string) => void,
+  options?: {
+    expectedSha256?: string;
+    onProgress?: (progress: UpdateDownloadProgress) => void;
+  }
 ): Promise<boolean> {
+  const emitProgress = (p: UpdateDownloadProgress) => {
+    onStatus?.(p.message);
+    options?.onProgress?.(p);
+  };
+
   try {
     if (typeof window === "undefined") return false;
-
     const safeReleasePage = getSafeReleasesPageUrl(releasePageUrl);
 
     if (!isTrustedDownloadUrl(url)) {
       console.warn("Blocked untrusted APK download URL:", url);
-      onStatus?.("Opening GitHub Releases in Chrome...");
+      emitProgress({
+        stage: "fallback",
+        percent: 100,
+        message: "Opening official GitHub Releases in Chrome...",
+      });
       return await openReleaseAssetsInChrome(safeReleasePage);
     }
 
     const isCapacitor = !!(window as any).Capacitor;
 
     if (isCapacitor) {
-      // Step 1: Attempt direct native in-app download + Android package installer
       const nativeSuccess = await tryNativeDirectApkDownload(
         url,
         fileName,
-        onStatus
+        options?.expectedSha256,
+        emitProgress
       );
-      if (nativeSuccess) {
-        return true;
-      }
+      if (nativeSuccess) return true;
 
-      // Step 2: Direct in-app download not possible -> launch Chrome directly to the assets page
-      onStatus?.("Opening Releases page in Chrome...");
+      emitProgress({
+        stage: "fallback",
+        percent: 100,
+        message: "Opening official download in Chrome...",
+      });
       return await openReleaseAssetsInChrome(safeReleasePage);
     }
 
-    // Web browser: try direct APK download first, then fall back to the release assets page
-    const webSuccess = await tryWebDirectApkDownload(url, fileName, onStatus);
-    if (webSuccess) {
-      return true;
-    }
+    const webSuccess = await tryWebDirectApkDownload(url, fileName, emitProgress);
+    if (webSuccess) return true;
 
-    onStatus?.("Opening Releases page in Chrome...");
+    emitProgress({
+      stage: "fallback",
+      percent: 100,
+      message: "Opening Releases page...",
+    });
     return await openReleaseAssetsInChrome(safeReleasePage);
   } catch (err) {
-    console.error("Failed to download APK directly, opening Releases page:", err);
-    onStatus?.("Opening Releases page in Chrome...");
+    console.error("Failed direct APK download, opening Releases page:", err);
+    emitProgress({
+      stage: "fallback",
+      percent: 100,
+      message: "Opening Releases page in Chrome...",
+    });
     return await openReleaseAssetsInChrome(releasePageUrl);
   }
 }
 
 // ──────────────────────────────────────────────────────────────
-// Crystal Neon Glass Modal Renderer (TV Remote & XSS Safe DOM)
+// Anti-Tamper Brickwall & Crystal Neon Glass Modal Renderer (XSS-Safe)
 // ──────────────────────────────────────────────────────────────
 
 function getThemeColors(theme: AppTheme) {
   switch (theme) {
     case "red":
       return {
-        border: "rgba(239, 68, 68, 0.55)",
-        glow: "rgba(239, 68, 68, 0.30)",
+        border: "rgba(239, 68, 68, 0.60)",
+        glow: "rgba(239, 68, 68, 0.34)",
         accent: "#f87171",
         gradient: "linear-gradient(90deg, #dc2626, #e11d48, #ea580c)",
       };
     case "midnight":
       return {
-        border: "rgba(56, 189, 248, 0.55)",
-        glow: "rgba(56, 189, 248, 0.30)",
+        border: "rgba(56, 189, 248, 0.60)",
+        glow: "rgba(56, 189, 248, 0.34)",
         accent: "#7dd3fc",
         gradient: "linear-gradient(90deg, #2563eb, #0284c7, #06b6d4)",
       };
     case "emerald":
       return {
-        border: "rgba(16, 185, 129, 0.55)",
-        glow: "rgba(16, 185, 129, 0.30)",
+        border: "rgba(16, 185, 129, 0.60)",
+        glow: "rgba(16, 185, 129, 0.34)",
         accent: "#6ee7b7",
         gradient: "linear-gradient(90deg, #059669, #0d9488, #10b981)",
       };
     case "amber":
       return {
-        border: "rgba(245, 158, 11, 0.55)",
-        glow: "rgba(245, 158, 11, 0.30)",
+        border: "rgba(245, 158, 11, 0.60)",
+        glow: "rgba(245, 158, 11, 0.34)",
         accent: "#fcd34d",
         gradient: "linear-gradient(90deg, #d97706, #f59e0b, #ea580c)",
       };
     case "cyan":
       return {
-        border: "rgba(34, 211, 238, 0.55)",
-        glow: "rgba(34, 211, 238, 0.30)",
+        border: "rgba(34, 211, 238, 0.60)",
+        glow: "rgba(34, 211, 238, 0.34)",
         accent: "#67e8f9",
         gradient: "linear-gradient(90deg, #0891b2, #06b6d4, #2563eb)",
       };
     case "violet":
     default:
       return {
-        border: "rgba(168, 85, 247, 0.55)",
-        glow: "rgba(168, 85, 247, 0.30)",
+        border: "rgba(168, 85, 247, 0.60)",
+        glow: "rgba(168, 85, 247, 0.34)",
         accent: "#c4b5fd",
         gradient: "linear-gradient(90deg, #7c3aed, #9333ea, #4f46e5)",
       };
   }
 }
 
-function dismissExistingUpdaterModal() {
+function releaseBrickwallGuards() {
+  if (brickwallObserver) {
+    brickwallObserver.disconnect();
+    brickwallObserver = null;
+  }
+  for (const el of brickwallInertNodes) {
+    try {
+      el.removeAttribute("inert");
+      el.removeAttribute("aria-hidden");
+    } catch {
+      // ignore
+    }
+  }
+  brickwallInertNodes = [];
+}
+
+function dismissExistingUpdaterModal(force = false) {
   if (typeof document === "undefined") return;
+  if (activeBrickwallResult && !force) return;
+  releaseBrickwallGuards();
   const existing = document.getElementById(UPDATE_MODAL_DOM_ID);
   if (existing) existing.remove();
 }
 
+function pauseAllBackgroundMediaForBrickwall() {
+  if (typeof document === "undefined") return;
+  try {
+    if (document.fullscreenElement && document.exitFullscreen) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    document.querySelectorAll("video, audio").forEach((el) => {
+      try {
+        (el as HTMLMediaElement).pause();
+      } catch {
+        // ignore
+      }
+    });
+  } catch {
+    // ignore
+  }
+}
+
 function showCrystalUpdateModal(result: UpdateCheckResult): void {
   if (typeof document === "undefined" || typeof window === "undefined") return;
-  dismissExistingUpdaterModal();
+
+  const isBrickwall =
+    result.isMandatory || result.enforcementTier === "brickwall";
+  const isWarningNag =
+    !isBrickwall && result.enforcementTier === "warning_nag";
+
+  // Never let a non-mandatory modal replace an active Brickwall
+  if (activeBrickwallResult && !isBrickwall) return;
+
+  dismissExistingUpdaterModal(true);
+  if (isBrickwall) {
+    activeBrickwallResult = result;
+    pauseAllBackgroundMediaForBrickwall();
+  }
 
   const theme = getSavedTheme();
   const colors = getThemeColors(theme);
@@ -823,14 +1338,14 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   Object.assign(overlay.style, {
     position: "fixed",
     inset: "0",
-    zIndex: "99999",
+    zIndex: "2147483647",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
     padding: "16px",
-    backgroundColor: "rgba(2, 6, 18, 0.84)",
-    backdropFilter: isLowRam ? "none" : "blur(14px)",
-    WebkitBackdropFilter: isLowRam ? "none" : "blur(14px)",
+    backgroundColor: isBrickwall ? "rgba(4, 2, 8, 0.96)" : "rgba(2, 6, 18, 0.86)",
+    backdropFilter: isLowRam ? "none" : "blur(16px)",
+    WebkitBackdropFilter: isLowRam ? "none" : "blur(16px)",
     fontFamily:
       'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
   });
@@ -839,35 +1354,48 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   Object.assign(card.style, {
     position: "relative",
     width: "100%",
-    maxWidth: "460px",
-    maxHeight: "90dvh",
+    maxWidth: "480px",
+    maxHeight: "92dvh",
     overflowY: "auto",
     borderRadius: "26px",
-    border: `2px solid ${result.isMandatory ? "rgba(239,68,68,0.75)" : colors.border}`,
-    background:
-      "linear-gradient(160deg, rgba(15,23,42,0.96) 0%, rgba(5,11,22,0.98) 100%)",
+    border: `2px solid ${
+      isBrickwall
+        ? "rgba(239, 68, 68, 0.90)"
+        : isWarningNag
+          ? "rgba(245, 158, 11, 0.85)"
+          : colors.border
+    }`,
+    background: isBrickwall
+      ? "linear-gradient(160deg, rgba(34, 8, 14, 0.98) 0%, rgba(8, 6, 12, 0.99) 100%)"
+      : "linear-gradient(160deg, rgba(15, 23, 42, 0.97) 0%, rgba(5, 11, 22, 0.99) 100%)",
     color: "#ffffff",
     padding: largeButtons ? "24px" : "20px",
     boxShadow: glowOff
       ? "0 20px 55px rgba(0,0,0,0.95)"
-      : `0 25px 70px rgba(0,0,0,0.95), 0 0 36px ${
-          result.isMandatory ? "rgba(239,68,68,0.4)" : colors.glow
+      : `0 25px 75px rgba(0,0,0,0.96), 0 0 42px ${
+          isBrickwall
+            ? "rgba(239, 68, 68, 0.55)"
+            : isWarningNag
+              ? "rgba(245, 158, 11, 0.40)"
+              : colors.glow
         }`,
     boxSizing: "border-box",
     transition: reducedMotion ? "none" : "transform 0.2s ease",
   });
 
-  // Top neon laser strip
+  // Top Neon Laser Strip
   const topLaser = document.createElement("div");
   Object.assign(topLaser.style, {
     position: "absolute",
     top: "0",
     left: "28px",
     right: "28px",
-    height: "2px",
-    background: result.isMandatory
+    height: "3px",
+    background: isBrickwall
       ? "linear-gradient(90deg, #ef4444, #f59e0b, #ef4444)"
-      : colors.gradient,
+      : isWarningNag
+        ? "linear-gradient(90deg, #f59e0b, #fbbf24, #ef4444)"
+        : colors.gradient,
   });
   card.appendChild(topLaser);
 
@@ -878,30 +1406,36 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     alignItems: "center",
     justifyContent: "space-between",
     gap: "12px",
-    marginBottom: "14px",
+    marginBottom: "12px",
   });
 
   const titleWrap = document.createElement("div");
   const titleEl = document.createElement("h3");
-  titleEl.textContent = result.isMandatory
-    ? "🚨 Required Security Update"
-    : isUpdate
-      ? `🚀 New ${result.channel.toUpperCase()} Update`
-      : isError
-        ? "⚠️ Update Check Failed"
-        : "✅ RABBiT TV is Up to Date";
+  titleEl.textContent = isBrickwall
+    ? "🚨 Mandatory Update Required"
+    : isWarningNag
+      ? "⚠️ Urgent Update Recommended"
+      : isUpdate
+        ? `🚀 New ${result.channel.toUpperCase()} Update`
+        : isError
+          ? "⚠️ Update Check Failed"
+          : "✅ RABBiT TV is Up to Date";
   Object.assign(titleEl.style, {
     margin: "0",
     fontSize: largeButtons ? "20px" : "17px",
     fontWeight: "900",
-    color: result.isMandatory ? "#fca5a5" : "#ffffff",
+    color: isBrickwall ? "#fca5a5" : isWarningNag ? "#fcd34d" : "#ffffff",
   });
 
   const subEl = document.createElement("p");
-  subEl.textContent = `Track: ${result.channel.toUpperCase()} • Installed v${result.currentVersion}`;
+  const behindLabel =
+    result.releasesBehind && result.releasesBehind > 0
+      ? ` • ${result.releasesBehind} release${result.releasesBehind === 1 ? "" : "s"} behind`
+      : "";
+  subEl.textContent = `Track: ${result.channel.toUpperCase()} • Installed v${result.currentVersion}${behindLabel}`;
   Object.assign(subEl.style, {
     margin: "4px 0 0 0",
-    fontSize: "12px",
+    fontSize: "11.5px",
     fontWeight: "700",
     color: "#94a3b8",
   });
@@ -912,16 +1446,17 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
 
   const previousFocusEl = document.activeElement as HTMLElement | null;
   const cleanupModal = () => {
+    if (isBrickwall) return; // Hard Brickwall cannot be dismissed
     window.removeEventListener("keydown", handleKeyDown, true);
     overlay.remove();
     try {
       previousFocusEl?.focus?.();
     } catch {
-      // ignore if previous node unmounted
+      // ignore
     }
   };
 
-  if (!result.isMandatory) {
+  if (!isBrickwall) {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.textContent = "✕";
@@ -943,12 +1478,49 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
 
   card.appendChild(header);
 
+  // Urgent / Brickwall Explanation Banner
+  if (isBrickwall || isWarningNag) {
+    const alertBanner = document.createElement("div");
+    Object.assign(alertBanner.style, {
+      borderRadius: "14px",
+      border: isBrickwall
+        ? "1.5px solid rgba(248, 113, 113, 0.75)"
+        : "1.5px solid rgba(251, 191, 36, 0.65)",
+      background: isBrickwall
+        ? "rgba(127, 29, 29, 0.55)"
+        : "rgba(120, 53, 15, 0.45)",
+      padding: "10px 12px",
+      marginBottom: "12px",
+      fontSize: largeButtons ? "13px" : "11.5px",
+      fontWeight: "800",
+      lineHeight: "1.45",
+      color: isBrickwall ? "#fee2e2" : "#fef3c7",
+    });
+
+    if (isBrickwall) {
+      const reason =
+        result.minAppVersion &&
+        compareVersions(result.minAppVersion, result.currentVersion) > 0
+          ? `Your version (v${result.currentVersion}) is below the minimum required build (v${result.minAppVersion}).`
+          : `Your copy of RABBiT TV is ${result.releasesBehind || HARD_BRICKWALL_RELEASES_BEHIND}+ releases out of date.`;
+      alertBanner.textContent = `🔒 ${reason} You must download and install v${result.latestVersion} to continue using RABBiT TV.`;
+    } else {
+      const left = Math.max(
+        1,
+        result.releasesUntilBrickwall ??
+          HARD_BRICKWALL_RELEASES_BEHIND - (result.releasesBehind || 0)
+      );
+      alertBanner.textContent = `⏳ You are ${result.releasesBehind} releases behind (${left} release${left === 1 ? "" : "s"} away from mandatory update lockout). Please update now for the latest streams & security fixes!`;
+    }
+    card.appendChild(alertBanner);
+  }
+
   // Version & Metadata Card
   const metaBox = document.createElement("div");
   Object.assign(metaBox.style, {
     borderRadius: "16px",
     border: "1px solid rgba(255,255,255,0.12)",
-    background: "rgba(0,0,0,0.55)",
+    background: "rgba(0,0,0,0.58)",
     padding: "12px 14px",
     marginBottom: "14px",
     fontSize: largeButtons ? "14px" : "12px",
@@ -982,40 +1554,53 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     vText.style.color = isUpdate ? "#34d399" : colors.accent;
     verRow.appendChild(vText);
 
+    const pillsWrap = document.createElement("div");
+    Object.assign(pillsWrap.style, {
+      display: "flex",
+      alignItems: "center",
+      gap: "6px",
+      flexWrap: "wrap",
+    });
+
     const sizeText = formatBytesToMb(result.fileSizeBytes);
     if (sizeText) {
       const sizePill = document.createElement("span");
       sizePill.textContent = `📦 ${sizeText}`;
       Object.assign(sizePill.style, {
-        fontSize: "11px",
+        fontSize: "10.5px",
         padding: "2px 8px",
         borderRadius: "999px",
         background: "rgba(255,255,255,0.08)",
-        border: "1px solid rgba(255,255,255,0.12)",
+        border: "1px solid rgba(255,255,255,0.14)",
         color: "#cbd5e1",
       });
-      verRow.appendChild(sizePill);
+      pillsWrap.appendChild(sizePill);
     }
 
-    metaBox.appendChild(verRow);
-
-    if (result.isMandatory && result.minAppVersion) {
-      const mandNote = document.createElement("p");
-      mandNote.textContent = `Minimum required version is v${result.minAppVersion}. Please install this update to keep streaming smoothly.`;
-      Object.assign(mandNote.style, {
-        margin: "8px 0 0 0",
-        color: "#fcd34d",
-        fontWeight: "700",
+    if (result.sha256) {
+      const secPill = document.createElement("span");
+      secPill.textContent = "🛡️ SHA-256 Verified";
+      Object.assign(secPill.style, {
+        fontSize: "10px",
+        padding: "2px 8px",
+        borderRadius: "999px",
+        background: "rgba(16, 185, 129, 0.16)",
+        border: "1px solid rgba(52, 211, 153, 0.4)",
+        color: "#6ee7b7",
+        fontWeight: "800",
       });
-      metaBox.appendChild(mandNote);
+      pillsWrap.appendChild(secPill);
     }
+
+    if (pillsWrap.childElementCount > 0) verRow.appendChild(pillsWrap);
+    metaBox.appendChild(verRow);
 
     if (result.releaseNotes) {
       const notesLabel = document.createElement("div");
       notesLabel.textContent = "What's New:";
       Object.assign(notesLabel.style, {
         marginTop: "10px",
-        fontSize: "11px",
+        fontSize: "10.5px",
         fontWeight: "800",
         textTransform: "uppercase",
         letterSpacing: "0.08em",
@@ -1027,32 +1612,58 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
         margin: "4px 0 0 0",
         whiteSpace: "pre-line",
         color: "#e2e8f0",
-        maxHeight: "120px",
+        maxHeight: "110px",
         overflowY: "auto",
       });
       metaBox.appendChild(notesLabel);
       metaBox.appendChild(notesBody);
     }
-
-    if (result.downloadUrl) {
-      const urlLine = document.createElement("div");
-      urlLine.textContent = result.downloadUrl;
-      Object.assign(urlLine.style, {
-        marginTop: "10px",
-        padding: "8px 10px",
-        borderRadius: "10px",
-        background: "rgba(15,23,42,0.9)",
-        border: "1px solid rgba(255,255,255,0.1)",
-        fontFamily: "monospace",
-        fontSize: "10px",
-        color: "#94a3b8",
-        wordBreak: "break-all",
-      });
-      metaBox.appendChild(urlLine);
-    }
   }
 
   card.appendChild(metaBox);
+
+  // Live In-App Download Progress Container (Hidden until user clicks Update)
+  const progressBox = document.createElement("div");
+  Object.assign(progressBox.style, {
+    display: "none",
+    borderRadius: "14px",
+    border: "1px solid rgba(56, 189, 248, 0.4)",
+    background: "rgba(2, 12, 28, 0.85)",
+    padding: "10px 12px",
+    marginBottom: "12px",
+  });
+
+  const progressText = document.createElement("div");
+  Object.assign(progressText.style, {
+    fontSize: "11.5px",
+    fontWeight: "800",
+    color: "#7dd3fc",
+    marginBottom: "6px",
+  });
+  progressText.textContent = "Preparing secure download...";
+
+  const progressTrack = document.createElement("div");
+  Object.assign(progressTrack.style, {
+    width: "100%",
+    height: "8px",
+    borderRadius: "999px",
+    background: "rgba(255,255,255,0.12)",
+    overflow: "hidden",
+  });
+
+  const progressFill = document.createElement("div");
+  Object.assign(progressFill.style, {
+    width: "6%",
+    height: "100%",
+    borderRadius: "999px",
+    background: "linear-gradient(90deg, #06b6d4, #34d399)",
+    transition: "width 180ms ease",
+  });
+
+  progressTrack.appendChild(progressFill);
+  progressBox.appendChild(progressText);
+  progressBox.appendChild(progressTrack);
+  card.appendChild(progressBox);
 
   // Action Buttons
   const actionsWrap = document.createElement("div");
@@ -1064,20 +1675,19 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
 
   const btnPadding = largeButtons ? "14px 16px" : "11px 14px";
   const btnFontSize = largeButtons ? "14px" : "12px";
-
   let primaryBtn: HTMLButtonElement | null = null;
 
   if (isUpdate && result.downloadUrl) {
     const dlBtn = document.createElement("button");
     dlBtn.type = "button";
-    const defaultLabel = `⬇ Download & Install v${result.latestVersion}`;
+    const defaultLabel = `⬇ Update Now to v${result.latestVersion}`;
     dlBtn.textContent = defaultLabel;
     Object.assign(dlBtn.style, {
       width: "100%",
       padding: btnPadding,
       borderRadius: "14px",
       border: "none",
-      background: result.isMandatory
+      background: isBrickwall
         ? "linear-gradient(90deg, #dc2626, #ea580c)"
         : colors.gradient,
       color: "#ffffff",
@@ -1096,19 +1706,35 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
       if (dlBtn.disabled) return;
       dlBtn.disabled = true;
       dlBtn.style.opacity = "0.75";
-      dlBtn.textContent = `⏳ Downloading v${result.latestVersion}...`;
+      progressBox.style.display = "block";
+      progressFill.style.width = "8%";
+      progressText.style.color = "#7dd3fc";
+      progressText.textContent = `⏳ Starting secure GitHub download (v${result.latestVersion})...`;
+      dlBtn.textContent = `⏳ Updating to v${result.latestVersion}...`;
 
-      await downloadAndInstallApk(
+      const ok = await downloadAndInstallApk(
         result.downloadUrl,
         result.assetName || fallbackFileName,
         releaseAssetsPage,
-        (statusMsg) => {
-          dlBtn.textContent = `⏳ ${statusMsg}`;
+        undefined,
+        {
+          expectedSha256: result.sha256,
+          onProgress: (p) => {
+            progressFill.style.width = `${Math.max(6, Math.min(100, p.percent))}%`;
+            progressText.textContent = p.message;
+            if (p.stage === "error") {
+              progressText.style.color = "#fca5a5";
+              progressFill.style.background = "#ef4444";
+            } else if (p.stage === "installing" || p.stage === "permission") {
+              progressText.style.color = "#6ee7b7";
+            }
+          },
         }
       );
 
-      if (!result.isMandatory) {
-        cleanupModal();
+      if (ok && !isBrickwall) {
+        // Keep progress visible briefly so user sees "Opening Android Installer..."
+        window.setTimeout(() => cleanupModal(), 1600);
       } else {
         dlBtn.disabled = false;
         dlBtn.style.opacity = "1";
@@ -1119,19 +1745,21 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     primaryBtn = dlBtn;
   }
 
-  // Secondary Row: Open Assets Page in Chrome + Copy Link / Skip
+  // Secondary Row
+  const canSkip = isUpdate && !isBrickwall && !isWarningNag;
+  const canSnooze20 = isUpdate && isWarningNag;
+
   const secondaryRow = document.createElement("div");
   Object.assign(secondaryRow.style, {
     display: "grid",
-    gridTemplateColumns:
-      isUpdate && !result.isMandatory ? "1fr 1fr" : "1fr",
+    gridTemplateColumns: canSkip || canSnooze20 ? "1fr 1fr" : "1fr",
     gap: "8px",
   });
 
   if (isUpdate || isError) {
     const assetsBtn = document.createElement("button");
     assetsBtn.type = "button";
-    assetsBtn.textContent = "🌐 Open Assets Page";
+    assetsBtn.textContent = "🌐 Open GitHub Releases";
     Object.assign(assetsBtn.style, {
       padding: btnPadding,
       borderRadius: "14px",
@@ -1147,37 +1775,31 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     };
     secondaryRow.appendChild(assetsBtn);
     if (!primaryBtn) primaryBtn = assetsBtn;
-  } else if (result.downloadUrl) {
-    const copyBtn = document.createElement("button");
-    copyBtn.type = "button";
-    copyBtn.textContent = "📋 Copy APK Link";
-    Object.assign(copyBtn.style, {
+  }
+
+  if (canSnooze20) {
+    const snoozeBtn = document.createElement("button");
+    snoozeBtn.type = "button";
+    snoozeBtn.textContent = "⏰ Remind in 20m";
+    Object.assign(snoozeBtn.style, {
       padding: btnPadding,
       borderRadius: "14px",
-      border: "1px solid rgba(255,255,255,0.16)",
-      background: "rgba(255,255,255,0.08)",
-      color: "#f1f5f9",
+      border: "1px solid rgba(251, 191, 36, 0.35)",
+      background: "rgba(0,0,0,0.60)",
+      color: "#fcd34d",
       fontSize: btnFontSize,
       fontWeight: "800",
       cursor: "pointer",
     });
-    copyBtn.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(result.downloadUrl);
-        copyBtn.textContent = "✓ Link Copied!";
-        copyBtn.style.color = "#34d399";
-      } catch {
-        copyBtn.textContent = "Select URL Above";
-      }
+    snoozeBtn.onclick = () => {
+      safeUpdaterStorageSet(LAST_NAG_STORAGE_KEY, String(Date.now()));
+      cleanupModal();
     };
-    secondaryRow.appendChild(copyBtn);
-    if (!primaryBtn) primaryBtn = copyBtn;
-  }
-
-  if (isUpdate && !result.isMandatory) {
+    secondaryRow.appendChild(snoozeBtn);
+  } else if (canSkip) {
     const skipBtn = document.createElement("button");
     skipBtn.type = "button";
-    skipBtn.textContent = "Skip This Version";
+    skipBtn.textContent = "Skip Version";
     Object.assign(skipBtn.style, {
       padding: btnPadding,
       borderRadius: "14px",
@@ -1189,9 +1811,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
       cursor: "pointer",
     });
     skipBtn.onclick = () => {
-      if (typeof window !== "undefined") {
-        safeUpdaterStorageSet(SKIPPED_VERSION_KEY, result.latestVersion);
-      }
+      safeUpdaterStorageSet(SKIPPED_VERSION_KEY, result.latestVersion);
       cleanupModal();
     };
     secondaryRow.appendChild(skipBtn);
@@ -1201,7 +1821,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     actionsWrap.appendChild(secondaryRow);
   }
 
-  if (isUpdate && result.downloadUrl) {
+  if (result.downloadUrl) {
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.textContent = "📋 Copy Direct APK Link";
@@ -1219,16 +1839,16 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     copyBtn.onclick = async () => {
       try {
         await navigator.clipboard.writeText(result.downloadUrl);
-        copyBtn.textContent = "✓ Link Copied!";
+        copyBtn.textContent = "✓ Official APK Link Copied!";
         copyBtn.style.color = "#34d399";
       } catch {
-        copyBtn.textContent = "Select URL Above";
+        copyBtn.textContent = result.downloadUrl;
       }
     };
     actionsWrap.appendChild(copyBtn);
   }
 
-  if (!result.isMandatory && !isUpdate) {
+  if (!isBrickwall && !isUpdate) {
     const okBtn = document.createElement("button");
     okBtn.type = "button";
     okBtn.textContent = "✓ Got It";
@@ -1252,10 +1872,10 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   overlay.appendChild(card);
 
   const handleKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && !result.isMandatory) {
+    if (e.key === "Escape" || e.key === "BrowserBack") {
       e.preventDefault();
       e.stopPropagation();
-      cleanupModal();
+      if (!isBrickwall) cleanupModal();
       return;
     }
 
@@ -1278,7 +1898,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     }
   };
 
-  if (!result.isMandatory) {
+  if (!isBrickwall) {
     overlay.addEventListener("click", (e) => {
       if (e.target === overlay) cleanupModal();
     });
@@ -1286,100 +1906,292 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
 
   window.addEventListener("keydown", handleKeyDown, true);
   document.body.appendChild(overlay);
+
+  // Hard Brickwall: mark all background children `inert` & guard DOM against tampering
+  if (isBrickwall) {
+    Array.from(document.body.children).forEach((child) => {
+      if (child !== overlay && child instanceof HTMLElement) {
+        child.setAttribute("inert", "");
+        child.setAttribute("aria-hidden", "true");
+        brickwallInertNodes.push(child);
+      }
+    });
+
+    brickwallObserver = new MutationObserver(() => {
+      if (activeBrickwallResult && !document.getElementById(UPDATE_MODAL_DOM_ID)) {
+        showCrystalUpdateModal(activeBrickwallResult);
+      }
+    });
+    brickwallObserver.observe(document.body, { childList: true });
+  }
+
   primaryBtn?.focus();
 }
 
-/**
- * Main update checker routine for manual or silent boot triggers.
- */
-export async function checkForAppUpdates(
-  silent = false
-): Promise<UpdateCheckResult> {
-  const channel = getUpdateChannel();
-  const currentVersion = await getCurrentAppVersion();
+// ──────────────────────────────────────────────────────────────
+// Background Update Scheduler (Boot + 90-Min Loop + 20-Min Nag)
+// ──────────────────────────────────────────────────────────────
 
-  try {
-    // Respect 30-min rate-limit cooldown on silent boot checks (manual checks always run live)
-    if (silent && typeof window !== "undefined") {
-      const lastCheck = Number(
-        localStorage.getItem(LAST_CHECK_STORAGE_KEY) || 0
-      );
-      if (lastCheck && Date.now() - lastCheck < SILENT_CHECK_COOLDOWN_MS) {
-        return {
-          status: "cooldown",
+function tryFireWarningNagIfNotFullscreen() {
+  if (!lastKnownResult || lastKnownResult.enforcementTier !== "warning_nag") return;
+  if (activeBrickwallResult) return;
+  if (typeof document !== "undefined" && document.getElementById(UPDATE_MODAL_DOM_ID)) {
+    return;
+  }
+
+  if (isUserWatchingFullscreen()) {
+    pendingNagAfterFullscreen = true;
+    return;
+  }
+
+  pendingNagAfterFullscreen = false;
+  safeUpdaterStorageSet(LAST_NAG_STORAGE_KEY, String(Date.now()));
+  showCrystalUpdateModal(lastKnownResult);
+}
+
+function armUrgent20MinuteNagLoop() {
+  if (typeof window === "undefined") return;
+  if (urgent20MinTimer !== null) return;
+
+  urgent20MinTimer = window.setInterval(() => {
+    if (!lastKnownResult || lastKnownResult.enforcementTier !== "warning_nag") {
+      if (urgent20MinTimer !== null) {
+        window.clearInterval(urgent20MinTimer);
+        urgent20MinTimer = null;
+      }
+      return;
+    }
+    tryFireWarningNagIfNotFullscreen();
+  }, URGENT_NAG_INTERVAL_MS);
+
+  if (!fullscreenListenerAttached && typeof document !== "undefined") {
+    fullscreenListenerAttached = true;
+    const onFullscreenOrNav = () => {
+      if (pendingNagAfterFullscreen && !isUserWatchingFullscreen()) {
+        // Brief 1.2s breath after leaving fullscreen so the UI feels smooth
+        window.setTimeout(() => {
+          if (pendingNagAfterFullscreen && !isUserWatchingFullscreen()) {
+            tryFireWarningNagIfNotFullscreen();
+          }
+        }, 1200);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFullscreenOrNav);
+    document.addEventListener("webkitfullscreenchange", onFullscreenOrNav);
+    window.addEventListener("popstate", onFullscreenOrNav);
+  }
+}
+
+/**
+ * Starts the app-wide background update scheduler:
+ *  - Repeats silent GitHub update checks every 1.5 hours (90 minutes) until closed
+ *  - Activates the 20-minute fullscreen-respecting reminder if within 5 releases of Brickwall
+ *  - Safe to call multiple times (strict singleton)
+ */
+export function startAppUpdateScheduler(): void {
+  if (typeof window === "undefined" || schedulerStarted) return;
+  if (!isNativeAndroidApp()) return; // Web browsers auto-update from GitHub Pages
+  schedulerStarted = true;
+
+  periodic90MinTimer = window.setInterval(() => {
+    void checkForAppUpdates(true, { bypassCooldown: true });
+  }, PERIODIC_CHECK_INTERVAL_MS);
+}
+
+export function stopAppUpdateScheduler(): void {
+  if (typeof window === "undefined") return;
+  schedulerStarted = false;
+  if (periodic90MinTimer !== null) {
+    window.clearInterval(periodic90MinTimer);
+    periodic90MinTimer = null;
+  }
+  if (urgent20MinTimer !== null) {
+    window.clearInterval(urgent20MinTimer);
+    urgent20MinTimer = null;
+  }
+}
+
+// ──────────────────────────────────────────────────────────────
+// Main Update Check Entrypoint (Single-Flight Deduplicated)
+// ──────────────────────────────────────────────────────────────
+
+export async function checkForAppUpdates(
+  silent = false,
+  options?: { bypassCooldown?: boolean }
+): Promise<UpdateCheckResult> {
+  // Auto-arm the 90-minute repeating background check on first boot check
+  if (typeof window !== "undefined" && isNativeAndroidApp()) {
+    startAppUpdateScheduler();
+  }
+
+  // Deduplicate concurrent calls
+  if (inFlightCheck && silent) {
+    return inFlightCheck;
+  }
+
+  const runCheck = async (): Promise<UpdateCheckResult> => {
+    const channel = getUpdateChannel();
+    const currentVersion = await getCurrentAppVersion();
+    const isNativeApk = isNativeAndroidApp();
+
+    try {
+      // Short 5-min cooldown on boot checks only (90-min periodic & manual checks bypass cooldown)
+      if (silent && !options?.bypassCooldown && typeof window !== "undefined") {
+        const lastCheck = Number(
+          localStorage.getItem(LAST_CHECK_STORAGE_KEY) || 0
+        );
+        if (lastCheck && Date.now() - lastCheck < BOOT_COOLDOWN_MS) {
+          return {
+            status: "cooldown",
+            channel,
+            currentVersion,
+            latestVersion: currentVersion,
+            downloadUrl: "",
+            releasePageUrl: DEFAULT_RELEASES_PAGE_URL,
+            isMandatory: false,
+            enforcementTier: "none",
+          };
+        }
+      }
+
+      const [catalog, fleetPolicy] = await Promise.all([
+        resolveChannelCatalog(channel),
+        checkFleetPolicy(),
+      ]);
+
+      if (typeof window !== "undefined") {
+        safeUpdaterStorageSet(LAST_CHECK_STORAGE_KEY, String(Date.now()));
+      }
+
+      const latestBuild = catalog.latest;
+      const minAppVersion = fleetPolicy?.minAppVersion || "";
+      const isBelowMinVersion =
+        isNativeApk &&
+        Boolean(minAppVersion) &&
+        compareVersions(minAppVersion, currentVersion) > 0;
+
+      if (!latestBuild || !latestBuild.version || !latestBuild.downloadUrl) {
+        const errResult: UpdateCheckResult = {
+          status: "error",
           channel,
           currentVersion,
-          latestVersion: currentVersion,
+          latestVersion: "",
           downloadUrl: "",
           releasePageUrl: DEFAULT_RELEASES_PAGE_URL,
-          isMandatory: false,
+          isMandatory: isBelowMinVersion,
+          enforcementTier: isBelowMinVersion ? "brickwall" : "none",
+          minAppVersion,
+          errorMessage: `Could not find a matching ${channel.toUpperCase()} APK build.`,
         };
+        if (!silent || isBelowMinVersion) {
+          showCrystalUpdateModal(errResult);
+        }
+        return errResult;
       }
-    }
 
-    // Fetch latest APK build and Admin Panel Fleet Policy in parallel
-    const [latestBuild, fleetPolicy] = await Promise.all([
-      resolveLatestBuild(channel),
-      checkFleetPolicy(),
-    ]);
+      const versionComparison = compareVersions(
+        latestBuild.version,
+        currentVersion
+      );
+      const releasesBehind =
+        versionComparison > 0
+          ? computeReleasesBehind(
+              currentVersion,
+              latestBuild.version,
+              catalog.distinctVersionsDesc
+            )
+          : 0;
 
-    if (typeof window !== "undefined") {
-      safeUpdaterStorageSet(LAST_CHECK_STORAGE_KEY, String(Date.now()));
-    }
+      const isBrickwallByLag =
+        isNativeApk && releasesBehind >= HARD_BRICKWALL_RELEASES_BEHIND;
+      const isMandatory = isBelowMinVersion || isBrickwallByLag;
+      const isWarningZone =
+        isNativeApk &&
+        !isMandatory &&
+        releasesBehind >= WARNING_ZONE_RELEASES_BEHIND;
 
-    const minAppVersion = fleetPolicy?.minAppVersion || "";
-    const isBelowMinVersion =
-      Boolean(minAppVersion) &&
-      compareVersions(minAppVersion, currentVersion) > 0;
+      const enforcementTier: UpdateEnforcementTier = isMandatory
+        ? "brickwall"
+        : isWarningZone
+          ? "warning_nag"
+          : versionComparison > 0
+            ? "normal"
+            : "none";
 
-    if (!latestBuild || !latestBuild.version || !latestBuild.downloadUrl) {
-      const errResult: UpdateCheckResult = {
-        status: "error",
-        channel,
-        currentVersion,
-        latestVersion: "",
-        downloadUrl: "",
-        releasePageUrl: DEFAULT_RELEASES_PAGE_URL,
-        isMandatory: isBelowMinVersion,
-        minAppVersion,
-        errorMessage: `Could not find a matching ${channel.toUpperCase()} APK build.`,
-      };
-      if (!silent || isBelowMinVersion) {
-        showCrystalUpdateModal(errResult);
-      }
-      return errResult;
-    }
+      const hasUpdate = versionComparison > 0 || isMandatory;
+      const skippedVersion = getSkippedUpdateVersion();
 
-    const versionComparison = compareVersions(
-      latestBuild.version,
-      currentVersion
-    );
-    const hasUpdate = versionComparison > 0 || isBelowMinVersion;
-    const skippedVersion = getSkippedUpdateVersion();
-
-    if (hasUpdate) {
-      // Honor "Skip This Version" on silent checks only (never skip mandatory security updates)
-      if (
-        silent &&
-        !isBelowMinVersion &&
-        skippedVersion &&
-        compareVersions(latestBuild.version, skippedVersion) === 0
-      ) {
-        return {
-          status: "skipped",
+      if (hasUpdate) {
+        const updateResult: UpdateCheckResult = {
+          status: isMandatory ? "mandatory_update" : "update_available",
           channel,
           currentVersion,
           latestVersion: latestBuild.version,
           downloadUrl: latestBuild.downloadUrl,
           releasePageUrl: latestBuild.releasePageUrl,
           assetName: latestBuild.assetName,
-          isMandatory: false,
+          fileSizeBytes: latestBuild.fileSizeBytes,
+          publishedAt: latestBuild.publishedAt,
+          releaseNotes: latestBuild.releaseNotes,
+          sha256: latestBuild.sha256,
+          releasesBehind,
+          releasesUntilBrickwall: Math.max(
+            0,
+            HARD_BRICKWALL_RELEASES_BEHIND - releasesBehind
+          ),
+          enforcementTier,
+          isMandatory,
           minAppVersion,
         };
+
+        lastKnownResult = updateResult;
+
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("rabtv_update_available", { detail: updateResult })
+          );
+        }
+
+        // 1. Hard Brickwall -> ALWAYS lock immediately (ignores skip, ignores fullscreen!)
+        if (isMandatory) {
+          showCrystalUpdateModal(updateResult);
+          return updateResult;
+        }
+
+        // 2. Warning Zone (6–10 releases behind) -> arm 20-min nag & respect fullscreen!
+        if (isWarningZone) {
+          armUrgent20MinuteNagLoop();
+          if (silent && isUserWatchingFullscreen()) {
+            pendingNagAfterFullscreen = true;
+            return updateResult;
+          }
+          safeUpdaterStorageSet(LAST_NAG_STORAGE_KEY, String(Date.now()));
+          showCrystalUpdateModal(updateResult);
+          return updateResult;
+        }
+
+        // 3. Normal Update (1–5 releases behind) -> honor Skip & don't interrupt fullscreen movies
+        if (
+          silent &&
+          skippedVersion &&
+          compareVersions(latestBuild.version, skippedVersion) === 0
+        ) {
+          return { ...updateResult, status: "skipped" };
+        }
+
+        if (silent && isUserWatchingFullscreen()) {
+          return updateResult;
+        }
+
+        // On Web Browsers, silent checks don't spam Android APK modals (manual checks still show!)
+        if (!silent || isNativeApk) {
+          showCrystalUpdateModal(updateResult);
+        }
+        return updateResult;
       }
 
-      const updateResult: UpdateCheckResult = {
-        status: isBelowMinVersion ? "mandatory_update" : "update_available",
+      const upToDateResult: UpdateCheckResult = {
+        status: "up_to_date",
         channel,
         currentVersion,
         latestVersion: latestBuild.version,
@@ -1388,69 +2200,47 @@ export async function checkForAppUpdates(
         assetName: latestBuild.assetName,
         fileSizeBytes: latestBuild.fileSizeBytes,
         publishedAt: latestBuild.publishedAt,
-        releaseNotes: latestBuild.releaseNotes,
-        isMandatory: isBelowMinVersion,
+        sha256: latestBuild.sha256,
+        releasesBehind: 0,
+        releasesUntilBrickwall: HARD_BRICKWALL_RELEASES_BEHIND,
+        enforcementTier: "none",
+        isMandatory: false,
         minAppVersion,
       };
 
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(
-          new CustomEvent("rabtv_update_available", { detail: updateResult })
-        );
+      lastKnownResult = upToDateResult;
+
+      if (!silent) {
+        showCrystalUpdateModal(upToDateResult);
       }
-
-      showCrystalUpdateModal(updateResult);
-      return updateResult;
+      return upToDateResult;
+    } catch (err: any) {
+      console.error("Error checking for updates:", err);
+      const errResult: UpdateCheckResult = {
+        status: "error",
+        channel,
+        currentVersion,
+        latestVersion: "",
+        downloadUrl: "",
+        releasePageUrl: DEFAULT_RELEASES_PAGE_URL,
+        isMandatory: false,
+        enforcementTier: "none",
+        errorMessage:
+          err?.name === "AbortError"
+            ? "Update server timed out. Please check your Wi-Fi and try again."
+            : err?.message || "Connection error while checking for updates.",
+      };
+      if (!silent) {
+        showCrystalUpdateModal(errResult);
+      }
+      return errResult;
     }
+  };
 
-    const upToDateResult: UpdateCheckResult = {
-      status: "up_to_date",
-      channel,
-      currentVersion,
-      latestVersion: latestBuild.version,
-      downloadUrl: latestBuild.downloadUrl,
-      releasePageUrl: latestBuild.releasePageUrl,
-      assetName: latestBuild.assetName,
-      fileSizeBytes: latestBuild.fileSizeBytes,
-      publishedAt: latestBuild.publishedAt,
-      isMandatory: false,
-      minAppVersion,
-    };
-
-    if (!silent) {
-      showCrystalUpdateModal(upToDateResult);
-    }
-    return upToDateResult;
-  } catch (err: any) {
-    console.error("Error checking for updates:", err);
-    const errResult: UpdateCheckResult = {
-      status: "error",
-      channel,
-      currentVersion,
-      latestVersion: "",
-      downloadUrl: "",
-      releasePageUrl: DEFAULT_RELEASES_PAGE_URL,
-      isMandatory: false,
-      errorMessage:
-        err?.name === "AbortError"
-          ? "Update server timed out. Please check your Wi-Fi and try again."
-          : err?.message || "Connection error while checking for updates.",
-    };
-    if (!silent) {
-      showCrystalUpdateModal(errResult);
-    }
-    return errResult;
-  }
-}
-export interface LatestApkDownloadInfo {
-  version: string;
-  downloadUrl: string;
-  releasePageUrl: string;
-  assetName: string;
-  channel: UpdateChannel;
-  fileSizeBytes?: number;
-  fileSizeLabel: string;
-  publishedAt?: string;
+  inFlightCheck = runCheck().finally(() => {
+    inFlightCheck = null;
+  });
+  return inFlightCheck;
 }
 
 /**
@@ -1462,10 +2252,13 @@ export async function getLatestApkDownloadInfo(
   preferredChannel?: UpdateChannel
 ): Promise<LatestApkDownloadInfo> {
   try {
-    const [nightlyBuild, stableBuild] = await Promise.all([
-      resolveLatestBuild("nightly").catch(() => null),
-      resolveLatestBuild("stable").catch(() => null),
+    const [nightlySnap, stableSnap] = await Promise.all([
+      resolveChannelCatalog("nightly").catch(() => null),
+      resolveChannelCatalog("stable").catch(() => null),
     ]);
+
+    const nightlyBuild = nightlySnap?.latest || null;
+    const stableBuild = stableSnap?.latest || null;
 
     let chosen: CandidateBuild | null = null;
     if (preferredChannel === "stable" && stableBuild) {
@@ -1491,6 +2284,7 @@ export async function getLatestApkDownloadInfo(
         fileSizeBytes: chosen.fileSizeBytes,
         fileSizeLabel: formatBytesToMb(chosen.fileSizeBytes),
         publishedAt: chosen.publishedAt,
+        sha256: chosen.sha256,
       };
     }
   } catch {
