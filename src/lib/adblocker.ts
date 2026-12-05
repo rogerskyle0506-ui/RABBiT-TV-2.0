@@ -582,9 +582,25 @@ export function isAdUrl(urlStr: string): boolean {
 
   const lowerUrl = urlStr.toLowerCase().trim();
 
-  // Never block vidsrc, TMDB, YouTube, GitHub assets, or live TV feeds
+  // Never block trusted cinema player hosts, TMDB, YouTube, GitHub assets, or live TV feeds
   if (
     lowerUrl.includes("vidsrc") ||
+    lowerUrl.includes("vidlink.pro") ||
+    lowerUrl.includes("bingeapi.st") ||
+    lowerUrl.includes("vidplus.to") ||
+    lowerUrl.includes("vidnest.fun") ||
+    lowerUrl.includes("vidking.net") ||
+    lowerUrl.includes("vidfast.pro") ||
+    lowerUrl.includes("vidify.top") ||
+    lowerUrl.includes("vidcore.org") ||
+    lowerUrl.includes("vidrock.net") ||
+    lowerUrl.includes("smashy.stream") ||
+    lowerUrl.includes("autoembed.cc") ||
+    lowerUrl.includes("embed.su") ||
+    lowerUrl.includes("multiembed.mov") ||
+    lowerUrl.includes("moviesapi.club") ||
+    lowerUrl.includes("2embed.cc") ||
+    lowerUrl.includes("videasy.net") ||
     lowerUrl.includes("themoviedb.org") ||
     lowerUrl.includes("tmdb.org") ||
     lowerUrl.includes("youtube.com") ||
@@ -594,6 +610,24 @@ export function isAdUrl(urlStr: string): boolean {
     lowerUrl.includes("mjh.nz")
   ) {
     return false;
+  }
+
+  // Catch rotating throwaway streaming ad-redirect endpoints by path/query signature
+  if (
+    lowerUrl.includes("/afu.php") ||
+    lowerUrl.includes("/pop.php") ||
+    lowerUrl.includes("/click.php") ||
+    lowerUrl.includes("/out.php") ||
+    lowerUrl.includes("/redirect.php") ||
+    lowerUrl.includes("/interstitial") ||
+    lowerUrl.includes("zoneid=") ||
+    lowerUrl.includes("click_id=") ||
+    lowerUrl.includes("clickid=") ||
+    lowerUrl.includes("aff_id=") ||
+    lowerUrl.includes("bannerid=") ||
+    lowerUrl.includes("pop_id=")
+  ) {
+    return true;
   }
 
   if (lowerUrl.startsWith("javascript:")) {
@@ -771,12 +805,50 @@ function hasReactFiberSignature(element: Element | null): boolean {
  * Determines if an element IS the VIDSRC iframe, its direct wrapper container,
  * or an ancestor containing the VIDSRC iframe. Never touch or modify vidsrc.
  */
+const TRUSTED_CINEMA_IFRAME_HOSTS = [
+  "vidsrc",
+  "youtube",
+  "vidlink.pro",
+  "bingeapi.st",
+  "vidplus.to",
+  "vidnest.fun",
+  "vidking.net",
+  "vidfast.pro",
+  "vidify.top",
+  "vidcore.org",
+  "vidrock.net",
+  "smashy.stream",
+  "autoembed.cc",
+  "embed.su",
+  "multiembed.mov",
+  "moviesapi.club",
+  "2embed.cc",
+  "videasy.net",
+];
+
+function isTrustedPlayerIframe(el: Element): boolean {
+  if (el.tagName !== "IFRAME") return false;
+  if (
+    el.classList.contains("rabtv-cinema-iframe") ||
+    el.classList.contains("rabtv-vidsrc-protected")
+  ) {
+    return true;
+  }
+  const src = ((el as HTMLIFrameElement).src || "").toLowerCase();
+  const id = (el.id || "").toLowerCase();
+  const className = typeof el.className === "string" ? el.className.toLowerCase() : "";
+  if (id.includes("vidsrc") || className.includes("vidsrc")) return true;
+  return TRUSTED_CINEMA_IFRAME_HOSTS.some((h) => src.includes(h));
+}
+
 function isVidsrcRelated(element: Element | null): boolean {
   if (!element) return false;
 
   if (
     element.querySelector &&
-    element.querySelector('iframe[src*="vidsrc"], iframe[src*="youtube"]')
+    element.querySelector(
+      'iframe.rabtv-cinema-iframe, iframe.rabtv-vidsrc-protected, iframe[src*="vidsrc"], iframe[src*="youtube"]'
+    )
   ) {
     return true;
   }
@@ -784,18 +856,7 @@ function isVidsrcRelated(element: Element | null): boolean {
   let current: Element | null = element;
   while (current) {
     if (current.tagName === "IFRAME") {
-      const src = ((current as HTMLIFrameElement).src || "").toLowerCase();
-      const id = (current.id || "").toLowerCase();
-      const className =
-        typeof current.className === "string"
-          ? current.className.toLowerCase()
-          : "";
-      if (
-        src.includes("vidsrc") ||
-        src.includes("youtube") ||
-        id.includes("vidsrc") ||
-        className.includes("vidsrc")
-      ) {
+      if (isTrustedPlayerIframe(current)) {
         return true;
       }
     }
@@ -1105,10 +1166,7 @@ function inspectHitStackAtPoint(
   playerContainer: Element
 ): void {
   for (const el of elements) {
-    if (
-      el.tagName === "IFRAME" &&
-      ((el as HTMLIFrameElement).src || "").toLowerCase().includes("vidsrc")
-    ) {
+    if (el.tagName === "IFRAME" && isTrustedPlayerIframe(el)) {
       break;
     }
     if (el === playerContainer) {
@@ -1360,11 +1418,8 @@ export function initAdBlockerGlobalInterceptors(): () => void {
     const target = event.target as HTMLElement | null;
     if (!target) return;
 
-    // Allow direct interaction with the vidsrc iframe
-    if (
-      target.tagName === "IFRAME" &&
-      ((target as HTMLIFrameElement).src || "").toLowerCase().includes("vidsrc")
-    ) {
+    // Allow direct interaction with our trusted cinema iframe
+    if (target.tagName === "IFRAME" && isTrustedPlayerIframe(target)) {
       return;
     }
 
