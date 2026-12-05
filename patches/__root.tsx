@@ -106,6 +106,10 @@ import "@/styles.css";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { checkForAppUpdates } from "@/lib/updater";
 import {
+  getPlatformCapabilities,
+  applyPlatformAttributesToDocument,
+} from "@/lib/platform-runtime";
+import {
   ADMIN_STORE_UPDATED_EVENT,
   getCachedBrandingConfig,
   refreshRemoteRuntimeConfig,
@@ -1138,6 +1142,7 @@ function getRootThemeTokens(theme: AppTheme): RootThemeTokens {
 
 async function updateNativeStatusBar(theme: AppTheme) {
   if (typeof window === "undefined") return;
+  if (!getPlatformCapabilities().runNativeBridges) return;
   try {
     const hex = themeStatusBarMap[theme] || "#050b1a";
     await StatusBar.setBackgroundColor({ color: hex });
@@ -1352,6 +1357,8 @@ function RootComponent() {
     select: (state) => state.location.pathname,
   });
 
+  const platformCaps = getPlatformCapabilities();
+
   const isPlayerRoute =
     pathname.startsWith("/live-player") || pathname.startsWith("/player");
 
@@ -1488,7 +1495,9 @@ function RootComponent() {
       if (!active) return;
       setRemoteBranding(branding);
       setActiveEnforcement(getActiveEnforcementForCurrentUser());
-      syncRemoteAdblockToNativeBridge();
+      if (platformCaps.runNativeBridges) {
+        syncRemoteAdblockToNativeBridge();
+      }
       // Apply admin default theme override only if user has never picked a theme yet
       if (
         branding.forceDefaultTheme &&
@@ -1502,7 +1511,9 @@ function RootComponent() {
     };
 
     const syncRemote = (force = false) => {
-      syncRemoteAdblockToNativeBridge();
+      if (platformCaps.runNativeBridges) {
+        syncRemoteAdblockToNativeBridge();
+      }
       void refreshRemoteRuntimeConfig(force).then(({ branding }) => {
         applyRemote(branding);
       });
@@ -1522,9 +1533,11 @@ function RootComponent() {
     window.addEventListener(ADMIN_STORE_UPDATED_EVENT, onStoreUpdate);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
-    const updateTimer = window.setTimeout(() => {
-      void checkForAppUpdates(true);
-    }, 3000);
+    const updateTimer = platformCaps.showAppUpdater
+      ? window.setTimeout(() => {
+          void checkForAppUpdates(true);
+        }, 3000)
+      : 0;
     return () => {
       active = false;
       window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, onStoreUpdate);
@@ -1642,7 +1655,7 @@ function RootComponent() {
   // Initialize native Android always-alive background service & MediaSession
   // (Single Back-button authority runs FIRST so legacy back-to-exit warning never hijacks navigation!)
   useEffect(() => {
-    if (showFirstStartModal) return;
+    if (!platformCaps.runNativeBridges || showFirstStartModal) return;
     installSingleBackButtonAuthority();
     const cleanup = initBackgroundKeepAlive({
       onMediaPlay: () => {
@@ -1694,12 +1707,12 @@ function RootComponent() {
 
     if (shouldPauseRadio) {
       bgAudio.pause();
-      syncBackgroundRadioState(false);
+      if (platformCaps.runNativeBridges) syncBackgroundRadioState(false);
     } else if (bgMusicState === "playing") {
       bgAudio.play();
-      syncBackgroundRadioState(true);
+      if (platformCaps.runNativeBridges) syncBackgroundRadioState(true);
     } else {
-      syncBackgroundRadioState(false);
+      if (platformCaps.runNativeBridges) syncBackgroundRadioState(false);
     }
   }, [webAuthenticated, showFirstStartModal, showSplashIntro, pathname, bgMusicState]);
 
@@ -1729,9 +1742,9 @@ function RootComponent() {
     };
   }, [showFirstStartModal, showSplashIntro, bgMusicState]);
 
-  // Global soft remote click sound (single delegated listener, zero per-button cost)
+  // Global soft remote click sound (Native APK + Console/TV Browsers only)
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || !platformCaps.showTvInputHelpers) return;
     const handleGlobalClick = (e: MouseEvent) => {
       if (!getUiClickSounds()) return;
       const target = e.target as HTMLElement | null;
@@ -1767,8 +1780,9 @@ function RootComponent() {
     return () => window.clearInterval(interval);
   }, [showCornerClock]);
 
-  // Active Couch Sleep Timer Engine
+  // Active Couch Sleep Timer Engine (Native APK only — OS handles sleep on Web)
   useEffect(() => {
+    if (!platformCaps.enableSleepTimer) return;
     const armSleepTimer = () => {
       if (sleepTimerRef.current) {
         window.clearTimeout(sleepTimerRef.current);
@@ -1802,8 +1816,11 @@ function RootComponent() {
   // Initial boot, Fire OS detection, document attributes, and startup tab routing
   useEffect(() => {
     if (typeof window !== "undefined") {
+      applyPlatformAttributesToDocument();
       getOrCreateDeviceId();
-      ensurePrimaryProfileInitialized();
+      if (platformCaps.showHouseholdProfileSwitcher) {
+        ensurePrimaryProfileInitialized();
+      }
       applyAllSettingsToDocument();
 
       const ua = navigator.userAgent.toLowerCase();
@@ -2087,13 +2104,15 @@ function RootComponent() {
     const deviceId = getOrCreateDeviceId();
     const seenKey = "rabtv_trial_last_admin_msg_v1";
 
-    // 1. Backfill / verify trial_devices.json once per session (catches legacy trials & revocations)
-    void syncActiveTrialTelemetry().then((res) => {
-      if (!cancelled && res.revoked) {
-        setIsTrialActive(false);
-        setShowFirstStartModal(true);
-      }
-    });
+    // 1. Backfill / verify trial_devices.json once per session (Native APK only — Web trials sync via web-auth-client)
+    if (platformCaps.runApkTrialTelemetry) {
+      void syncActiveTrialTelemetry().then((res) => {
+        if (!cancelled && res.revoked) {
+          setIsTrialActive(false);
+          setShowFirstStartModal(true);
+        }
+      });
+    }
 
     // 2. Poll ETag-cached activation_requests.json even while minimized so Admin's replies & keys notify immediately
     const checkReplies = async () => {
@@ -2270,10 +2289,10 @@ function RootComponent() {
     }
     if (state === "playing") {
       bgAudio.play();
-      syncBackgroundRadioState(true);
+      if (platformCaps.runNativeBridges) syncBackgroundRadioState(true);
     } else {
       bgAudio.pause();
-      syncBackgroundRadioState(false);
+      if (platformCaps.runNativeBridges) syncBackgroundRadioState(false);
     }
   };
 
@@ -2294,7 +2313,7 @@ function RootComponent() {
     { id: "cyan", label: "🔷 Cyan / Sky" },
   ];
 
-  const activeCursorUri = helpfulMouse ? getCursorSvgDataUri(cursorStyle) : "";
+  const activeCursorUri = platformCaps.showTvInputHelpers && helpfulMouse ? getCursorSvgDataUri(cursorStyle) : "";
 
   return (
     <html lang="en" data-theme={appTheme}>
@@ -2321,17 +2340,19 @@ function RootComponent() {
           />
         )}
 
-        {/* Household Multi-Profile Switcher ("Who's Watching?") */}
-        <ProfileSwitcherModal
-          isOpen={webAuthenticated && showProfileSwitcher && !showSplashIntro && !showFirstStartModal}
-          appTheme={appTheme}
-          canDismiss={true}
-          onClose={() => setShowProfileSwitcher(false)}
-        />
+        {/* Household Multi-Profile Switcher ("Who's Watching?" — Native APK only) */}
+        {platformCaps.showHouseholdProfileSwitcher && (
+          <ProfileSwitcherModal
+            isOpen={webAuthenticated && showProfileSwitcher && !showSplashIntro && !showFirstStartModal}
+            appTheme={appTheme}
+            canDismiss={true}
+            onClose={() => setShowProfileSwitcher(false)}
+          />
+        )}
         <PreviewHostBridge />
         {remoteBranding.holidayOverlayEnabled !== false && <HolidayOverlay />}
         <AppWallpaper />
-        <Screensaver />
+        {platformCaps.enableScreensaver && <Screensaver />}
         <AuthProvider>
           {/* Account Ban / Suspension Full-Screen Enforcement Lock (Never locks Admin devices) */}
           {!isAdmin &&
@@ -2889,7 +2910,8 @@ function RootComponent() {
             onClose={() => setShowBugFeedModal(false)}
           />
 
-          {/* FIRST-START ACTIVATION MODAL CALL (Runs BEFORE SplashIntro when activation is needed) */}
+          {/* FIRST-START ACTIVATION MODAL CALL (Native APK only — Web uses WebAuthGate) */}
+          {platformCaps.useLegacyApkActivation && (
           <ActivationModal
             isOpen={showFirstStartModal}
             splashActive={showSplashIntro && !showFirstStartModal}
@@ -2919,6 +2941,7 @@ function RootComponent() {
             getPrimaryAccentColor={getPrimaryAccentColor}
             getPrimaryBgColor={getPrimaryBgColor}
           />
+          )}
 
           {/* TERMS OF SERVICE & LEGAL DISCLAIMER MODAL */}
           <TermsOfServiceModal
