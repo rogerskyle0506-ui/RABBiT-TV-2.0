@@ -246,6 +246,18 @@ const VIEWPORT_HEADER_STYLES = `
   }
 
   /* =========================================================================
+     NATIVE APP ZOOM LOCK: Allow 360° Panning/Scrolling, Block Pinch & Double-Tap Zoom
+     ========================================================================= */
+  html,
+  body,
+  #root {
+    touch-action: pan-x pan-y;
+    -ms-touch-action: pan-x pan-y;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  /* =========================================================================
      HEADER: Portrait Phones (< 640px) — Strict 2-Row Viewport-Locked Grid
      ========================================================================= */
   .rabtv-hdr-bar {
@@ -1324,7 +1336,11 @@ export const Route = createRootRoute({
   head: () => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      {
+        name: "viewport",
+        content:
+          "width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover",
+      },
     ],
     title: "RABTV - Stream Your Favorite Shows",
   }),
@@ -1533,6 +1549,88 @@ function RootComponent() {
   // Initialize universal D-Pad, Xbox/PlayStation Gamepad, Mouse & Keyboard navigation
   useEffect(() => {
     return initUniversalInputNav();
+  }, []);
+
+  // Hardcode Native-App Viewport Lock (Blocks pinch-zoom, double-tap zoom & Ctrl+wheel zoom
+  // across Android WebView, iOS Safari & Desktop while keeping 360° scrolling 100% smooth!)
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+
+    const lockedViewport =
+      "width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover";
+    let vpMeta = document.querySelector('meta[name="viewport"]');
+    if (!vpMeta) {
+      vpMeta = document.createElement("meta");
+      vpMeta.setAttribute("name", "viewport");
+      document.head.appendChild(vpMeta);
+    }
+    if (vpMeta.getAttribute("content") !== lockedViewport) {
+      vpMeta.setAttribute("content", lockedViewport);
+    }
+
+    let lastTouchEndAt = 0;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches && e.touches.length > 1) {
+        e.preventDefault();
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches && e.touches.length > 1) {
+        e.preventDefault();
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      const now = Date.now();
+      if (now - lastTouchEndAt <= 280 && e.touches.length === 0) {
+        e.preventDefault();
+      }
+      lastTouchEndAt = now;
+    };
+
+    const onGesture = (e: Event) => {
+      e.preventDefault();
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+      }
+    };
+
+    const onKeyZoom = (e: KeyboardEvent) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key === "+" || e.key === "-" || e.key === "=" || e.key === "0")
+      ) {
+        e.preventDefault();
+      }
+    };
+
+    document.addEventListener("touchstart", onTouchStart, { passive: false });
+    document.addEventListener("touchmove", onTouchMove, { passive: false });
+    document.addEventListener("touchend", onTouchEnd, { passive: false });
+    document.addEventListener("gesturestart", onGesture, { passive: false } as any);
+    document.addEventListener("gesturechange", onGesture, { passive: false } as any);
+    document.addEventListener("gestureend", onGesture, { passive: false } as any);
+    window.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("keydown", onKeyZoom);
+
+    return () => {
+      document.removeEventListener("touchstart", onTouchStart);
+      document.removeEventListener("touchmove", onTouchMove);
+      document.removeEventListener("touchend", onTouchEnd);
+      document.removeEventListener("gesturestart", onGesture as any);
+      document.removeEventListener("gesturechange", onGesture as any);
+      document.removeEventListener("gestureend", onGesture as any);
+      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", onKeyZoom);
+    };
   }, []);
 
   // Seamless Cross-Device Cloud Profile, Theme, Mascot, Favorites & Watch History Sync
