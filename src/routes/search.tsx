@@ -27,6 +27,11 @@ import {
 } from "@/lib/settings";
 import { MediaCard } from "@/routes/index";
 import { AppWallpaper } from "@/components/AppWallpaper";
+import { MascotAvatar } from "@/components/MascotAvatar";
+import {
+  MemberProfileView,
+  MemberMilestoneBadges,
+} from "@/components/MemberProfileView";
 import { isTitleDisliked, recordWatchHistory } from "@/lib/watch-history";
 import { isTitleBroken } from "@/lib/broken-links";
 import {
@@ -36,17 +41,37 @@ import {
   type SourcesManifest,
 } from "@/lib/admin-store";
 import { searchLiveChannels, type LiveChannel } from "@/lib/live-feed-service";
+import { readGistJsonFile, isGistConfigured } from "@/lib/gist-client";
+import { isUserChatAllowed } from "@/lib/chat-moderation";
+import {
+  fetchCompleteServerDirectory,
+  computeDedicationStats,
+  COMMUNITY_REVIEWS_FILE,
+  MEMBER_PROFILES_UPDATED_EVENT,
+  type MemberPublicProfile,
+} from "@/lib/member-profiles";
+import {
+  triggerOpenUserChat,
+  getMyChatIdentity,
+  fetchUserChatNetwork,
+  toggleWatchBuddy,
+  blockChatUserImmediately,
+  reportChatHarassment,
+  sendUserChatMessage,
+  type UserChatNetworkDoc,
+} from "@/lib/user-chat-service";
 
 const TMDB_API_KEY =
   ((import.meta as any).env?.VITE_TMDB_API_KEY as string) || "";
 const TMDB_BASE_URL = "https://api.themoviedb.org/3/";
 const RECENT_SEARCHES_KEY = "rabtv_recent_searches_v1";
 const SMART_BEHAVIOR_KEY = "rabtv_search_behavior_v1";
+const COMMUNITY_POSTS_FILE = "community_posts.json"; // Future-ready social movie posts feed
 const FETCH_TIMEOUT_MS = 8500;
-const PREDICTIVE_DEBOUNCE_MS = 280;
+const PREDICTIVE_DEBOUNCE_MS = 260;
 
 // =============================================================================
-// NEW PHASE-1 COMMITTED SEARCH PAGE IMAGE ASSETS (10 ISOLATED FILES)
+// HD ARMORED SEARCH PAGE & PILL-TRACK IMAGE ASSETS
 // =============================================================================
 const IMG_DECK_FRAME_9SLICE =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg";
@@ -56,6 +81,8 @@ const IMG_CATALOG_BANNER_BG =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-catalog-banner-background.jpg";
 const IMG_INPUT_BAR_BG =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-input-bar-background.jpg";
+const IMG_PILL_TRACK_WRAPPER =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-track-background.jpg";
 const IMG_BTN_HOME =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-button-home-primary.jpg";
 const IMG_BTN_SUBMIT =
@@ -72,65 +99,92 @@ const IMG_DROPDOWN_MENU_PANEL =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-dropdown-menu-panel.jpg";
 
 /**
- * 6-Theme Hue-Shift Tokens & Armored UI Plate Geometry
- * Synced 1:1 with Index, Details, and Player pages.
+ * 6-Theme Hue-Shift Tokens, Calibrated Bezel Safe-Zones, Armored Pill-Track
+ * Wrappers & Paid-App GPU Animations (prefers-reduced-motion safe).
  */
 const SEARCH_PAGE_STYLES = `
   :root,
   html[data-theme="violet"] {
     --rabtv-srch-plate-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02);
     --rabtv-srch-play-filter: hue-rotate(-74deg) saturate(1.16) brightness(1.05);
-    --rabtv-srch-ambient-ring: rgba(168, 85, 247, 0.34);
+    --rabtv-srch-ambient-ring: rgba(168, 85, 247, 0.38);
+    --rabtv-srch-accent: #c084fc;
   }
 
   html[data-theme="red"] {
     --rabtv-srch-plate-filter: hue-rotate(0deg) saturate(1.08) brightness(1.0);
     --rabtv-srch-play-filter: hue-rotate(0deg) saturate(1.14) brightness(1.04);
-    --rabtv-srch-ambient-ring: rgba(196, 40, 42, 0.38);
+    --rabtv-srch-ambient-ring: rgba(239, 68, 68, 0.42);
+    --rabtv-srch-accent: #f87171;
   }
 
   html[data-theme="midnight"] {
     --rabtv-srch-plate-filter: hue-rotate(-132deg) saturate(1.14) brightness(1.04);
     --rabtv-srch-play-filter: hue-rotate(-128deg) saturate(1.18) brightness(1.06);
-    --rabtv-srch-ambient-ring: rgba(56, 189, 248, 0.34);
+    --rabtv-srch-ambient-ring: rgba(56, 189, 248, 0.38);
+    --rabtv-srch-accent: #7dd3fc;
   }
 
   html[data-theme="emerald"] {
     --rabtv-srch-plate-filter: hue-rotate(154deg) saturate(1.10) brightness(1.02);
     --rabtv-srch-play-filter: hue-rotate(150deg) saturate(1.15) brightness(1.04);
-    --rabtv-srch-ambient-ring: rgba(16, 185, 129, 0.34);
+    --rabtv-srch-ambient-ring: rgba(16, 185, 129, 0.38);
+    --rabtv-srch-accent: #6ee7b7;
   }
 
   html[data-theme="amber"] {
     --rabtv-srch-plate-filter: hue-rotate(28deg) saturate(1.14) brightness(1.04);
     --rabtv-srch-play-filter: hue-rotate(24deg) saturate(1.18) brightness(1.06);
-    --rabtv-srch-ambient-ring: rgba(245, 158, 11, 0.34);
+    --rabtv-srch-ambient-ring: rgba(245, 158, 11, 0.38);
+    --rabtv-srch-accent: #fcd34d;
   }
 
   html[data-theme="cyan"] {
     --rabtv-srch-plate-filter: hue-rotate(-154deg) saturate(1.12) brightness(1.04);
     --rabtv-srch-play-filter: hue-rotate(-150deg) saturate(1.16) brightness(1.06);
-    --rabtv-srch-ambient-ring: rgba(34, 211, 238, 0.36);
+    --rabtv-srch-ambient-ring: rgba(34, 211, 238, 0.40);
+    --rabtv-srch-accent: #67e8f9;
+  }
+
+  @keyframes rabtvSrchDeckIn {
+    0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.985); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+
+  @keyframes rabtvSrchDropIn {
+    0% { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.975); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+
+  @keyframes rabtvSrchCardRise {
+    0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.97); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+
+  @keyframes rabtvSrchShimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
   }
 
   /* Main Search Control Deck (9-Sliced Armored Frame — Zero Stretch in Portrait OR Landscape!) */
   .rabtv-srch-deck {
     position: relative;
     box-sizing: border-box;
-    padding: 24px 18px !important;
-    background-color: rgba(12, 10, 9, 0.90);
+    padding: 24px 16px !important;
+    background-color: rgba(12, 10, 9, 0.92);
     overflow: visible;
-    transition: box-shadow 260ms ease;
+    animation: rabtvSrchDeckIn 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    transition: box-shadow 260ms ease, transform 220ms ease;
   }
 
   @media (min-width: 640px) {
     .rabtv-srch-deck {
-      padding: 28px 30px !important;
+      padding: 28px 28px !important;
     }
   }
 
   .rabtv-srch-deck--engaged {
-    box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.32), 0 0 36px var(--rabtv-srch-ambient-ring);
+    box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.36), 0 0 42px var(--rabtv-srch-ambient-ring);
   }
 
   .rabtv-srch-deck-9slice {
@@ -139,7 +193,7 @@ const SEARCH_PAGE_STYLES = `
     box-sizing: border-box;
     border-style: solid;
     border-color: transparent;
-    border-width: 22px 18px;
+    border-width: 22px 16px;
     border-image-source: url("${IMG_DECK_FRAME_9SLICE}");
     border-image-slice: 13% 11% fill;
     border-image-repeat: stretch;
@@ -154,15 +208,14 @@ const SEARCH_PAGE_STYLES = `
     }
   }
 
-  /* Unstretched Bottom-Right Detective Rabbit Accent Watermark (Never Distorts in Tall Portrait!) */
   .rabtv-srch-deck-bg {
     position: absolute;
-    inset: 16px 14px;
+    inset: 14px 12px;
     border-radius: 16px;
     background-size: min(440px, 78%) auto;
     background-position: right bottom;
     background-repeat: no-repeat;
-    opacity: 0.28;
+    opacity: 0.24;
     filter: var(--rabtv-srch-plate-filter);
     pointer-events: none;
     z-index: 0;
@@ -170,24 +223,30 @@ const SEARCH_PAGE_STYLES = `
 
   .rabtv-srch-deck-scrim {
     position: absolute;
-    inset: 16px 14px;
+    inset: 14px 12px;
     border-radius: 16px;
     background: radial-gradient(
       ellipse 84% 82% at 38% 36%,
-      rgba(12, 10, 9, 0.70) 0%,
-      rgba(12, 10, 9, 0.56) 68%,
-      rgba(12, 10, 9, 0.34) 100%
+      rgba(12, 10, 9, 0.72) 0%,
+      rgba(12, 10, 9, 0.58) 68%,
+      rgba(12, 10, 9, 0.36) 100%
     );
     pointer-events: none;
     z-index: 1;
   }
 
-  /* 9-Sliced Search Input Bar Housing (Zero Clamp Squishing & Full Room for Text in Portrait!) */
+  /* 9-Sliced Search Input Bar Housing (Calibrated Safe Padding — Zero Overlap on Side Bezels!) */
   .rabtv-srch-input-shell {
     position: relative;
     background-color: #0c0a09;
     overflow: hidden;
     contain: layout paint;
+    transition: box-shadow 220ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .rabtv-srch-input-shell:focus-within {
+    box-shadow: 0 0 24px var(--rabtv-srch-ambient-ring);
+    transform: translateY(-1px);
   }
 
   .rabtv-srch-input-bg {
@@ -200,7 +259,7 @@ const SEARCH_PAGE_STYLES = `
     border-image-source: url("${IMG_INPUT_BAR_BG}");
     border-image-slice: 22% 14% fill;
     border-image-repeat: stretch;
-    opacity: 0.94;
+    opacity: 0.96;
     filter: var(--rabtv-srch-plate-filter);
     pointer-events: none;
     z-index: 0;
@@ -210,30 +269,65 @@ const SEARCH_PAGE_STYLES = `
     position: absolute;
     inset: 5px 14px;
     border-radius: 8px;
-    background: linear-gradient(180deg, rgba(12, 10, 9, 0.42) 0%, rgba(12, 10, 9, 0.58) 100%);
+    background: linear-gradient(180deg, rgba(12, 10, 9, 0.44) 0%, rgba(12, 10, 9, 0.62) 100%);
     pointer-events: none;
     z-index: 1;
   }
 
-  /* Smooth Horizontal Scroll Track Mask (Eliminates Abrupt Hard-Clipped Pill Edges!) */
+  /* HD Armored Pill-Track Wrapper Rail (Gives Every Pill Bar a Cohesive Metallic Console Housing!) */
+  .rabtv-srch-pill-track {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    background-color: rgba(10, 9, 12, 0.88);
+    overflow: hidden;
+    box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.82), 0 6px 18px rgba(0, 0, 0, 0.55);
+  }
+
+  .rabtv-srch-pill-track-bg {
+    position: absolute;
+    inset: 0;
+    background-image: url("${IMG_PILL_TRACK_WRAPPER}");
+    background-size: 100% 100%;
+    background-position: center center;
+    opacity: 0.72;
+    filter: var(--rabtv-srch-plate-filter);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .rabtv-srch-pill-track-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(12, 10, 9, 0.46) 0%, rgba(12, 10, 9, 0.68) 100%);
+    pointer-events: none;
+    z-index: 1;
+  }
+
   .rabtv-srch-pill-scroll {
+    position: relative;
+    z-index: 2;
     -webkit-mask-image: linear-gradient(
       to right,
       transparent 0%,
-      black 14px,
-      black calc(100% - 14px),
+      black 12px,
+      black calc(100% - 12px),
       transparent 100%
     );
     mask-image: linear-gradient(
       to right,
       transparent 0%,
-      black 14px,
-      black calc(100% - 14px),
+      black 12px,
+      black calc(100% - 12px),
       transparent 100%
     );
   }
 
-  /* Universal Image-Backed Armored Button */
+  /* Universal Image-Backed Armored Button with Smooth Pop-Out Magnification */
   .rabtv-srch-img-btn {
     position: relative;
     overflow: hidden;
@@ -241,15 +335,19 @@ const SEARCH_PAGE_STYLES = `
     border: 0 !important;
     box-shadow: none !important;
     contain: layout paint;
-    transition: transform 150ms ease, opacity 150ms ease;
+    transition: transform 185ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease, box-shadow 190ms ease;
+    will-change: transform;
   }
 
-  .rabtv-srch-img-btn:hover:not(:disabled) {
-    transform: scale(1.03);
+  .rabtv-srch-img-btn:hover:not(:disabled),
+  .rabtv-srch-img-btn:focus-visible:not(:disabled) {
+    transform: translateY(-2px) scale(1.045);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.76), 0 0 18px var(--rabtv-srch-ambient-ring) !important;
+    z-index: 12;
   }
 
   .rabtv-srch-img-btn:active:not(:disabled) {
-    transform: scale(0.97);
+    transform: scale(0.96);
   }
 
   .rabtv-srch-img-btn-art {
@@ -260,17 +358,17 @@ const SEARCH_PAGE_STYLES = `
     background-repeat: no-repeat;
     pointer-events: none;
     z-index: 0;
-    transition: filter 160ms ease, transform 160ms ease;
+    transition: filter 160ms ease, transform 180ms ease;
     -webkit-mask-image: radial-gradient(
-      ellipse 92% 84% at 50% 50%,
-      rgba(12, 10, 9, 1) 72%,
-      rgba(12, 10, 9, 0.62) 94%,
+      ellipse 94% 86% at 50% 50%,
+      rgba(12, 10, 9, 1) 74%,
+      rgba(12, 10, 9, 0.68) 94%,
       transparent 100%
     );
     mask-image: radial-gradient(
-      ellipse 92% 84% at 50% 50%,
-      rgba(12, 10, 9, 1) 72%,
-      rgba(12, 10, 9, 0.62) 94%,
+      ellipse 94% 86% at 50% 50%,
+      rgba(12, 10, 9, 1) 74%,
+      rgba(12, 10, 9, 0.68) 94%,
       transparent 100%
     );
   }
@@ -282,7 +380,7 @@ const SEARCH_PAGE_STYLES = `
 
   .rabtv-srch-img-btn-art--active {
     opacity: 0.98;
-    filter: saturate(1.08) brightness(1.05);
+    filter: saturate(1.12) brightness(1.06);
   }
 
   .rabtv-srch-img-btn-art--primary {
@@ -292,11 +390,11 @@ const SEARCH_PAGE_STYLES = `
 
   .rabtv-srch-img-btn-art--danger {
     opacity: 0.96;
-    filter: saturate(1.12) brightness(1.02);
+    filter: saturate(1.14) brightness(1.02);
   }
 
   .rabtv-srch-img-btn:hover:not(:disabled) .rabtv-srch-img-btn-art {
-    filter: brightness(1.12) saturate(1.12);
+    filter: brightness(1.14) saturate(1.14);
     transform: scale(1.02);
   }
 
@@ -320,22 +418,26 @@ const SEARCH_PAGE_STYLES = `
     text-shadow: 0 1px 4px rgba(12, 10, 9, 0.96), 0 0 10px rgba(12, 10, 9, 0.85);
   }
 
-  /* Pixel-Calibrated Dropdown Trigger: Cyan Chevron Locked Dead-Center Inside Black Square Socket (83.8%) */
+  /* Calibrated Armored Dropdown Trigger — Generous Left & Right Safe Margins (Zero Bezel Clipping!) */
   .rabtv-srch-dd-trigger {
     position: relative;
     overflow: hidden;
     box-sizing: border-box;
     min-height: 54px;
-    padding: 9px 27% 9px 18px !important;
+    padding: 8px 24% 8px clamp(26px, 8.8%, 36px) !important;
     background-color: #0c0a09;
     border: 0 !important;
     contain: layout paint;
+    transition: transform 185ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 190ms ease, filter 160ms ease;
+    will-change: transform;
   }
 
-  @media (min-width: 640px) {
-    .rabtv-srch-dd-trigger {
-      padding: 9px 27% 9px 22px !important;
-    }
+  .rabtv-srch-dd-trigger:hover:not(:disabled),
+  .rabtv-srch-dd-trigger:focus-visible:not(:disabled) {
+    transform: translateY(-2px) scale(1.025);
+    filter: brightness(1.10);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.72), 0 0 18px var(--rabtv-srch-ambient-ring);
+    z-index: 12;
   }
 
   .rabtv-srch-dd-trigger-bg {
@@ -358,6 +460,7 @@ const SEARCH_PAGE_STYLES = `
     z-index: 10;
     line-height: 1;
     pointer-events: none;
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .rabtv-srch-dd-chevron--open {
@@ -369,13 +472,15 @@ const SEARCH_PAGE_STYLES = `
     left: 0;
     right: 0;
     top: calc(100% + 6px);
-    z-index: 60;
+    z-index: 70;
     box-sizing: border-box;
-    padding: clamp(14px, 4vw, 20px) clamp(14px, 5.5%, 24px) !important;
+    padding: clamp(12px, 3.5vw, 18px) clamp(14px, 5%, 22px) !important;
     border-radius: 18px;
     overflow: hidden;
     background-color: #0c0a09;
-    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.94), 0 0 22px var(--rabtv-srch-ambient-ring);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.96), 0 0 26px var(--rabtv-srch-ambient-ring);
+    animation: rabtvSrchDropIn 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    transform-origin: top center;
   }
 
   .rabtv-srch-dd-menu-bg {
@@ -390,21 +495,23 @@ const SEARCH_PAGE_STYLES = `
     z-index: 0;
   }
 
-  /* Panoramic Catalog & Section Banner (Male Rabbit at Computer Terminal on Right Flank) */
+  /* Panoramic Catalog & Section Banner (Calibrated Left/Right Safe Zone — Zero Edge Clipping!) */
   .rabtv-srch-banner {
     position: relative;
     width: 100%;
-    min-height: clamp(56px, 14vw, 84px);
+    min-height: clamp(54px, 13vw, 80px);
     box-sizing: border-box;
-    padding: clamp(12px, 3vw, 20px) clamp(92px, 28%, 215px) clamp(12px, 3vw, 20px) clamp(24px, 7%, 58px);
+    padding: clamp(12px, 2.8vw, 18px) clamp(84px, 24%, 205px) clamp(12px, 2.8vw, 18px) clamp(18px, 5.2%, 48px);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
     border-radius: 20px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     overflow: hidden;
     background-color: #0c0a09;
     contain: layout paint;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.7);
   }
 
   .rabtv-srch-banner-bg {
@@ -415,18 +522,6 @@ const SEARCH_PAGE_STYLES = `
     background-repeat: no-repeat;
     opacity: 0.84;
     filter: var(--rabtv-srch-plate-filter);
-    -webkit-mask-image: radial-gradient(
-      ellipse 96% 90% at 50% 50%,
-      rgba(12, 10, 9, 1) 74%,
-      rgba(12, 10, 9, 0.72) 93%,
-      rgba(12, 10, 9, 0.32) 100%
-    );
-    mask-image: radial-gradient(
-      ellipse 96% 90% at 50% 50%,
-      rgba(12, 10, 9, 1) 74%,
-      rgba(12, 10, 9, 0.72) 93%,
-      rgba(12, 10, 9, 0.32) 100%
-    );
     pointer-events: none;
     z-index: 0;
   }
@@ -441,15 +536,68 @@ const SEARCH_PAGE_STYLES = `
   .rabtv-srch-banner-scrim {
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, rgba(12, 10, 9, 0.62) 0%, rgba(12, 10, 9, 0.36) 62%, rgba(12, 10, 9, 0.08) 100%);
+    background: linear-gradient(90deg, rgba(12, 10, 9, 0.72) 0%, rgba(12, 10, 9, 0.42) 60%, rgba(12, 10, 9, 0.10) 100%);
     pointer-events: none;
     z-index: 1;
+  }
+
+  /* Interactive Pop-Out Cards (Members, Posts, Live TV, Cast) & Staggered Entry */
+  .rabtv-srch-card-anim {
+    animation: rabtvSrchCardRise 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .rabtv-srch-pop-card {
+    position: relative;
+    transition: transform 210ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 210ms ease, border-color 190ms ease;
+    will-change: transform;
+  }
+
+  .rabtv-srch-pop-card:hover,
+  .rabtv-srch-pop-card:focus-visible,
+  .rabtv-srch-pop-card:focus-within {
+    transform: translateY(-4px) scale(1.03);
+    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.85), 0 0 24px var(--rabtv-srch-ambient-ring);
+    border-color: rgba(255, 255, 255, 0.35);
+    z-index: 14;
+  }
+
+  .rabtv-srch-drop-anim {
+    animation: rabtvSrchDropIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    transform-origin: top center;
+  }
+
+  .rabtv-srch-skeleton {
+    background: linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.04) 25%,
+      rgba(255, 255, 255, 0.12) 50%,
+      rgba(255, 255, 255, 0.04) 75%
+    );
+    background-size: 200% 100%;
+    animation: rabtvSrchShimmer 1.35s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rabtv-srch-deck,
+    .rabtv-srch-dd-menu,
+    .rabtv-srch-card-anim,
+    .rabtv-srch-drop-anim,
+    .rabtv-srch-skeleton {
+      animation: none !important;
+    }
+    .rabtv-srch-img-btn,
+    .rabtv-srch-dd-trigger,
+    .rabtv-srch-pop-card {
+      transition: none !important;
+    }
   }
 `;
 
 // =============================================================================
 // TYPES & CONFIGURATION
 // =============================================================================
+type SearchScope = "all" | "movie" | "tv" | "live" | "members" | "community";
+
 interface PersonMatch {
   id: number;
   name: string;
@@ -460,10 +608,26 @@ interface PersonMatch {
 interface PredictiveMatch {
   id: string;
   title: string;
-  mediaType: "movie" | "tv" | "person";
+  mediaType: "movie" | "tv" | "person" | "member";
   year?: string;
   rating?: string;
   posterUrl?: string;
+  mascot?: string;
+  memberProfile?: MemberPublicProfile;
+}
+
+interface CommunityFeedItem {
+  id: string;
+  kind: "review" | "post";
+  authorId: string;
+  authorName: string;
+  authorMascot?: string;
+  mediaTitle: string;
+  mediaId?: string;
+  mediaType?: "movie" | "tv";
+  rating?: number;
+  text: string;
+  createdAt: number;
 }
 
 type SortOption =
@@ -620,7 +784,7 @@ const MATURE_LIVE_KEYWORDS = [
 ];
 
 // =============================================================================
-// SAFE STORAGE & BEHAVIOR HELPERS
+// SAFE STORAGE, BEHAVIOR & COMMUNITY FEED HELPERS
 // =============================================================================
 function sanitizeQuery(raw: string): string {
   return String(raw || "")
@@ -706,6 +870,112 @@ function loadGenreAffinity(): Record<string, number> {
     return JSON.parse(localStorage.getItem(SMART_BEHAVIOR_KEY) || "{}");
   } catch {
     return {};
+  }
+}
+
+function parseTs(raw: any): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 1_500_000_000) {
+    return raw > 1e12 ? raw : raw * 1000;
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const ms = Date.parse(raw);
+    if (!Number.isNaN(ms)) return ms;
+  }
+  return Date.now();
+}
+
+function formatShortDate(ts: number): string {
+  try {
+    return new Date(ts).toLocaleDateString([], {
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Loads public Movie Reviews (`community_reviews.json`) + future Social Movie Posts
+ * (`community_posts.json`) through the truncation-safe Multi-Gist router!
+ */
+async function fetchCommunityPostsAndReviews(): Promise<CommunityFeedItem[]> {
+  if (!isGistConfigured()) return [];
+  try {
+    const [reviewsRaw, postsRaw] = await Promise.all([
+      readGistJsonFile<any>(COMMUNITY_REVIEWS_FILE, null, {
+        bucket: "community",
+        force: false,
+        maxAgeMs: 30_000,
+      }).catch(() => null),
+      readGistJsonFile<any>(COMMUNITY_POSTS_FILE, null, {
+        bucket: "community",
+        force: false,
+        maxAgeMs: 30_000,
+      }).catch(() => null),
+    ]);
+
+    const items: CommunityFeedItem[] = [];
+
+    const ingest = (raw: any, kind: "review" | "post") => {
+      if (!raw) return;
+      const list: any[] = [];
+      if (Array.isArray(raw)) {
+        list.push(...raw);
+      } else if (typeof raw === "object") {
+        if (Array.isArray(raw.reviews)) list.push(...raw.reviews);
+        else if (Array.isArray(raw.posts)) list.push(...raw.posts);
+        else {
+          for (const [mediaKey, bucket] of Object.entries(raw)) {
+            if (Array.isArray(bucket)) {
+              for (const r of bucket) {
+                if (r && typeof r === "object") list.push({ ...r, _mediaKey: mediaKey });
+              }
+            } else if (bucket && typeof bucket === "object" && Array.isArray((bucket as any).reviews)) {
+              for (const r of (bucket as any).reviews) {
+                if (r && typeof r === "object") list.push({ ...r, _mediaKey: mediaKey });
+              }
+            }
+          }
+        }
+      }
+
+      for (const entry of list) {
+        if (!entry || typeof entry !== "object") continue;
+        const text = String(entry.text || entry.comment || entry.body || entry.review || "").trim();
+        if (!text) continue;
+        const authorName = String(
+          entry.authorName || entry.author || entry.username || entry.name || "Member"
+        ).trim();
+        const mediaKeyStr = String(entry._mediaKey || "");
+        const mType: "movie" | "tv" =
+          entry.mediaType === "tv" || mediaKeyStr.startsWith("tv") ? "tv" : "movie";
+        const rawMediaId = String(entry.mediaId || mediaKeyStr.replace(/^(movie|tv)[-_]?/, "") || "");
+        const ratingNum = Number(entry.rating ?? entry.stars ?? entry.score);
+
+        items.push({
+          id: String(entry.id || `${kind}-${items.length}-${text.slice(0, 12)}`),
+          kind,
+          authorId: String(entry.userId || entry.authorId || entry.deviceId || ""),
+          authorName,
+          authorMascot: typeof entry.mascot === "string" ? entry.mascot : undefined,
+          mediaTitle: String(
+            entry.mediaTitle || entry.title || entry.movieTitle || mediaKeyStr || "Movie Discussion"
+          ),
+          mediaId: /^\d+$/.test(rawMediaId) ? rawMediaId : undefined,
+          mediaType: mType,
+          rating: Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum : undefined,
+          text: text.slice(0, 260),
+          createdAt: parseTs(entry.createdAt || entry.timestamp || entry.date),
+        });
+      }
+    };
+
+    ingest(postsRaw, "post");
+    ingest(reviewsRaw, "review");
+    return items.sort((a, b) => b.createdAt - a.createdAt).slice(0, 60);
+  } catch {
+    return [];
   }
 }
 
@@ -822,6 +1092,69 @@ const ArmoredButton = memo(function ArmoredButton({
   );
 });
 
+/** Reusable Armored Pill-Track Wrapper Rail with Smooth Left/Right Scroll Arrows */
+const ArmoredPillTrackRail = memo(function ArmoredPillTrackRail({
+  scrollRef,
+  reducedMotion,
+  label,
+  scrollStep = 210,
+  children,
+}: {
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  reducedMotion: boolean;
+  label?: string;
+  scrollStep?: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rabtv-srch-pill-track">
+      <div className="rabtv-srch-pill-track-bg" aria-hidden="true" />
+      <div className="rabtv-srch-pill-track-scrim" aria-hidden="true" />
+
+      {label && (
+        <span className="relative z-10 text-[9.5px] font-black uppercase tracking-widest text-zinc-300 pl-1.5 pr-1 shrink-0 hidden sm:inline">
+          {label}
+        </span>
+      )}
+
+      <ArmoredButton
+        variant="idle"
+        ariaLabel="Scroll options left"
+        onClick={() =>
+          scrollRef.current?.scrollBy({
+            left: -scrollStep,
+            behavior: reducedMotion ? "auto" : "smooth",
+          })
+        }
+        className="relative z-10 h-8 w-7 sm:w-8 shrink-0 text-xs"
+      >
+        ‹
+      </ArmoredButton>
+
+      <div
+        ref={scrollRef}
+        className="rabtv-srch-pill-scroll flex-1 min-w-0 flex items-center gap-2 overflow-x-auto scrollbar-none px-2.5 py-1"
+      >
+        {children}
+      </div>
+
+      <ArmoredButton
+        variant="idle"
+        ariaLabel="Scroll options right"
+        onClick={() =>
+          scrollRef.current?.scrollBy({
+            left: scrollStep,
+            behavior: reducedMotion ? "auto" : "smooth",
+          })
+        }
+        className="relative z-10 h-8 w-7 sm:w-8 shrink-0 text-xs"
+      >
+        ›
+      </ArmoredButton>
+    </div>
+  );
+});
+
 interface DropdownOption {
   value: string;
   label: string;
@@ -878,23 +1211,23 @@ const ArmoredDropdown = memo(function ArmoredDropdown({
         onClick={onToggle}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
-        className="rabtv-srch-dd-trigger w-full rounded-xl text-left flex items-center cursor-pointer disabled:opacity-45 disabled:pointer-events-none focus:outline-none focus:ring-2 focus:ring-cyan-400 transition hover:brightness-110"
+        className="rabtv-srch-dd-trigger w-full rounded-xl text-left flex items-center cursor-pointer disabled:opacity-45 disabled:pointer-events-none focus:outline-none focus:ring-2 focus:ring-cyan-400"
       >
         <span
           className="rabtv-srch-dd-trigger-bg"
           aria-hidden="true"
           style={{ backgroundImage: `url(${IMG_DROPDOWN_TRIGGER})` }}
         />
-        <span className="relative z-10 flex flex-col min-w-0 w-full">
-          <span className="text-[9px] font-extrabold uppercase tracking-widest text-zinc-400 leading-none mb-0.5 truncate">
+        <span className="relative z-10 flex flex-col min-w-0 w-full pr-1">
+          <span className="text-[8.5px] font-extrabold uppercase tracking-wider text-zinc-400 leading-none mb-1 truncate">
             {label}
           </span>
-          <span className="text-xs font-extrabold text-white truncate drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+          <span className="text-[11.5px] sm:text-xs font-extrabold text-white truncate drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
             {current?.label || ""}
           </span>
         </span>
         <span
-          className={`rabtv-srch-dd-chevron text-sm font-black text-cyan-300 drop-shadow-[0_0_8px_rgba(34,211,238,0.85)] transition-transform duration-150 ${
+          className={`rabtv-srch-dd-chevron text-sm font-black text-cyan-300 drop-shadow-[0_0_8px_rgba(34,211,238,0.85)] ${
             isOpen ? "rabtv-srch-dd-chevron--open" : ""
           }`}
           aria-hidden="true"
@@ -960,13 +1293,15 @@ const ArmoredDropdown = memo(function ArmoredDropdown({
 /**
  * Isolated Uncontrolled Search Input with:
  * - Android WebView IME caret protection
- * - Predictive Instant Suggestions dropdown (ArrowUp / ArrowDown / Enter / Esc)
- * - Voice Search (Web Speech API ready) + Visual Search readiness trigger
- * - `/` keyboard shortcut to focus
+ * - Unified Predictive Instant Suggestions (Movies/TV + Cast + Server Member Profiles!)
+ * - Calibrated inner bezel padding (zero icon overlap on metal brackets)
+ * - Voice Search + Visual Search readiness + `/` shortcut
  */
 const SearchInputDeck = memo(function SearchInputDeck({
   syncedQuery,
   largeButtons,
+  serverMembers,
+  socialAllowed,
   onSubmitQuery,
   onClearQuery,
   onSelectPrediction,
@@ -975,6 +1310,8 @@ const SearchInputDeck = memo(function SearchInputDeck({
 }: {
   syncedQuery: string;
   largeButtons: boolean;
+  serverMembers: MemberPublicProfile[];
+  socialAllowed: boolean;
   onSubmitQuery: (raw: string) => void;
   onClearQuery: () => void;
   onSelectPrediction: (match: PredictiveMatch) => void;
@@ -984,7 +1321,7 @@ const SearchInputDeck = memo(function SearchInputDeck({
   const inputRef = useRef<HTMLInputElement>(null);
   const [hasValue, setHasValue] = useState<boolean>(Boolean(syncedQuery));
   const [liveTerm, setLiveTerm] = useState<string>(syncedQuery);
-  const [predictions, setPredictions] = useState<PredictiveMatch[]>([]);
+  const [tmdbPredictions, setTmdbPredictions] = useState<PredictiveMatch[]>([]);
   const [showPredictions, setShowPredictions] = useState<boolean>(false);
   const [highlightIdx, setHighlightIdx] = useState<number>(-1);
   const [isListening, setIsListening] = useState<boolean>(false);
@@ -998,7 +1335,7 @@ const SearchInputDeck = memo(function SearchInputDeck({
     setLiveTerm(syncedQuery);
   }, [syncedQuery]);
 
-  // Global `/` shortcut to jump directly into search
+  // Global `/` shortcut to focus search
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
@@ -1016,11 +1353,11 @@ const SearchInputDeck = memo(function SearchInputDeck({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Debounced Predictive Search (TMDB multi-search)
+  // Debounced TMDB Predictive Search
   useEffect(() => {
     const clean = sanitizeQuery(liveTerm);
     if (clean.length < 2 || !TMDB_API_KEY) {
-      setPredictions([]);
+      setTmdbPredictions([]);
       setHighlightIdx(-1);
       return;
     }
@@ -1036,7 +1373,7 @@ const SearchInputDeck = memo(function SearchInputDeck({
         );
         if (!res.ok) return;
         const data = await res.json();
-        const items = (data.results || []).slice(0, 6).map((r: any) => ({
+        const items = (data.results || []).slice(0, 5).map((r: any) => ({
           id: String(r.id),
           title: String(r.title || r.name || ""),
           mediaType:
@@ -1054,7 +1391,7 @@ const SearchInputDeck = memo(function SearchInputDeck({
               ? `https://image.tmdb.org/t/p/w92${r.profile_path}`
               : undefined,
         }));
-        setPredictions(items.filter((x: PredictiveMatch) => Boolean(x.title)));
+        setTmdbPredictions(items.filter((x: PredictiveMatch) => Boolean(x.title)));
         setHighlightIdx(-1);
       } catch {
         // ignore aborts
@@ -1066,6 +1403,29 @@ const SearchInputDeck = memo(function SearchInputDeck({
       controller.abort();
     };
   }, [liveTerm]);
+
+  // Merge live matching Server Member Profiles right into instant suggestions!
+  const predictions = useMemo<PredictiveMatch[]>(() => {
+    const q = sanitizeQuery(liveTerm).toLowerCase();
+    if (q.length < 2) return [];
+    const memberHits: PredictiveMatch[] = socialAllowed
+      ? serverMembers
+          .filter(
+            (m) =>
+              m.displayName.toLowerCase().includes(q) ||
+              (m.country || "").toLowerCase().includes(q)
+          )
+          .slice(0, 3)
+          .map((m) => ({
+            id: m.userId,
+            title: m.displayName,
+            mediaType: "member" as const,
+            mascot: m.mascot,
+            memberProfile: m,
+          }))
+      : [];
+    return [...memberHits, ...tmdbPredictions].slice(0, 8);
+  }, [liveTerm, socialAllowed, serverMembers, tmdbPredictions]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1082,7 +1442,7 @@ const SearchInputDeck = memo(function SearchInputDeck({
     }
     setHasValue(false);
     setLiveTerm("");
-    setPredictions([]);
+    setTmdbPredictions([]);
     setShowPredictions(false);
     onClearQuery();
   };
@@ -1151,12 +1511,12 @@ const SearchInputDeck = memo(function SearchInputDeck({
   return (
     <form onSubmit={handleSubmit} className="relative w-full space-y-2.5">
       <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center w-full">
-        {/* 9-Sliced Armored Search Input Bar (Full Unclipped Text Room in Portrait & Landscape) */}
+        {/* 9-Sliced Armored Search Input Bar (Calibrated Bezel Safe-Zone!) */}
         <div className="rabtv-srch-input-shell relative flex-1 min-w-0 rounded-2xl">
           <div className="rabtv-srch-input-bg" aria-hidden="true" />
           <div className="rabtv-srch-input-scrim" aria-hidden="true" />
 
-          <span className="absolute left-3.5 sm:left-5 top-1/2 -translate-y-1/2 z-10 text-xs sm:text-sm pointer-events-none text-cyan-300">
+          <span className="absolute left-5 sm:left-6 top-1/2 -translate-y-1/2 z-10 text-xs sm:text-sm pointer-events-none text-cyan-300">
             🔍
           </span>
 
@@ -1186,19 +1546,23 @@ const SearchInputDeck = memo(function SearchInputDeck({
               setLiveTerm(val);
               setShowPredictions(val.trim().length >= 2);
             }}
-            placeholder="Search titles, actors..."
+            placeholder={
+              socialAllowed
+                ? "Search movies, TV, live channels, members..."
+                : "Search movies, TV shows, actors..."
+            }
             style={{
               direction: "ltr",
               unicodeBidi: "plaintext",
               textAlign: "left",
             }}
-            className={`relative z-10 w-full bg-transparent pl-9 sm:pl-12 ${
-              hasValue ? "pr-[98px] sm:pr-[112px]" : "pr-[68px] sm:pr-[80px]"
+            className={`relative z-10 w-full bg-transparent pl-11 sm:pl-14 ${
+              hasValue ? "pr-[108px] sm:pr-[122px]" : "pr-[78px] sm:pr-[88px]"
             } py-3 text-xs sm:text-sm font-bold text-white placeholder-zinc-400 focus:outline-none`}
           />
 
-          {/* Inline Voice + Visual Search + Clear Triggers */}
-          <div className="absolute right-2.5 sm:right-3.5 top-1/2 -translate-y-1/2 z-20 flex items-center gap-1">
+          {/* Inline Voice + Visual Search + Clear Triggers (Safely inside right bezel!) */}
+          <div className="absolute right-4 sm:right-5 top-1/2 -translate-y-1/2 z-20 flex items-center gap-1">
             {hasValue && (
               <ArmoredButton
                 variant="danger"
@@ -1245,7 +1609,7 @@ const SearchInputDeck = memo(function SearchInputDeck({
         </ArmoredButton>
       </div>
 
-      {/* Predictive Instant Suggestions Popover */}
+      {/* Unified Predictive Instant Suggestions Popover (Movies + TV + Cast + Server Members!) */}
       {showPredictions && predictions.length > 0 && (
         <div className="rabtv-srch-dd-menu p-2">
           <div
@@ -1286,7 +1650,13 @@ const SearchInputDeck = memo(function SearchInputDeck({
                 <span className="rabtv-srch-img-btn-scrim" aria-hidden="true" />
                 <span className="relative z-10 flex items-center justify-between gap-2 w-full">
                   <span className="flex items-center gap-2 min-w-0">
-                    {p.posterUrl ? (
+                    {p.mediaType === "member" ? (
+                      <MascotAvatar
+                        mascot={p.mascot || "🐰"}
+                        size="xs"
+                        rounded="full"
+                      />
+                    ) : p.posterUrl ? (
                       <img
                         src={p.posterUrl}
                         alt=""
@@ -1298,14 +1668,22 @@ const SearchInputDeck = memo(function SearchInputDeck({
                         {p.mediaType === "person" ? "🎭" : "🎬"}
                       </span>
                     )}
-                    <span className="text-xs font-extrabold truncate">
-                      {p.title}
+                    <span className="text-xs font-extrabold truncate flex items-center gap-1">
+                      <span className="truncate">{p.title}</span>
+                      {p.memberProfile && (
+                        <MemberMilestoneBadges
+                          joinedAt={p.memberProfile.joinedAt}
+                          compact
+                        />
+                      )}
                     </span>
                   </span>
                   <span className="text-[10px] font-bold text-zinc-300 shrink-0">
-                    {p.mediaType.toUpperCase()}
-                    {p.year ? ` • ${p.year}` : ""}
-                    {p.rating ? ` • ★${p.rating}` : ""}
+                    {p.mediaType === "member"
+                      ? "🪪 PROFILE"
+                      : `${p.mediaType.toUpperCase()}${p.year ? ` • ${p.year}` : ""}${
+                          p.rating ? ` • ★${p.rating}` : ""
+                        }`}
                   </span>
                 </span>
               </button>
@@ -1330,12 +1708,14 @@ export const Route = createFileRoute("/search")({
 function SearchPage() {
   const navigate = useNavigate();
   const searchParams = Route.useSearch();
+  const scopeScrollRef = useRef<HTMLDivElement>(null);
   const presetScrollRef = useRef<HTMLDivElement>(null);
   const moodScrollRef = useRef<HTMLDivElement>(null);
   const genreScrollRef = useRef<HTMLDivElement>(null);
 
-  // Filter States (Multi-Select Genres + Mood + Presets + 5 Custom Dropdowns)
+  // Unified Search Scope & Filters
   const activeUrlQuery = sanitizeQuery(searchParams.q || "");
+  const [searchScope, setSearchScope] = useState<SearchScope>("all");
   const [mediaType, setMediaType] = useState<"all" | "movie" | "tv">("all");
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>("");
@@ -1348,6 +1728,7 @@ function SearchPage() {
   const [activeMood, setActiveMood] = useState<MoodId | null>(null);
   const [selectedPerson, setSelectedPerson] = useState<PersonMatch | null>(null);
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
+  const [showPrecisionFilters, setShowPrecisionFilters] = useState<boolean>(true);
   const [isEngaged, setIsEngaged] = useState<boolean>(false);
   const [toastNotice, setToastNotice] = useState<string | null>(null);
 
@@ -1361,11 +1742,29 @@ function SearchPage() {
   );
   const [retryTick, setRetryTick] = useState<number>(0);
 
-  // Results States
+  // Catalog Results States
   const [results, setResults] = useState<MediaItem[]>([]);
   const [matchedPeople, setMatchedPeople] = useState<PersonMatch[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Social / Member Profiles & Community Posts States (16+ Safe-Guarded)
+  const [socialAllowed, setSocialAllowed] = useState<boolean>(() =>
+    isUserChatAllowed()
+  );
+  const [serverMembers, setServerMembers] = useState<MemberPublicProfile[]>([]);
+  const [profilesById, setProfilesById] = useState<
+    Record<string, MemberPublicProfile>
+  >({});
+  const [chatDoc, setChatDoc] = useState<UserChatNetworkDoc>({
+    v: 1,
+    updatedAt: 0,
+    users: {},
+    threads: {},
+  });
+  const [communityPosts, setCommunityPosts] = useState<CommunityFeedItem[]>([]);
+  const [viewingProfile, setViewingProfile] =
+    useState<MemberPublicProfile | null>(null);
 
   // Live Settings
   const [appTheme, setAppTheme] = useState<AppTheme>(() => getSavedTheme());
@@ -1390,11 +1789,14 @@ function SearchPage() {
   const [glowOff, setGlowOff] = useState<boolean>(
     () => getGlowIntensity() === "off"
   );
-  const [isLowRam, setIsLowRam] = useState<boolean>(
-    () => getHardwareLimits().effectiveMode === "low"
-  );
   const [remoteManifest, setRemoteManifest] = useState<SourcesManifest>(() =>
     getCachedSourcesManifest()
+  );
+
+  const me = useMemo(() => getMyChatIdentity(), [appTheme, userAge]);
+  const myBuddiesSet = useMemo(
+    () => new Set(chatDoc.users[me.userId]?.buddies || []),
+    [chatDoc, me.userId]
   );
 
   const noticeTimerRef = useRef<number | null>(null);
@@ -1421,6 +1823,7 @@ function SearchPage() {
     setPage(1);
   }, [activeUrlQuery]);
 
+  // Sync settings & social eligibility
   useEffect(() => {
     const syncSettings = () => {
       const nextTheme = getSavedTheme();
@@ -1428,12 +1831,13 @@ function SearchPage() {
       setCardSize(getSavedCardSize());
       setUserAge(getSavedUserAge());
       setKidsLocked(getKidsModeLocked());
+      setSocialAllowed(isUserChatAllowed());
       setPosterAppearance(getPosterAppearanceClasses(nextTheme));
       setPosterWidth(getOptimalTmdbImageWidth());
       setLargeButtons(getLargeButtons());
       setReducedMotion(getReducedMotion());
       setGlowOff(getGlowIntensity() === "off");
-      setIsLowRam(getHardwareLimits().effectiveMode === "low");
+      void getHardwareLimits();
     };
     syncSettings();
     const syncManifest = () => setRemoteManifest(getCachedSourcesManifest());
@@ -1446,6 +1850,43 @@ function SearchPage() {
       window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, syncManifest);
     };
   }, []);
+
+  // Load Server Member Directory + Community Posts/Reviews (non-blocking, ETag cached)
+  useEffect(() => {
+    let alive = true;
+    const loadSocialDirectory = async () => {
+      const [dirRes, postsRes, chatRes] = await Promise.all([
+        socialAllowed
+          ? fetchCompleteServerDirectory({ force: false }).catch(() => ({
+              members: [],
+              profilesById: {},
+            }))
+          : Promise.resolve({ members: [], profilesById: {} }),
+        fetchCommunityPostsAndReviews().catch(() => []),
+        socialAllowed
+          ? fetchUserChatNetwork({ force: false, maxAgeMs: 25_000 }).catch(
+              () => ({ ok: false, doc: { v: 1 as const, updatedAt: 0, users: {}, threads: {} } })
+            )
+          : Promise.resolve({
+              ok: false,
+              doc: { v: 1 as const, updatedAt: 0, users: {}, threads: {} },
+            }),
+      ]);
+      if (!alive) return;
+      setServerMembers(dirRes.members);
+      setProfilesById(dirRes.profilesById);
+      setCommunityPosts(postsRes);
+      if (chatRes?.doc) setChatDoc(chatRes.doc);
+    };
+
+    void loadSocialDirectory();
+    const onProfUpdate = () => void loadSocialDirectory();
+    window.addEventListener(MEMBER_PROFILES_UPDATED_EVENT, onProfUpdate);
+    return () => {
+      alive = false;
+      window.removeEventListener(MEMBER_PROFILES_UPDATED_EVENT, onProfUpdate);
+    };
+  }, [socialAllowed]);
 
   useEffect(() => {
     setPage(1);
@@ -1461,10 +1902,16 @@ function SearchPage() {
     selectedPerson,
   ]);
 
-  // Cross-search Live TV channels
+  // Cross-search Live TV channels (works in All or Live TV scope!)
   const matchingLiveChannels = useMemo<LiveChannel[]>(() => {
-    if (activeUrlQuery.length < 2 || selectedPerson) return [];
-    const found = searchLiveChannels(activeUrlQuery);
+    if (selectedPerson) return [];
+    const shouldLoadLive =
+      searchScope === "live" ||
+      (searchScope === "all" && activeUrlQuery.length >= 2);
+    if (!shouldLoadLive) return [];
+
+    const queryForLive = activeUrlQuery.length >= 2 ? activeUrlQuery : "a";
+    const found = searchLiveChannels(queryForLive);
     const kidsActive = kidsLocked || userAge < 13;
     return found
       .filter((ch) => {
@@ -1472,8 +1919,76 @@ function SearchPage() {
         const lower = ch.title.toLowerCase();
         return !MATURE_LIVE_KEYWORDS.some((kw) => lower.includes(kw));
       })
-      .slice(0, 6);
-  }, [activeUrlQuery, selectedPerson, kidsLocked, userAge]);
+      .slice(0, searchScope === "live" ? 30 : 6);
+  }, [activeUrlQuery, selectedPerson, searchScope, kidsLocked, userAge]);
+
+  // Matching Server Member Profiles (16+ social discovery!)
+  const matchingMembers = useMemo<MemberPublicProfile[]>(() => {
+    if (!socialAllowed || selectedPerson) return [];
+    const myNorm = me.displayName.trim().toLowerCase();
+    const others = serverMembers.filter(
+      (m) =>
+        m.userId !== me.userId && m.displayName.trim().toLowerCase() !== myNorm
+    );
+    const q = activeUrlQuery.toLowerCase();
+
+    if (searchScope === "members") {
+      if (!q) return others;
+      return others.filter((m) =>
+        [
+          m.displayName,
+          m.country || "",
+          m.cityRegion || "",
+          m.bio || "",
+          m.favoriteMovie || "",
+          m.favoriteShow || "",
+          ...(m.favoriteGenres || []),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(q)
+      );
+    }
+
+    if (searchScope === "all" && q.length >= 2) {
+      return others
+        .filter((m) =>
+          [
+            m.displayName,
+            m.country || "",
+            m.bio || "",
+            m.favoriteMovie || "",
+            m.favoriteShow || "",
+          ]
+            .join(" ")
+            .toLowerCase()
+            .includes(q)
+        )
+        .slice(0, 8);
+    }
+
+    return [];
+  }, [socialAllowed, selectedPerson, serverMembers, me.userId, me.displayName, activeUrlQuery, searchScope]);
+
+  // Matching Community Posts & Movie Reviews
+  const matchingPosts = useMemo<CommunityFeedItem[]>(() => {
+    if (selectedPerson) return [];
+    const q = activeUrlQuery.toLowerCase();
+    if (searchScope === "community") {
+      if (!q) return communityPosts.slice(0, 30);
+      return communityPosts.filter((p) =>
+        [p.mediaTitle, p.authorName, p.text].join(" ").toLowerCase().includes(q)
+      );
+    }
+    if (searchScope === "all" && q.length >= 2) {
+      return communityPosts
+        .filter((p) =>
+          [p.mediaTitle, p.authorName, p.text].join(" ").toLowerCase().includes(q)
+        )
+        .slice(0, 6);
+    }
+    return [];
+  }, [selectedPerson, activeUrlQuery, searchScope, communityPosts]);
 
   // Auto-built Smart Collection based on user's top explored genres
   const smartTopGenres = useMemo(() => {
@@ -1483,8 +1998,16 @@ function SearchPage() {
       .map(([g]) => g);
   }, [genreAffinity]);
 
+  const showCatalogSection =
+    searchScope === "all" || searchScope === "movie" || searchScope === "tv";
+
   // Main TMDB Search / Person Credits / Discover Fetcher
   useEffect(() => {
+    if (!showCatalogSection) {
+      setLoading(false);
+      return;
+    }
+
     const controller = new AbortController();
     const timeoutId = window.setTimeout(
       () => controller.abort(),
@@ -1828,6 +2351,7 @@ function SearchPage() {
       controller.abort();
     };
   }, [
+    showCatalogSection,
     activeUrlQuery,
     mediaType,
     selectedGenres,
@@ -1860,6 +2384,13 @@ function SearchPage() {
     });
   }, [results, userAge, kidsLocked, remoteManifest]);
 
+  const handleScopeSelect = useCallback((nextScope: SearchScope) => {
+    setSearchScope(nextScope);
+    if (nextScope === "movie") setMediaType("movie");
+    else if (nextScope === "tv") setMediaType("tv");
+    else if (nextScope === "all") setMediaType("all");
+  }, []);
+
   const handleSearchSubmitQuery = useCallback(
     (raw: string) => {
       const clean = sanitizeQuery(raw);
@@ -1883,7 +2414,12 @@ function SearchPage() {
 
   const handleSelectPrediction = useCallback(
     (match: PredictiveMatch) => {
+      if (match.mediaType === "member" && match.memberProfile) {
+        setViewingProfile(match.memberProfile);
+        return;
+      }
       if (match.mediaType === "person") {
+        setSearchScope("all");
         setSelectedPerson({
           id: Number(match.id),
           name: match.title,
@@ -1903,6 +2439,7 @@ function SearchPage() {
   const applyDiscoveryPreset = useCallback(
     (preset: PresetId) => {
       setSelectedPerson(null);
+      setSearchScope("all");
       setActivePreset(preset);
       setActiveMood(null);
       navigate({ to: "/search", search: { q: "" } });
@@ -1950,6 +2487,7 @@ function SearchPage() {
   const applyMoodVibe = useCallback(
     (mood: MoodConfig) => {
       setSelectedPerson(null);
+      setSearchScope("all");
       setActivePreset(null);
       setActiveMood(mood.id);
       setHiddenGemsMode(false);
@@ -1978,19 +2516,24 @@ function SearchPage() {
     );
   }, []);
 
+  const activeFilterCount =
+    (mediaType !== "all" ? 1 : 0) +
+    selectedGenres.length +
+    (selectedYear !== "" ? 1 : 0) +
+    (minRating > 0 ? 1 : 0) +
+    (selectedLangIndex !== 0 ? 1 : 0) +
+    (selectedProvider !== "all" ? 1 : 0) +
+    (sortBy !== "popularity.desc" ? 1 : 0);
+
   const hasActiveFilters =
     Boolean(activeUrlQuery) ||
-    mediaType !== "all" ||
-    selectedGenres.length > 0 ||
-    selectedYear !== "" ||
-    minRating > 0 ||
-    selectedLangIndex !== 0 ||
-    selectedProvider !== "all" ||
-    sortBy !== "popularity.desc" ||
+    searchScope !== "all" ||
+    activeFilterCount > 0 ||
     hiddenGemsMode ||
     Boolean(selectedPerson);
 
   const resetAllFilters = () => {
+    setSearchScope("all");
     setMediaType("all");
     setSelectedGenres([]);
     setSelectedYear("");
@@ -2049,16 +2592,43 @@ function SearchPage() {
     []
   );
 
+  const openProfileForAuthor = (authorId: string, authorName: string, mascot?: string) => {
+    if (!socialAllowed) return;
+    const found =
+      (authorId && profilesById[authorId]) ||
+      serverMembers.find(
+        (m) => m.displayName.toLowerCase() === authorName.trim().toLowerCase()
+      );
+    if (found) {
+      setViewingProfile(found);
+      return;
+    }
+    setViewingProfile({
+      userId: authorId || `member_${authorName.toLowerCase().replace(/[^a-z0-9]/g, "")}`,
+      displayName: authorName,
+      username: authorName,
+      mascot: mascot || "🐰",
+      joinedAt: Date.now(),
+      lastActiveAt: Date.now(),
+    });
+  };
+
+  const viewedProfileFriends = viewingProfile
+    ? (chatDoc.users[viewingProfile.userId]?.buddies || [])
+        .map((fid) => profilesById[fid])
+        .filter((p): p is MemberPublicProfile => Boolean(p))
+    : [];
+
   return (
     <main
       data-tour="search-page"
-      className="min-h-screen bg-gradient-to-br from-[#0c0a09]/85 via-black/75 to-[#0c0a09]/90 text-zinc-100 px-2.5 sm:px-6 py-4 sm:py-5 pb-16 flex flex-col items-center relative rounded-3xl overflow-x-clip"
+      className="min-h-screen bg-gradient-to-br from-[#0c0a09]/85 via-black/75 to-[#0c0a09]/90 text-zinc-100 px-2.5 sm:px-6 py-4 sm:py-5 pb-28 flex flex-col items-center relative rounded-3xl overflow-x-clip"
     >
       <style>{SEARCH_PAGE_STYLES}</style>
       <AppWallpaper />
 
       <div className="mx-auto max-w-7xl w-full space-y-5 sm:space-y-6 relative z-10 min-w-0">
-        {/* TOP UTILITY ROW: Back to Home Only (Surprise Me Removed) + Reset All Filters */}
+        {/* TOP UTILITY ROW: Back to Home + Quick Social Profile Shortcut + Reset */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 w-full">
           <Link to="/" data-tour="back-to-home" className="inline-block">
             <ArmoredButton
@@ -2077,25 +2647,34 @@ function SearchPage() {
                 🧒 Kids Safe Mode
               </span>
             )}
+            {socialAllowed && (
+              <ArmoredButton
+                variant={searchScope === "members" ? "active" : "idle"}
+                onClick={() => handleScopeSelect("members")}
+                className="px-3.5 py-2 text-[11px]"
+              >
+                <span>👥 Members ({Math.max(0, serverMembers.length - 1)})</span>
+              </ArmoredButton>
+            )}
             {hasActiveFilters && (
               <ArmoredButton
                 variant="danger"
                 onClick={resetAllFilters}
                 className="px-4 py-2 text-xs uppercase tracking-wider"
               >
-                <span>✕ Reset All Filters</span>
+                <span>✕ Reset All</span>
               </ArmoredButton>
             )}
           </div>
         </div>
 
         {toastNotice && (
-          <div className="rounded-2xl border border-cyan-400/40 bg-black/85 px-4 py-2 text-center text-xs font-extrabold text-cyan-200 shadow-lg">
+          <div className="rabtv-srch-drop-anim rounded-2xl border border-cyan-400/45 bg-black/90 px-4 py-2 text-center text-xs font-extrabold text-cyan-200 shadow-lg">
             {toastNotice}
           </div>
         )}
 
-        {/* MAIN SEARCH & DISCOVERY CONTROL DECK (9-Sliced Armored Frame + Unstretched Detective Accent) */}
+        {/* MAIN SEARCH, SOCIAL & DISCOVERY CONTROL DECK */}
         <div
           className={`rabtv-srch-deck rounded-3xl ${
             isEngaged && !glowOff ? "rabtv-srch-deck--engaged" : ""
@@ -2109,11 +2688,13 @@ function SearchPage() {
           />
           <div className="rabtv-srch-deck-scrim" aria-hidden="true" />
 
-          <div className="relative z-10 space-y-4">
-            {/* Search Input Bar + Predictive Suggestions + Voice/Visual Readiness */}
+          <div className="relative z-10 space-y-3.5">
+            {/* Search Input Bar + Unified Predictive Suggestions (Movies, TV, Cast & Member Profiles!) */}
             <SearchInputDeck
               syncedQuery={activeUrlQuery}
               largeButtons={largeButtons}
+              serverMembers={serverMembers}
+              socialAllowed={socialAllowed}
               onSubmitQuery={handleSearchSubmitQuery}
               onClearQuery={handleClearSearchQuery}
               onSelectPrediction={handleSelectPrediction}
@@ -2121,134 +2702,120 @@ function SearchPage() {
               onNotice={showNotice}
             />
 
-            {/* 6 Curated Discovery Presets (Smooth Edge-Fade + Arrows — Zero Abrupt Pill Clipping!) */}
-            <div className="flex items-center gap-1.5">
-              <ArmoredButton
-                variant="idle"
-                ariaLabel="Scroll presets left"
-                onClick={() =>
-                  presetScrollRef.current?.scrollBy({
-                    left: -200,
-                    behavior: reducedMotion ? "auto" : "smooth",
-                  })
-                }
-                className="h-8 w-7 sm:w-8 shrink-0 text-xs"
-              >
-                ‹
-              </ArmoredButton>
-              <div
-                ref={presetScrollRef}
-                className="rabtv-srch-pill-scroll flex-1 min-w-0 flex items-center gap-2 overflow-x-auto scrollbar-none px-3 py-0.5"
-              >
-                {(
-                  [
-                    { id: "trending", label: "🔥 Trending Hits" },
-                    {
-                      id: "masterpieces",
-                      label: `⭐ ${
-                        activePreset === "masterpieces" && minRating > 0
-                          ? minRating
-                          : 8
-                      }+ Masterpieces`,
-                    },
-                    { id: "new", label: "🆕 2025–2026 New" },
-                    { id: "90s", label: "📼 90s Classics" },
-                    { id: "family", label: "👨‍👩‍👧 Family Night" },
-                    { id: "hiddenGems", label: "💎 Hidden Gems" },
-                  ] as const
-                ).map((preset) => (
-                  <ArmoredButton
-                    key={preset.id}
-                    variant={activePreset === preset.id ? "active" : "idle"}
-                    ariaPressed={activePreset === preset.id}
-                    onClick={() => applyDiscoveryPreset(preset.id)}
-                    className="shrink-0 px-3.5 py-2 text-[11px] whitespace-nowrap"
-                  >
-                    {preset.label}
-                  </ArmoredButton>
-                ))}
-              </div>
-              <ArmoredButton
-                variant="idle"
-                ariaLabel="Scroll presets right"
-                onClick={() =>
-                  presetScrollRef.current?.scrollBy({
-                    left: 200,
-                    behavior: reducedMotion ? "auto" : "smooth",
-                  })
-                }
-                className="h-8 w-7 sm:w-8 shrink-0 text-xs"
-              >
-                ›
-              </ArmoredButton>
-            </div>
+            {/* ARMORED PILL-TRACK 1: UNIFIED SEARCH SCOPE BAR (Catalog + Live TV + Members + Posts/Reviews!) */}
+            <ArmoredPillTrackRail
+              scrollRef={scopeScrollRef}
+              reducedMotion={reducedMotion}
+              label="Explore"
+            >
+              {(
+                [
+                  { id: "all" as SearchScope, label: "🌐 Everything" },
+                  { id: "movie" as SearchScope, label: "🎬 Movies" },
+                  { id: "tv" as SearchScope, label: "📺 TV Shows" },
+                  { id: "live" as SearchScope, label: "📡 Live TV" },
+                  ...(socialAllowed
+                    ? [
+                        {
+                          id: "members" as SearchScope,
+                          label: `👥 Member Profiles (${Math.max(0, serverMembers.length - 1)})`,
+                        },
+                      ]
+                    : []),
+                  {
+                    id: "community" as SearchScope,
+                    label: `💬 Posts & Reviews (${communityPosts.length})`,
+                  },
+                ]
+              ).map((sc) => (
+                <ArmoredButton
+                  key={sc.id}
+                  variant={searchScope === sc.id ? "active" : "idle"}
+                  ariaPressed={searchScope === sc.id}
+                  onClick={() => handleScopeSelect(sc.id)}
+                  className="shrink-0 px-3.5 py-2 text-[11px] whitespace-nowrap"
+                >
+                  {sc.label}
+                </ArmoredButton>
+              ))}
+            </ArmoredPillTrackRail>
 
-            {/* Contextual Mood / Vibe Selector (Smooth Edge-Fade + Arrows) */}
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10px] font-extrabold uppercase tracking-widest text-zinc-400 shrink-0">
-                Vibe:
-              </span>
-              <ArmoredButton
-                variant="idle"
-                ariaLabel="Scroll vibes left"
-                onClick={() =>
-                  moodScrollRef.current?.scrollBy({
-                    left: -180,
-                    behavior: reducedMotion ? "auto" : "smooth",
-                  })
-                }
-                className="h-7 w-7 shrink-0 text-xs"
-              >
-                ‹
-              </ArmoredButton>
-              <div
-                ref={moodScrollRef}
-                className="rabtv-srch-pill-scroll flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto scrollbar-none px-3 py-0.5"
-              >
-                {MOOD_VIBES.map((mood) => (
-                  <ArmoredButton
-                    key={mood.id}
-                    variant={activeMood === mood.id ? "active" : "idle"}
-                    ariaPressed={activeMood === mood.id}
-                    onClick={() => applyMoodVibe(mood)}
-                    className="shrink-0 px-3 py-1.5 text-[11px] whitespace-nowrap"
-                  >
-                    {mood.label}
-                  </ArmoredButton>
-                ))}
-                {smartTopGenres.length > 0 && (
-                  <ArmoredButton
-                    variant="active"
-                    onClick={() => {
-                      setSelectedGenres(smartTopGenres);
-                      setActivePreset(null);
-                      setActiveMood(null);
-                    }}
-                    className="shrink-0 px-3 py-1.5 text-[11px] whitespace-nowrap"
-                    title="Auto-built from your search history"
-                  >
-                    ✨ For You: {smartTopGenres.join(" + ")}
-                  </ArmoredButton>
-                )}
-              </div>
-              <ArmoredButton
-                variant="idle"
-                ariaLabel="Scroll vibes right"
-                onClick={() =>
-                  moodScrollRef.current?.scrollBy({
-                    left: 180,
-                    behavior: reducedMotion ? "auto" : "smooth",
-                  })
-                }
-                className="h-7 w-7 shrink-0 text-xs"
-              >
-                ›
-              </ArmoredButton>
-            </div>
+            {showCatalogSection && (
+              <>
+                {/* ARMORED PILL-TRACK 2: 6 CURATED DISCOVERY PRESETS */}
+                <ArmoredPillTrackRail
+                  scrollRef={presetScrollRef}
+                  reducedMotion={reducedMotion}
+                  label="Picks"
+                >
+                  {(
+                    [
+                      { id: "trending", label: "🔥 Trending Hits" },
+                      {
+                        id: "masterpieces",
+                        label: `⭐ ${
+                          activePreset === "masterpieces" && minRating > 0
+                            ? minRating
+                            : 8
+                        }+ Masterpieces`,
+                      },
+                      { id: "new", label: "🆕 2025–2026 New" },
+                      { id: "90s", label: "📼 90s Classics" },
+                      { id: "family", label: "👨‍👩‍👧 Family Night" },
+                      { id: "hiddenGems", label: "💎 Hidden Gems" },
+                    ] as const
+                  ).map((preset) => (
+                    <ArmoredButton
+                      key={preset.id}
+                      variant={activePreset === preset.id ? "active" : "idle"}
+                      ariaPressed={activePreset === preset.id}
+                      onClick={() => applyDiscoveryPreset(preset.id)}
+                      className="shrink-0 px-3.5 py-2 text-[11px] whitespace-nowrap"
+                    >
+                      {preset.label}
+                    </ArmoredButton>
+                  ))}
+                </ArmoredPillTrackRail>
+
+                {/* ARMORED PILL-TRACK 3: MOOD / VIBE SELECTOR */}
+                <ArmoredPillTrackRail
+                  scrollRef={moodScrollRef}
+                  reducedMotion={reducedMotion}
+                  label="Vibe"
+                  scrollStep={190}
+                >
+                  {MOOD_VIBES.map((mood) => (
+                    <ArmoredButton
+                      key={mood.id}
+                      variant={activeMood === mood.id ? "active" : "idle"}
+                      ariaPressed={activeMood === mood.id}
+                      onClick={() => applyMoodVibe(mood)}
+                      className="shrink-0 px-3 py-1.5 text-[11px] whitespace-nowrap"
+                    >
+                      {mood.label}
+                    </ArmoredButton>
+                  ))}
+                  {smartTopGenres.length > 0 && (
+                    <ArmoredButton
+                      variant="active"
+                      onClick={() => {
+                        setSelectedGenres(smartTopGenres);
+                        setActivePreset(null);
+                        setActiveMood(null);
+                      }}
+                      className="shrink-0 px-3 py-1.5 text-[11px] whitespace-nowrap"
+                      title="Auto-built from your search history"
+                    >
+                      ✨ For You: {smartTopGenres.join(" + ")}
+                    </ArmoredButton>
+                  )}
+                </ArmoredPillTrackRail>
+              </>
+            )}
 
             {/* Recent Search History Chips */}
             {recentSearches.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 px-1">
                 <span className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400 mr-1">
                   🕒 Recent:
                 </span>
@@ -2285,7 +2852,7 @@ function SearchPage() {
 
             {/* Active Person Filmography Banner */}
             {selectedPerson && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-cyan-400/35 bg-black/70 px-3.5 py-2">
+              <div className="rabtv-srch-drop-anim flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-cyan-400/40 bg-black/75 px-3.5 py-2">
                 <span className="text-xs font-extrabold truncate">
                   🎭 Viewing full filmography for{" "}
                   <strong className="text-cyan-300">{selectedPerson.name}</strong>
@@ -2300,183 +2867,180 @@ function SearchPage() {
               </div>
             )}
 
-            {/* 6-SLOT PRECISION FILTER MATRIX (Media Type Tabs + 5 Image-Based Custom Dropdowns) */}
-            <div
-              data-tour="search-filters"
-              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-3 border-t border-white/10"
-            >
-              {/* 1. Media Type Segmented Tabs (ALL / MOVIES / TV) */}
-              <div
-                data-tour="search-tabs"
-                className="grid grid-cols-3 gap-1.5 items-center"
-              >
-                {(["all", "movie", "tv"] as const).map((t) => (
-                  <ArmoredButton
-                    key={t}
-                    variant={mediaType === t ? "active" : "idle"}
-                    ariaPressed={mediaType === t}
-                    onClick={() => setMediaType(t)}
-                    className="py-2.5 text-xs uppercase tracking-wider"
+            {/* COLLAPSIBLE PRECISION FILTER MATRIX + MULTI-SELECT GENRE PILL-TRACK */}
+            {showCatalogSection && (
+              <div className="space-y-3 pt-2 border-t border-white/10">
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowPrecisionFilters((v) => !v)}
+                    className="inline-flex items-center gap-2 text-[11px] font-black uppercase tracking-wider text-zinc-200 hover:text-cyan-300 cursor-pointer transition"
                   >
-                    {t === "all" ? "All" : t === "movie" ? "Movies" : "TV"}
-                  </ArmoredButton>
-                ))}
-              </div>
+                    <span>🎛️ Precision Filters</span>
+                    {activeFilterCount > 0 && (
+                      <span className="rounded-full bg-cyan-500/25 border border-cyan-400/55 px-2 py-0.5 text-[9.5px] font-black text-cyan-200">
+                        {activeFilterCount} Active
+                      </span>
+                    )}
+                    <span
+                      className={`text-[10px] text-cyan-300 transition-transform duration-200 ${
+                        showPrecisionFilters ? "rotate-180" : ""
+                      }`}
+                    >
+                      ▼
+                    </span>
+                  </button>
 
-              {/* 2. Sort By Dropdown */}
-              <ArmoredDropdown
-                label="Sort By"
-                value={sortBy}
-                options={sortDropdownOptions}
-                onChange={(v) => {
-                  setSortBy(v as SortOption);
-                  setActivePreset(null);
-                }}
-                isOpen={openDropdown === "sort"}
-                onToggle={() =>
-                  setOpenDropdown((d) => (d === "sort" ? null : "sort"))
-                }
-                onClose={() => setOpenDropdown(null)}
-              />
-
-              {/* 3. Streaming Service Dropdown */}
-              <ArmoredDropdown
-                label="Streaming Service"
-                value={selectedProvider}
-                options={providerDropdownOptions}
-                disabled={Boolean(activeUrlQuery) || Boolean(selectedPerson)}
-                onChange={(v) => setSelectedProvider(v as ProviderOption)}
-                isOpen={openDropdown === "provider"}
-                onToggle={() =>
-                  setOpenDropdown((d) => (d === "provider" ? null : "provider"))
-                }
-                onClose={() => setOpenDropdown(null)}
-              />
-
-              {/* 4. Language / Region Dropdown */}
-              <ArmoredDropdown
-                label="Language / Region"
-                value={String(selectedLangIndex)}
-                options={languageDropdownOptions}
-                onChange={(v) => setSelectedLangIndex(Number(v))}
-                isOpen={openDropdown === "lang"}
-                onToggle={() =>
-                  setOpenDropdown((d) => (d === "lang" ? null : "lang"))
-                }
-                onClose={() => setOpenDropdown(null)}
-              />
-
-              {/* 5. Year / Era Dropdown */}
-              <ArmoredDropdown
-                label="Year / Era"
-                value={selectedYear}
-                options={yearOptions}
-                onChange={(v) => {
-                  setSelectedYear(v);
-                  setActivePreset(null);
-                }}
-                isOpen={openDropdown === "year"}
-                onToggle={() =>
-                  setOpenDropdown((d) => (d === "year" ? null : "year"))
-                }
-                onClose={() => setOpenDropdown(null)}
-              />
-
-              {/* 6. Minimum Rating Dropdown */}
-              <ArmoredDropdown
-                label="Minimum Rating"
-                value={String(minRating)}
-                options={ratingOptions}
-                onChange={(v) => {
-                  const num = Number(v);
-                  setMinRating(num);
-                  if (num < 7) setActivePreset(null);
-                }}
-                isOpen={openDropdown === "rating"}
-                onToggle={() =>
-                  setOpenDropdown((d) => (d === "rating" ? null : "rating"))
-                }
-                onClose={() => setOpenDropdown(null)}
-              />
-            </div>
-
-            {/* MULTI-SELECT GENRE FILTER BAR (Clean Single-Line Header + Edge-Fade Rail) */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 px-1">
-                <span className="text-[10.5px] sm:text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 truncate">
-                  <span className="sm:hidden">Genres (Up to 3)</span>
-                  <span className="hidden sm:inline">
-                    Genre Filter (Multi-Select up to 3)
-                  </span>
-                </span>
-                {!loading && filteredResults.length > 0 && (
-                  <span className="rounded-full bg-black/80 border border-cyan-400/35 px-2.5 py-0.5 text-[10px] font-extrabold text-cyan-200 whitespace-nowrap shrink-0">
-                    {filteredResults.length} matches
-                    {totalPages > 1 && !selectedPerson
-                      ? ` • Pg ${page}/${totalPages}`
-                      : ""}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <ArmoredButton
-                  variant="idle"
-                  ariaLabel="Scroll genres left"
-                  onClick={() =>
-                    genreScrollRef.current?.scrollBy({
-                      left: -220,
-                      behavior: reducedMotion ? "auto" : "smooth",
-                    })
-                  }
-                  className="h-8 w-7 sm:w-8 shrink-0 text-xs"
-                >
-                  ‹
-                </ArmoredButton>
-
-                <div
-                  ref={genreScrollRef}
-                  className="rabtv-srch-pill-scroll flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto scrollbar-none px-3 py-0.5"
-                >
-                  <ArmoredButton
-                    variant={selectedGenres.length === 0 ? "active" : "idle"}
-                    ariaPressed={selectedGenres.length === 0}
-                    onClick={() => toggleGenre("All")}
-                    className="shrink-0 px-3.5 py-1.5 text-xs whitespace-nowrap"
-                  >
-                    ✨ All Genres
-                  </ArmoredButton>
-                  {Object.keys(GENRE_ID_PAIRS).map((g) => {
-                    const active = selectedGenres.includes(g);
-                    return (
-                      <ArmoredButton
-                        key={g}
-                        variant={active ? "active" : "idle"}
-                        ariaPressed={active}
-                        onClick={() => toggleGenre(g)}
-                        className="shrink-0 px-3.5 py-1.5 text-xs whitespace-nowrap"
-                      >
-                        {g}
-                      </ArmoredButton>
-                    );
-                  })}
+                  {!loading && filteredResults.length > 0 && (
+                    <span className="rounded-full bg-black/80 border border-cyan-400/35 px-2.5 py-0.5 text-[10px] font-extrabold text-cyan-200 whitespace-nowrap shrink-0">
+                      {filteredResults.length} matches
+                      {totalPages > 1 && !selectedPerson
+                        ? ` • Pg ${page}/${totalPages}`
+                        : ""}
+                    </span>
+                  )}
                 </div>
 
-                <ArmoredButton
-                  variant="idle"
-                  ariaLabel="Scroll genres right"
-                  onClick={() =>
-                    genreScrollRef.current?.scrollBy({
-                      left: 220,
-                      behavior: reducedMotion ? "auto" : "smooth",
-                    })
-                  }
-                  className="h-8 w-8 shrink-0 text-xs"
-                >
-                  ›
-                </ArmoredButton>
+                {showPrecisionFilters && (
+                  <div className="rabtv-srch-drop-anim space-y-3">
+                    <div
+                      data-tour="search-filters"
+                      className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"
+                    >
+                      {/* 1. Media Type Segmented Tabs (Inside Armored Pill-Track!) */}
+                      <div
+                        data-tour="search-tabs"
+                        className="rabtv-srch-pill-track grid grid-cols-3 gap-1.5 items-center"
+                      >
+                        <div className="rabtv-srch-pill-track-bg" aria-hidden="true" />
+                        <div className="rabtv-srch-pill-track-scrim" aria-hidden="true" />
+                        {(["all", "movie", "tv"] as const).map((t) => (
+                          <ArmoredButton
+                            key={t}
+                            variant={mediaType === t ? "active" : "idle"}
+                            ariaPressed={mediaType === t}
+                            onClick={() => {
+                              setMediaType(t);
+                              setSearchScope(t);
+                            }}
+                            className="relative z-10 py-2 text-[11px] uppercase tracking-wider"
+                          >
+                            {t === "all" ? "All" : t === "movie" ? "Movies" : "TV"}
+                          </ArmoredButton>
+                        ))}
+                      </div>
+
+                      {/* 2. Sort By Dropdown */}
+                      <ArmoredDropdown
+                        label="Sort By"
+                        value={sortBy}
+                        options={sortDropdownOptions}
+                        onChange={(v) => {
+                          setSortBy(v as SortOption);
+                          setActivePreset(null);
+                        }}
+                        isOpen={openDropdown === "sort"}
+                        onToggle={() =>
+                          setOpenDropdown((d) => (d === "sort" ? null : "sort"))
+                        }
+                        onClose={() => setOpenDropdown(null)}
+                      />
+
+                      {/* 3. Streaming Service Dropdown */}
+                      <ArmoredDropdown
+                        label="Service"
+                        value={selectedProvider}
+                        options={providerDropdownOptions}
+                        disabled={Boolean(activeUrlQuery) || Boolean(selectedPerson)}
+                        onChange={(v) => setSelectedProvider(v as ProviderOption)}
+                        isOpen={openDropdown === "provider"}
+                        onToggle={() =>
+                          setOpenDropdown((d) => (d === "provider" ? null : "provider"))
+                        }
+                        onClose={() => setOpenDropdown(null)}
+                      />
+
+                      {/* 4. Language / Region Dropdown */}
+                      <ArmoredDropdown
+                        label="Language"
+                        value={String(selectedLangIndex)}
+                        options={languageDropdownOptions}
+                        onChange={(v) => setSelectedLangIndex(Number(v))}
+                        isOpen={openDropdown === "lang"}
+                        onToggle={() =>
+                          setOpenDropdown((d) => (d === "lang" ? null : "lang"))
+                        }
+                        onClose={() => setOpenDropdown(null)}
+                      />
+
+                      {/* 5. Year / Era Dropdown */}
+                      <ArmoredDropdown
+                        label="Year / Era"
+                        value={selectedYear}
+                        options={yearOptions}
+                        onChange={(v) => {
+                          setSelectedYear(v);
+                          setActivePreset(null);
+                        }}
+                        isOpen={openDropdown === "year"}
+                        onToggle={() =>
+                          setOpenDropdown((d) => (d === "year" ? null : "year"))
+                        }
+                        onClose={() => setOpenDropdown(null)}
+                      />
+
+                      {/* 6. Minimum Rating Dropdown */}
+                      <ArmoredDropdown
+                        label="Min Rating"
+                        value={String(minRating)}
+                        options={ratingOptions}
+                        onChange={(v) => {
+                          const num = Number(v);
+                          setMinRating(num);
+                          if (num < 7) setActivePreset(null);
+                        }}
+                        isOpen={openDropdown === "rating"}
+                        onToggle={() =>
+                          setOpenDropdown((d) => (d === "rating" ? null : "rating"))
+                        }
+                        onClose={() => setOpenDropdown(null)}
+                      />
+                    </div>
+
+                    {/* ARMORED PILL-TRACK 4: MULTI-SELECT GENRE FILTER RAIL */}
+                    <ArmoredPillTrackRail
+                      scrollRef={genreScrollRef}
+                      reducedMotion={reducedMotion}
+                      label="Genres"
+                      scrollStep={230}
+                    >
+                      <ArmoredButton
+                        variant={selectedGenres.length === 0 ? "active" : "idle"}
+                        ariaPressed={selectedGenres.length === 0}
+                        onClick={() => toggleGenre("All")}
+                        className="shrink-0 px-3.5 py-1.5 text-xs whitespace-nowrap"
+                      >
+                        ✨ All Genres
+                      </ArmoredButton>
+                      {Object.keys(GENRE_ID_PAIRS).map((g) => {
+                        const active = selectedGenres.includes(g);
+                        return (
+                          <ArmoredButton
+                            key={g}
+                            variant={active ? "active" : "idle"}
+                            ariaPressed={active}
+                            onClick={() => toggleGenre(g)}
+                            className="shrink-0 px-3.5 py-1.5 text-xs whitespace-nowrap"
+                          >
+                            {g}
+                          </ArmoredButton>
+                        );
+                      })}
+                    </ArmoredPillTrackRail>
+                  </div>
+                )}
               </div>
-            </div>
+            )}
 
             {/* QUICK-CLEAR ACTIVE FILTER CHIPS */}
             {hasActiveFilters && (
@@ -2484,13 +3048,13 @@ function SearchPage() {
                 <span className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400 mr-1">
                   Active:
                 </span>
-                {mediaType !== "all" && (
+                {searchScope !== "all" && (
                   <ArmoredButton
                     variant="danger"
-                    onClick={() => setMediaType("all")}
+                    onClick={() => handleScopeSelect("all")}
                     className="px-2.5 py-1 text-[10px]"
                   >
-                    {mediaType === "movie" ? "🎬 Movies" : "📺 TV"} ✕
+                    Scope: {searchScope.toUpperCase()} ✕
                   </ArmoredButton>
                 )}
                 {selectedGenres.map((g) => (
@@ -2548,9 +3112,135 @@ function SearchPage() {
           </div>
         </div>
 
-        {/* MATCHING LIVE TV CHANNELS SHELF */}
-        {matchingLiveChannels.length > 0 && (
-          <section className="space-y-3">
+        {/* ===================================================================== */}
+        {/* MATCHING SERVER MEMBER PROFILES SHELF (SOCIAL MEDIA INTEGRATION!)     */}
+        {/* ===================================================================== */}
+        {socialAllowed &&
+          (searchScope === "members" || matchingMembers.length > 0) && (
+            <section className="space-y-3 rabtv-srch-card-anim">
+              <div className="rabtv-srch-banner">
+                <div
+                  className="rabtv-srch-banner-bg"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_CATALOG_BANNER_BG})` }}
+                />
+                <div className="rabtv-srch-banner-scrim" aria-hidden="true" />
+                <h3 className="relative z-10 text-sm sm:text-xl font-black tracking-tight text-white truncate drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+                  👥 {searchScope === "members" ? "Server Members" : "Matching Members"} ({matchingMembers.length})
+                </h3>
+                <ArmoredButton
+                  variant="idle"
+                  onClick={() => triggerOpenUserChat({ initialTab: "network" })}
+                  className="relative z-10 px-3 py-1.5 text-[10.5px] shrink-0"
+                >
+                  Messenger →
+                </ArmoredButton>
+              </div>
+
+              {matchingMembers.length === 0 ? (
+                <div className="rounded-3xl border border-white/12 bg-black/75 p-8 text-center space-y-2">
+                  <p className="text-2xl">👥</p>
+                  <p className="text-sm font-black text-white">
+                    No matching member profiles found
+                  </p>
+                  <p className="text-xs text-zinc-400">
+                    Try searching a username, country, or favorite movie — or clear the search box to browse everyone on the server.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {matchingMembers.map((member, idx) => {
+                    const isFriend = myBuddiesSet.has(member.userId);
+                    const ded = computeDedicationStats(
+                      member.moviesWatchedCount,
+                      member.showsWatchedCount,
+                      member.recentWatches
+                    );
+                    const isOnline =
+                      Date.now() - (member.lastActiveAt || 0) < 15 * 60 * 1000;
+
+                    return (
+                      <div
+                        key={member.userId}
+                        style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
+                        className="rabtv-srch-card-anim rabtv-srch-pop-card rounded-2xl border border-white/15 bg-zinc-950/90 p-3.5 flex items-center justify-between gap-3"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setViewingProfile(member)}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <div className="relative shrink-0">
+                            <MascotAvatar
+                              mascot={member.mascot}
+                              size="sm"
+                              rounded="full"
+                            />
+                            {isOnline && (
+                              <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-emerald-400 ring-2 ring-zinc-950" />
+                            )}
+                          </div>
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-xs sm:text-sm font-black text-white truncate flex items-center gap-1">
+                              <span className="truncate">{member.displayName}</span>
+                              <MemberMilestoneBadges
+                                joinedAt={member.joinedAt}
+                                compact
+                              />
+                              {isFriend && <span title="Friend">⭐</span>}
+                            </p>
+                            <p className="text-[10.5px] text-zinc-400 truncate">
+                              {member.country &&
+                              member.country !== "Prefer not to say"
+                                ? `${member.country} • `
+                                : ""}
+                              {ded.tierEmoji} {ded.tierTitle}
+                            </p>
+                            {member.bio && (
+                              <p className="text-[10px] text-zinc-500 truncate">
+                                {member.bio}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <ArmoredButton
+                            variant="idle"
+                            onClick={() => setViewingProfile(member)}
+                            className="px-2.5 py-1.5 text-[10.5px]"
+                          >
+                            🪪 Profile
+                          </ArmoredButton>
+                          <ArmoredButton
+                            variant="primary"
+                            onClick={() =>
+                              triggerOpenUserChat({
+                                initialTab: "chats",
+                                targetUserId: member.userId,
+                                targetUserName: member.displayName,
+                                targetMascot: member.mascot,
+                              })
+                            }
+                            ariaLabel={`Message ${member.displayName}`}
+                            className="px-2.5 py-1.5 text-[11px]"
+                          >
+                            💬
+                          </ArmoredButton>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+        {/* ===================================================================== */}
+        {/* COMMUNITY MOVIE POSTS & REVIEWS FEED (FUTURE-READY SOCIAL SEARCH!)    */}
+        {/* ===================================================================== */}
+        {(searchScope === "community" || matchingPosts.length > 0) && (
+          <section className="space-y-3 rabtv-srch-card-anim">
             <div className="rabtv-srch-banner">
               <div
                 className="rabtv-srch-banner-bg"
@@ -2558,8 +3248,126 @@ function SearchPage() {
                 style={{ backgroundImage: `url(${IMG_CATALOG_BANNER_BG})` }}
               />
               <div className="rabtv-srch-banner-scrim" aria-hidden="true" />
-              <h3 className="relative z-10 text-base sm:text-xl font-black tracking-tight text-white truncate drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
-                📡 Matching Live TV
+              <h3 className="relative z-10 text-sm sm:text-xl font-black tracking-tight text-white truncate drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+                💬 Community Posts &amp; Reviews ({matchingPosts.length})
+              </h3>
+            </div>
+
+            {matchingPosts.length === 0 ? (
+              <div className="rounded-3xl border border-white/12 bg-black/75 p-8 text-center space-y-2">
+                <p className="text-2xl">📝</p>
+                <p className="text-sm font-black text-white">
+                  No community posts or reviews match yet
+                </p>
+                <p className="text-xs text-zinc-400 max-w-md mx-auto">
+                  As members post movie reviews and thoughts across RABBiT TV, every public post will be searchable right here!
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {matchingPosts.map((post, idx) => (
+                  <div
+                    key={post.id}
+                    style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
+                    className="rabtv-srch-card-anim rabtv-srch-pop-card rounded-2xl border border-white/14 bg-zinc-950/90 p-4 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openProfileForAuthor(
+                            post.authorId,
+                            post.authorName,
+                            post.authorMascot
+                          )
+                        }
+                        className="flex items-center gap-2 min-w-0 text-left cursor-pointer group"
+                      >
+                        <MascotAvatar
+                          mascot={post.authorMascot || "🐰"}
+                          size="xs"
+                          rounded="full"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-white group-hover:text-cyan-300 truncate transition">
+                            {post.authorName}
+                          </p>
+                          <p className="text-[10px] text-zinc-400">
+                            {formatShortDate(post.createdAt)} •{" "}
+                            {post.kind === "post" ? "Community Post" : "Movie Review"}
+                          </p>
+                        </div>
+                      </button>
+
+                      {post.rating && (
+                        <span className="rounded-full bg-amber-500/20 border border-amber-400/55 px-2 py-0.5 text-[10px] font-black text-amber-300 shrink-0">
+                          ★ {post.rating}/5
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-zinc-200 leading-relaxed break-words">
+                      &ldquo;{post.text}&rdquo;
+                    </p>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (post.mediaId && post.mediaType) {
+                            navigate({
+                              to: "/details",
+                              search: { id: post.mediaId, type: post.mediaType },
+                            });
+                          } else {
+                            handleSearchSubmitQuery(post.mediaTitle);
+                          }
+                        }}
+                        className="text-[11px] font-black text-amber-300 hover:underline truncate cursor-pointer"
+                      >
+                        {post.mediaType === "tv" ? "📺" : "🎬"} {post.mediaTitle} ↗
+                      </button>
+
+                      {socialAllowed && post.authorId && (
+                        <ArmoredButton
+                          variant="idle"
+                          onClick={() =>
+                            triggerOpenUserChat({
+                              initialTab: "chats",
+                              targetUserId: post.authorId,
+                              targetUserName: post.authorName,
+                              targetMascot: post.authorMascot || "🐰",
+                              mediaContext: {
+                                title: post.mediaTitle,
+                                commentSnippet: post.text.slice(0, 120),
+                              },
+                            })
+                          }
+                          className="px-2.5 py-1 text-[10px]"
+                        >
+                          💬 Discuss
+                        </ArmoredButton>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* MATCHING LIVE TV CHANNELS SHELF */}
+        {matchingLiveChannels.length > 0 && (
+          <section className="space-y-3 rabtv-srch-card-anim">
+            <div className="rabtv-srch-banner">
+              <div
+                className="rabtv-srch-banner-bg"
+                aria-hidden="true"
+                style={{ backgroundImage: `url(${IMG_CATALOG_BANNER_BG})` }}
+              />
+              <div className="rabtv-srch-banner-scrim" aria-hidden="true" />
+              <h3 className="relative z-10 text-sm sm:text-xl font-black tracking-tight text-white truncate drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+                📡 Matching Live TV ({matchingLiveChannels.length})
               </h3>
               <Link to="/live-tv" className="relative z-10 shrink-0">
                 <ArmoredButton
@@ -2572,7 +3380,7 @@ function SearchPage() {
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-              {matchingLiveChannels.map((ch) => (
+              {matchingLiveChannels.map((ch, idx) => (
                 <Link
                   key={ch.channelId}
                   to="/live-player"
@@ -2590,7 +3398,8 @@ function SearchPage() {
                       type: "livetv",
                     })
                   }
-                  className="group rounded-2xl border border-white/15 bg-black/80 p-3 text-center flex flex-col items-center justify-between gap-2 transition hover:-translate-y-1"
+                  style={{ animationDelay: `${Math.min(idx, 10) * 30}ms` }}
+                  className="rabtv-srch-card-anim rabtv-srch-pop-card group rounded-2xl border border-white/15 bg-black/82 p-3 text-center flex flex-col items-center justify-between gap-2"
                 >
                   <div className="w-full h-16 rounded-xl bg-black/75 border border-white/10 p-2 flex items-center justify-center">
                     {ch.logo ? (
@@ -2626,8 +3435,8 @@ function SearchPage() {
         )}
 
         {/* MATCHING ACTORS / CREATORS STRIP */}
-        {matchedPeople.length > 0 && !selectedPerson && (
-          <section className="space-y-3">
+        {showCatalogSection && matchedPeople.length > 0 && !selectedPerson && (
+          <section className="space-y-3 rabtv-srch-card-anim">
             <div className="rabtv-srch-banner">
               <div
                 className="rabtv-srch-banner-bg"
@@ -2635,8 +3444,8 @@ function SearchPage() {
                 style={{ backgroundImage: `url(${IMG_CATALOG_BANNER_BG})` }}
               />
               <div className="rabtv-srch-banner-scrim" aria-hidden="true" />
-              <h3 className="relative z-10 text-base sm:text-xl font-black tracking-tight text-white truncate drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
-                🎭 Matching Cast & Crew
+              <h3 className="relative z-10 text-sm sm:text-xl font-black tracking-tight text-white truncate drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+                🎭 Matching Cast &amp; Crew
               </h3>
             </div>
 
@@ -2646,9 +3455,9 @@ function SearchPage() {
                   key={person.id}
                   type="button"
                   onClick={() => setSelectedPerson(person)}
-                  className="group flex flex-col items-center text-center shrink-0 w-24 cursor-pointer focus:outline-none"
+                  className="group flex flex-col items-center text-center shrink-0 w-24 cursor-pointer focus:outline-none transition hover:-translate-y-1"
                 >
-                  <div className="p-[2.5px] rounded-full bg-gradient-to-tr from-red-500 via-rose-500 to-cyan-400 shadow-lg group-hover:scale-105 transition-transform mb-1.5">
+                  <div className="p-[2.5px] rounded-full bg-gradient-to-tr from-red-500 via-rose-500 to-cyan-400 shadow-lg group-hover:scale-110 transition-transform mb-1.5">
                     <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden border-2 border-black bg-zinc-950 flex items-center justify-center">
                       {person.profilePath ? (
                         <img
@@ -2675,131 +3484,233 @@ function SearchPage() {
           </section>
         )}
 
-        {/* RESULTS HEADER BANNER (Male Punk Rabbit Searching at Computer Terminal on Right Flank) */}
-        <div className="rabtv-srch-banner">
-          <div
-            className="rabtv-srch-banner-bg"
-            aria-hidden="true"
-            style={{ backgroundImage: `url(${IMG_CATALOG_BANNER_BG})` }}
-          />
-          <div className="rabtv-srch-banner-scrim" aria-hidden="true" />
-          <h2 className="relative z-10 text-base sm:text-2xl font-black tracking-tight text-white truncate drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
-            {selectedPerson
-              ? `🎭 ${selectedPerson.name} — Credits`
-              : activeUrlQuery
-                ? `🔍 Results: "${activeUrlQuery}"`
-                : hiddenGemsMode
-                  ? "💎 Hidden Gems"
-                  : activeMood
-                    ? `${
-                        MOOD_VIBES.find((m) => m.id === activeMood)?.label ||
-                        "Filtered"
-                      } Catalog`
-                    : "Filtered Catalog"}
-          </h2>
-        </div>
-
-        {/* RESULTS GRID / LOADING / ERROR / EMPTY STATES */}
-        {loading ? (
-          <div className="py-16 flex flex-col items-center justify-center gap-3 font-bold text-zinc-300">
-            <div className="h-9 w-9 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
-            <span>Scanning Rabbit TV archive…</span>
-          </div>
-        ) : error ? (
-          <div className="rounded-3xl border border-red-500/35 bg-black/80 p-8 text-center space-y-3">
-            <p className="text-sm font-bold text-red-300">⚠️ {error}</p>
-            <ArmoredButton
-              variant="danger"
-              onClick={() => setRetryTick((t) => t + 1)}
-              className="px-5 py-2 text-xs"
-            >
-              ↻ Retry Search
-            </ArmoredButton>
-          </div>
-        ) : filteredResults.length > 0 ? (
+        {/* MOVIES & TV CATALOG RESULTS SECTION */}
+        {showCatalogSection && (
           <>
-            <div
-              data-tour="search-results"
-              className={`${gridColsClass} w-full`}
-            >
-              {filteredResults.map((item) => (
-                <MediaCard
-                  item={item}
-                  cardSize={cardSize}
-                  appTheme={appTheme}
-                  posterAppearance={posterAppearance}
-                  posterWidth={posterWidth}
-                  largeButtons={largeButtons}
-                  key={item.id}
-                />
-              ))}
+            <div className="rabtv-srch-banner">
+              <div
+                className="rabtv-srch-banner-bg"
+                aria-hidden="true"
+                style={{ backgroundImage: `url(${IMG_CATALOG_BANNER_BG})` }}
+              />
+              <div className="rabtv-srch-banner-scrim" aria-hidden="true" />
+              <h2 className="relative z-10 text-sm sm:text-2xl font-black tracking-tight text-white truncate drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+                {selectedPerson
+                  ? `🎭 ${selectedPerson.name} — Credits`
+                  : activeUrlQuery
+                    ? `🔍 Results: "${activeUrlQuery}"`
+                    : hiddenGemsMode
+                      ? "💎 Hidden Gems"
+                      : activeMood
+                        ? `${
+                            MOOD_VIBES.find((m) => m.id === activeMood)?.label ||
+                            "Filtered"
+                          } Catalog`
+                        : "Filtered Catalog"}
+              </h2>
             </div>
 
-            {/* Pagination Deck */}
-            {totalPages > 1 && !selectedPerson && (
-              <div className="mt-4 flex items-center justify-between gap-4 rounded-2xl border border-white/15 bg-black/80 p-3 mx-auto w-full max-w-sm">
+            {loading ? (
+              <div className={`${gridColsClass} w-full pt-1`}>
+                {Array.from({ length: 10 }).map((_, idx) => (
+                  <div
+                    key={`skel-${idx}`}
+                    className="rabtv-srch-skeleton w-full aspect-[2/3] rounded-2xl border border-white/10"
+                  />
+                ))}
+              </div>
+            ) : error ? (
+              <div className="rounded-3xl border border-red-500/35 bg-black/80 p-8 text-center space-y-3">
+                <p className="text-sm font-bold text-red-300">⚠️ {error}</p>
                 <ArmoredButton
-                  variant="idle"
-                  disabled={page <= 1 || loading}
-                  onClick={() => {
-                    setPage((p) => Math.max(1, p - 1));
-                    window.scrollTo({
-                      top: 0,
-                      behavior: reducedMotion ? "auto" : "smooth",
-                    });
-                  }}
-                  className={
-                    largeButtons ? "px-5 py-3 text-sm" : "px-4 py-2 text-xs"
-                  }
+                  variant="danger"
+                  onClick={() => setRetryTick((t) => t + 1)}
+                  className="px-5 py-2 text-xs"
                 >
-                  ◀ Prev
+                  ↻ Retry Search
                 </ArmoredButton>
-
-                <span className="text-xs font-black text-cyan-300">
-                  Page {page} of {totalPages}
-                </span>
-
-                <ArmoredButton
-                  variant="primary"
-                  disabled={page >= totalPages || loading}
-                  onClick={() => {
-                    setPage((p) => Math.min(totalPages, p + 1));
-                    window.scrollTo({
-                      top: 0,
-                      behavior: reducedMotion ? "auto" : "smooth",
-                    });
-                  }}
-                  className={
-                    largeButtons ? "px-5 py-3 text-sm" : "px-4 py-2 text-xs"
-                  }
+              </div>
+            ) : filteredResults.length > 0 ? (
+              <>
+                <div
+                  data-tour="search-results"
+                  className={`${gridColsClass} w-full`}
                 >
-                  Next ▶
-                </ArmoredButton>
+                  {filteredResults.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      style={{
+                        animationDelay: `${Math.min(idx, 12) * 24}ms`,
+                      }}
+                      className="rabtv-srch-card-anim w-full flex justify-center"
+                    >
+                      <MediaCard
+                        item={item}
+                        cardSize={cardSize}
+                        appTheme={appTheme}
+                        posterAppearance={posterAppearance}
+                        posterWidth={posterWidth}
+                        largeButtons={largeButtons}
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Pagination Deck */}
+                {totalPages > 1 && !selectedPerson && (
+                  <div className="mt-4 flex items-center justify-between gap-4 rounded-2xl border border-white/15 bg-black/85 p-3 mx-auto w-full max-w-sm shadow-xl">
+                    <ArmoredButton
+                      variant="idle"
+                      disabled={page <= 1 || loading}
+                      onClick={() => {
+                        setPage((p) => Math.max(1, p - 1));
+                        window.scrollTo({
+                          top: 0,
+                          behavior: reducedMotion ? "auto" : "smooth",
+                        });
+                      }}
+                      className={
+                        largeButtons ? "px-5 py-3 text-sm" : "px-4 py-2 text-xs"
+                      }
+                    >
+                      ◀ Prev
+                    </ArmoredButton>
+
+                    <span className="text-xs font-black text-cyan-300">
+                      Page {page} of {totalPages}
+                    </span>
+
+                    <ArmoredButton
+                      variant="primary"
+                      disabled={page >= totalPages || loading}
+                      onClick={() => {
+                        setPage((p) => Math.min(totalPages, p + 1));
+                        window.scrollTo({
+                          top: 0,
+                          behavior: reducedMotion ? "auto" : "smooth",
+                        });
+                      }}
+                      className={
+                        largeButtons ? "px-5 py-3 text-sm" : "px-4 py-2 text-xs"
+                      }
+                    >
+                      Next ▶
+                    </ArmoredButton>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="rounded-3xl border border-white/10 bg-black/80 p-10 sm:p-12 text-center space-y-3">
+                <div className="text-3xl">🔍</div>
+                <p className="text-base font-bold text-white">
+                  No titles found matching that exact combination of filters.
+                </p>
+                <p className="text-xs max-w-md mx-auto text-zinc-400">
+                  Try relaxing your year, rating, streaming service, or multi-genre
+                  selection—or tap a Vibe or Preset above.
+                </p>
+                {hasActiveFilters && (
+                  <ArmoredButton
+                    variant="danger"
+                    onClick={resetAllFilters}
+                    className="px-5 py-2.5 text-xs uppercase tracking-wider"
+                  >
+                    ↺ Reset All Filters
+                  </ArmoredButton>
+                )}
               </div>
             )}
           </>
-        ) : (
-          <div className="rounded-3xl border border-white/10 bg-black/80 p-10 sm:p-12 text-center space-y-3">
-            <div className="text-3xl">🔍</div>
-            <p className="text-base font-bold text-white">
-              No titles found matching that exact combination of filters.
-            </p>
-            <p className="text-xs max-w-md mx-auto text-zinc-400">
-              Try relaxing your year, rating, streaming service, or multi-genre
-              selection—or tap a Vibe or Preset above.
-            </p>
-            {hasActiveFilters && (
-              <ArmoredButton
-                variant="danger"
-                onClick={resetAllFilters}
-                className="px-5 py-2.5 text-xs uppercase tracking-wider"
-              >
-                ↺ Reset All Filters
-              </ArmoredButton>
-            )}
-          </div>
         )}
       </div>
+
+      {/* FULL GRUNGE-NEON FACEBOOK-STYLE MEMBER PROFILE OVERLAY RIGHT FROM SEARCH! */}
+      {viewingProfile && (
+        <div className="fixed inset-0 z-[150000]">
+          <MemberProfileView
+            profile={viewingProfile}
+            isOwnProfile={viewingProfile.userId === me.userId}
+            isFriend={myBuddiesSet.has(viewingProfile.userId)}
+            myIdentity={me}
+            friendProfiles={viewedProfileFriends}
+            onClose={() => setViewingProfile(null)}
+            onStartMessage={(prof) => {
+              setViewingProfile(null);
+              triggerOpenUserChat({
+                initialTab: "chats",
+                targetUserId: prof.userId,
+                targetUserName: prof.displayName,
+                targetMascot: prof.mascot,
+              });
+            }}
+            onToggleFriend={(prof) => {
+              void toggleWatchBuddy(prof.userId, {
+                displayName: prof.displayName,
+                username: prof.username || prof.displayName,
+                mascot: prof.mascot,
+              }).then((res) => {
+                if (res.doc) setChatDoc(res.doc);
+                showNotice(
+                  res.isBuddy
+                    ? `⭐ Added ${prof.displayName} as a Watch Buddy Friend!`
+                    : `Removed ${prof.displayName} from Friends.`
+                );
+              });
+            }}
+            onSendMovieInvite={async (prof, movieTitle) => {
+              const res = await sendUserChatMessage({
+                targetUserId: prof.userId,
+                targetUserName: prof.displayName,
+                targetMascot: prof.mascot,
+                rawText: `🍿 Movie Night Invite: Want to watch "${movieTitle}" later?`,
+                mediaContext: { title: movieTitle },
+              });
+              if (res.ok) {
+                setViewingProfile(null);
+                triggerOpenUserChat({
+                  initialTab: "chats",
+                  targetUserId: prof.userId,
+                  targetUserName: prof.displayName,
+                  targetMascot: prof.mascot,
+                });
+                showNotice(`🍿 Sent Movie Night invite to ${prof.displayName}!`);
+              } else {
+                showNotice(`⚠️ ${res.error || "Could not send invite."}`);
+              }
+            }}
+            onReportUser={(prof) => {
+              void reportChatHarassment({
+                reportedUserId: prof.userId,
+                reportedUserName: prof.displayName,
+                reason: "Reported from Member Profile Search",
+                alsoBlock: false,
+              }).then(() => {
+                setViewingProfile(null);
+                showNotice(`🚩 Reported ${prof.displayName} to RABBiT TV Moderation.`);
+              });
+            }}
+            onBlockUser={(prof) => {
+              void blockChatUserImmediately(prof.userId).then((res) => {
+                if (res.doc) setChatDoc(res.doc);
+                setViewingProfile(null);
+                showNotice(`🚫 Blocked ${prof.displayName} immediately.`);
+              });
+            }}
+            onOpenOtherProfile={(other) => setViewingProfile(other)}
+            onProfileSaved={(updated) => {
+              setViewingProfile(updated);
+              setProfilesById((prev) => ({ ...prev, [updated.userId]: updated }));
+              setServerMembers((prev) => {
+                const idx = prev.findIndex((p) => p.userId === updated.userId);
+                if (idx === -1) return [updated, ...prev];
+                const copy = [...prev];
+                copy[idx] = updated;
+                return copy;
+              });
+            }}
+          />
+        </div>
+      )}
     </main>
   );
 }
