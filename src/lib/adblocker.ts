@@ -607,7 +607,9 @@ export function isAdUrl(urlStr: string): boolean {
     lowerUrl.includes("youtube-nocookie.com") ||
     lowerUrl.includes("githubusercontent.com") ||
     lowerUrl.includes("api.github.com") ||
-    lowerUrl.includes("mjh.nz")
+    lowerUrl.includes("mjh.nz") ||
+    lowerUrl.includes("translate.googleapis.com") ||
+    lowerUrl.includes("api.mymemory.translated.net")
   ) {
     return false;
   }
