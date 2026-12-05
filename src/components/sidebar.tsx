@@ -10,6 +10,12 @@ import {
 } from "@/lib/admin-store";
 import { ReferralModal } from "@/components/ReferralModal";
 import { AdminAccountManagerModal } from "@/components/AdminAccountManagerModal";
+import { ModeratorControlModal } from "@/components/ModeratorControlModal";
+import {
+  syncMySocialGovernance,
+  isCurrentUserScopedModeratorOnly,
+  SOCIAL_GOVERNANCE_UPDATED_EVENT,
+} from "@/lib/social-governance";
 import {
   triggerOpenAdminUnifiedInbox,
   triggerOpenTrialUpgradeChat,
@@ -633,6 +639,11 @@ export function Sidebar({
     useState<boolean>(false);
   const [isAccountManagerOpen, setIsAccountManagerOpen] =
     useState<boolean>(false);
+  const [isModeratorModalOpen, setIsModeratorModalOpen] =
+    useState<boolean>(false);
+  const [isScopedModerator, setIsScopedModerator] = useState<boolean>(() =>
+    isCurrentUserScopedModeratorOnly()
+  );
 
   // Synced Settings States
   const [screensaverTimeoutMs, setScreensaverTimeoutMs] = useState<number>(() =>
@@ -855,6 +866,7 @@ export function Sidebar({
     setFavoriteChannelCount(getFavoriteChannelIds().length);
     setKidsLockedState(getKidsModeLocked());
     setUserChatAllowed(isUserChatLauncherVisible());
+    setIsScopedModerator(isCurrentUserScopedModeratorOnly());
     setCloudSyncStatus(getCloudSyncStatus());
     setCloudHandleDraft(getActiveCloudSyncAccountKey());
     setRamModeState(getRamMode());
@@ -868,6 +880,10 @@ export function Sidebar({
   useEffect(() => {
     if (!isOpen) return;
     syncLocalControls();
+    void syncMySocialGovernance(false).then(() => {
+      setIsScopedModerator(isCurrentUserScopedModeratorOnly());
+      setUserChatAllowed(isUserChatLauncherVisible());
+    });
     if (isUserChatAllowed()) {
       void fetchUserChatNetwork({ force: false, maxAgeMs: 18000 })
         .then((res) => {
@@ -917,6 +933,7 @@ export function Sidebar({
     window.addEventListener(MASCOT_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(ADMIN_STORE_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(CLOUD_SYNC_UPDATED_EVENT, syncLocalControls);
+    window.addEventListener(SOCIAL_GOVERNANCE_UPDATED_EVENT, syncLocalControls);
     return () => {
       controller.abort();
       window.removeEventListener("rabtv_settings_updated", syncLocalControls);
@@ -924,6 +941,7 @@ export function Sidebar({
       window.removeEventListener(MASCOT_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(CLOUD_SYNC_UPDATED_EVENT, syncLocalControls);
+      window.removeEventListener(SOCIAL_GOVERNANCE_UPDATED_EVENT, syncLocalControls);
     };
   }, [isOpen, syncLocalControls]);
 
@@ -972,7 +990,7 @@ export function Sidebar({
 
   // Close sidebar if main window scrolls significantly (paused while ReferralModal or Walkthrough is open)
   useEffect(() => {
-    if (!isOpen || isReferralModalOpen || isAccountManagerOpen || typeof window === "undefined") return;
+    if (!isOpen || isReferralModalOpen || isAccountManagerOpen || isModeratorModalOpen || typeof window === "undefined") return;
     lastScrollYRef.current = window.scrollY;
 
     const handleWindowScroll = () => {
@@ -1016,7 +1034,7 @@ export function Sidebar({
 
   // D-pad / Arrow Key navigation handler with smooth scroll-into-view
   useEffect(() => {
-    if (!isOpen || isReferralModalOpen || isAccountManagerOpen) return;
+    if (!isOpen || isReferralModalOpen || isAccountManagerOpen || isModeratorModalOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!sidebarContentRef.current) return;
@@ -3449,6 +3467,27 @@ export function Sidebar({
               </button>
             </div>
 
+            {/* SCOPED MODERATOR CONTROL PANEL (Visible ONLY to Admin-granted Moderators) */}
+            {!isAdmin && isScopedModerator && (
+              <div className={`pt-3 border-t w-full box-border space-y-2 ${tokens.dividerBorder}`}>
+                <h4
+                  className="text-[10px] font-extrabold uppercase tracking-widest px-1 text-cyan-300"
+                >
+                  🛡️ Moderator Controls
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setIsModeratorModalOpen(true)}
+                  className="rabtv-sb-pop-item w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-cyan-400/55 bg-cyan-950/75 hover:bg-cyan-900/80 text-xs font-black text-white cursor-pointer"
+                >
+                  <span className="truncate">🛡️ Open Moderator Panel</span>
+                  <span className="shrink-0 rounded-full bg-cyan-500/25 border border-cyan-300/60 px-2 py-0.5 text-[10px] font-black text-cyan-200">
+                    Open ↗
+                  </span>
+                </button>
+              </div>
+            )}
+
             {/* ADMIN COMMAND INBOX + LIVE TRIALS WATCHDOG + ADMIN PANEL */}
             {isAdmin && (
               <div className={`pt-3 border-t w-full box-border space-y-2 ${tokens.dividerBorder}`}>
@@ -3779,6 +3818,19 @@ export function Sidebar({
             isOpen={isAccountManagerOpen}
             appTheme={appTheme}
             onClose={() => setIsAccountManagerOpen(false)}
+          />,
+          document.body
+        )}
+
+      {/* Full-Screen Portal for Scoped Moderator Control Panel */}
+      {(isScopedModerator || isAdmin) &&
+        isModeratorModalOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <ModeratorControlModal
+            isOpen={isModeratorModalOpen}
+            appTheme={appTheme}
+            onClose={() => setIsModeratorModalOpen(false)}
           />,
           document.body
         )}
