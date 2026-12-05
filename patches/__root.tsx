@@ -114,6 +114,14 @@ import {
   SOCIAL_GOVERNANCE_UPDATED_EVENT,
 } from "@/lib/social-governance";
 import {
+  initDeviceAutoTranslator,
+  getEffectiveAppLanguage,
+  revertAppToEnglish,
+  setAppLanguagePreference,
+  SUPPORTED_APP_LANGUAGES,
+  APP_LANGUAGE_UPDATED_EVENT,
+} from "@/lib/auto-translate";
+import {
   ADMIN_STORE_UPDATED_EVENT,
   getCachedBrandingConfig,
   refreshRemoteRuntimeConfig,
@@ -1451,6 +1459,10 @@ function RootComponent() {
   const [userChatLaunchPayload, setUserChatLaunchPayload] =
     useState<OpenUserChatPayload | null>(null);
   const [unreadUserChatCount, setUnreadUserChatCount] = useState(0);
+  const [activeAppLang, setActiveAppLang] = useState<string>(() =>
+    getEffectiveAppLanguage()
+  );
+  const [showQuickLangMenu, setShowQuickLangMenu] = useState(false);
   const [underageRemovalNotice, setUnderageRemovalNotice] = useState<number | null>(null);
   const [trialReplyAlert, setTrialReplyAlert] = useState<{ text: string; hasKey: boolean } | null>(null);
   const [adminStartupCatchup, setAdminStartupCatchup] = useState<{
@@ -1567,6 +1579,17 @@ function RootComponent() {
   // Initialize universal D-Pad, Xbox/PlayStation Gamepad, Mouse & Keyboard navigation
   useEffect(() => {
     return initUniversalInputNav();
+  }, []);
+
+  // Automatic Device-Language Translator (reads OS language, zero hosted dictionaries, instant English revert)
+  useEffect(() => {
+    const teardown = initDeviceAutoTranslator();
+    const onLang = () => setActiveAppLang(getEffectiveAppLanguage());
+    window.addEventListener(APP_LANGUAGE_UPDATED_EVENT, onLang);
+    return () => {
+      window.removeEventListener(APP_LANGUAGE_UPDATED_EVENT, onLang);
+      teardown();
+    };
   }, []);
 
   // Hardcode Native-App Viewport Lock (Blocks pinch-zoom, double-tap zoom & Ctrl+wheel zoom
@@ -2808,6 +2831,57 @@ function RootComponent() {
               }}
               onClose={() => setShowTrialUpgradeChat(false)}
             />
+          )}
+
+          {/* 1-TAP REVERT TO ENGLISH / LANGUAGE SWITCHER PILL (Visible only when app is translated to a non-English language) */}
+          {activeAppLang !== "en" && !isPlayerRoute && !showSplashIntro && (
+            <div
+              data-no-translate="true"
+              className="rabtv-vidsrc-protected fixed bottom-4 left-4 z-[99986] flex flex-col items-start gap-1.5"
+            >
+              {showQuickLangMenu && (
+                <div className="w-52 max-h-60 overflow-y-auto rounded-2xl border border-white/25 bg-zinc-950/96 p-1.5 shadow-2xl space-y-1">
+                  {SUPPORTED_APP_LANGUAGES.map((l) => (
+                    <button
+                      key={l.code}
+                      type="button"
+                      onClick={() => {
+                        setAppLanguagePreference(l.code);
+                        setShowQuickLangMenu(false);
+                      }}
+                      className={`w-full text-left rounded-xl px-2.5 py-1.5 text-[11px] font-bold cursor-pointer transition ${
+                        activeAppLang === l.code
+                          ? "bg-emerald-600 text-white"
+                          : "text-zinc-200 hover:bg-white/10"
+                      }`}
+                    >
+                      {l.nativeLabel}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-1 rounded-full border border-white/25 bg-zinc-950/92 p-1 shadow-[0_10px_28px_rgba(0,0,0,0.88)] backdrop-blur-md">
+                <button
+                  type="button"
+                  onClick={() => {
+                    revertAppToEnglish();
+                    setShowQuickLangMenu(false);
+                  }}
+                  title="Revert app back to English"
+                  className="rounded-full bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-black text-white cursor-pointer transition"
+                >
+                  ↺ English
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowQuickLangMenu((v) => !v)}
+                  title="Choose another language"
+                  className="rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-bold text-zinc-100 cursor-pointer transition"
+                >
+                  🌐 {activeAppLang.toUpperCase()} ▾
+                </button>
+              </div>
+            </div>
           )}
 
           {/* 16+ COMMUNITY CHAT FLOATING LAUNCH BUTTON (Strictly hidden for under-16, Kids Mode & video players) */}
