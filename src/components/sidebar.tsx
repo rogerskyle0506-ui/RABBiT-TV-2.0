@@ -67,6 +67,7 @@ import {
   runSerializedGistTransaction,
 } from "@/lib/gist-client";
 import { checkForAppUpdates } from "@/lib/updater";
+import { getPlatformCapabilities } from "@/lib/platform-runtime";
 import {
   getHolidayPreviewOverride,
   setHolidayPreviewOverride,
@@ -823,6 +824,7 @@ export function Sidebar({
     () => getCachedBrandingConfig()
   );
 
+  const platformCaps = useMemo(() => getPlatformCapabilities(), []);
   const tokens = useMemo(() => getSidebarThemeTokens(appTheme), [appTheme]);
 
   // Sync all local sidebar controls whenever settings change
@@ -1640,18 +1642,26 @@ export function Sidebar({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 w-full">
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleCloseSidebar();
-                    triggerOpenProfileSwitcher();
-                  }}
-                  className={`w-full px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold whitespace-nowrap transition active:scale-95 cursor-pointer ${tokens.subtlePill}`}
-                  title="Switch or Manage Household Profiles"
-                >
-                  👥 Profiles
-                </button>
+              <div
+                className={`grid gap-2 w-full ${
+                  platformCaps.showHouseholdProfileSwitcher
+                    ? "grid-cols-2"
+                    : "grid-cols-1"
+                }`}
+              >
+                {platformCaps.showHouseholdProfileSwitcher && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleCloseSidebar();
+                      triggerOpenProfileSwitcher();
+                    }}
+                    className={`w-full px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold whitespace-nowrap transition active:scale-95 cursor-pointer ${tokens.subtlePill}`}
+                    title="Switch or Manage Household Profiles"
+                  >
+                    👥 Profiles
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleCloseSidebar}
@@ -2510,6 +2520,8 @@ export function Sidebar({
                         </div>
                       </div>
 
+                      {platformCaps.showTvInputHelpers && (
+                      <>
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-white">
@@ -2559,6 +2571,8 @@ export function Sidebar({
                           ))}
                         </div>
                       )}
+                      </>
+                      )}
 
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <div className="min-w-0">
@@ -2586,6 +2600,7 @@ export function Sidebar({
                         </button>
                       </div>
 
+                      {platformCaps.showTvInputHelpers && (
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-white">
@@ -2617,6 +2632,7 @@ export function Sidebar({
                           />
                         </button>
                       </div>
+                      )}
 
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <div className="min-w-0">
@@ -2648,6 +2664,7 @@ export function Sidebar({
                         </button>
                       </div>
 
+                      {platformCaps.showTvInputHelpers && (
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-white">
@@ -2677,6 +2694,7 @@ export function Sidebar({
                           />
                         </button>
                       </div>
+                      )}
 
                       <div className="pt-1">
                         <p className={`text-[11px] font-bold mb-1 ${tokens.mutedText}`}>
@@ -3159,11 +3177,13 @@ export function Sidebar({
                         🧹 Purge Stream & Metadata Caches
                       </button>
 
-                      <p
-                        className={`text-[9px] font-mono text-center break-all ${tokens.subMutedText}`}
-                      >
-                        Device ID: {deviceId}
-                      </p>
+                      {platformCaps.showApkDeviceId && (
+                        <p
+                          className={`text-[9px] font-mono text-center break-all ${tokens.subMutedText}`}
+                        >
+                          Device ID: {deviceId}
+                        </p>
+                      )}
 
                       {cacheClearMsg && (
                         <p className="text-[11px] font-bold text-emerald-400 text-center">
@@ -3179,13 +3199,16 @@ export function Sidebar({
               <div data-tour="sidebar-sleep-backup" className="w-full box-border">
                 {renderCrystalAccordionButton(
                   "screensaverAndBackup",
-                  "💤",
-                  "Sleep & Backup",
-                  sleepTimerMin > 0 ? `SLEEP ${sleepTimerMin}m` : undefined
+                  platformCaps.enableSleepTimer ? "💤" : "☁️",
+                  platformCaps.enableSleepTimer ? "Sleep & Backup" : "Cloud & Backup",
+                  platformCaps.enableSleepTimer && sleepTimerMin > 0
+                    ? `SLEEP ${sleepTimerMin}m`
+                    : undefined
                 )}
 
                 {activeSection === "screensaverAndBackup" && (
                   <div className={crystalSubPanelClass}>
+                    {platformCaps.enableSleepTimer && (
                     <div>
                       <p className={`text-[11px] font-bold mb-1.5 ${tokens.mutedText}`}>
                         🌙 Couch Sleep Timer (Auto-Pause & Dark Screen):
@@ -3212,7 +3235,9 @@ export function Sidebar({
                         ))}
                       </div>
                     </div>
+                    )}
 
+                    {platformCaps.enableScreensaver && (
                     <div className={`pt-2.5 border-t ${tokens.dividerBorder}`}>
                       <p className={`text-[11px] font-bold mb-1.5 ${tokens.mutedText}`}>
                         Start Screensaver After:
@@ -3244,8 +3269,9 @@ export function Sidebar({
                         })}
                       </div>
                     </div>
+                    )}
 
-                    <div className={`pt-2.5 border-t space-y-2.5 ${tokens.dividerBorder}`}>
+                    <div className={`${platformCaps.enableScreensaver ? `pt-2.5 border-t ${tokens.dividerBorder}` : ""} space-y-2.5`}>
                       <div className="flex items-center justify-between gap-2">
                         <p className={`text-[11px] font-extrabold ${tokens.accentText}`}>
                           ☁️ Seamless Cross-Device Cloud Sync
@@ -3580,7 +3606,8 @@ export function Sidebar({
               </div>
             </div>
 
-            {/* UPDATE CHANNEL & ACTIONS */}
+            {/* UPDATE CHANNEL & ACTIONS (Native APK only — Web always runs latest live build) */}
+            {platformCaps.showAppUpdater && (
             <div
               data-tour="sidebar-updates"
               className={`pt-3 border-t space-y-2 w-full box-border ${tokens.dividerBorder}`}
@@ -3624,6 +3651,7 @@ export function Sidebar({
                 🔍 Check for Updates Now
               </button>
             </div>
+            )}
 
             {/* LICENSE STATUS */}
             <div
@@ -3661,6 +3689,7 @@ export function Sidebar({
                   >
                     💬 Live Upgrade Chat with Rabbit ($20)
                   </button>
+                  {platformCaps.showSidebarLicenseUnlockForm && (
                   <form
                     onSubmit={handleUpgradeFromProfile}
                     className="space-y-1.5"
@@ -3682,6 +3711,7 @@ export function Sidebar({
                       Upgrade to Full Unlock
                     </button>
                   </form>
+                  )}
                 </div>
               ) : (
                 <p className="text-[11px] text-emerald-400 font-bold bg-emerald-500/15 border border-emerald-500/35 p-2.5 rounded-xl backdrop-blur-md">
