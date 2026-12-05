@@ -28,6 +28,7 @@
  */
 
 import { getKidsModeLocked } from "./settings";
+import { getMyActiveFeatureRestrictions } from "./social-governance";
 
 export const MIN_CHAT_AGE = 16;
 export const UNDERAGE_ADMISSION_THRESHOLD = 18;
@@ -45,7 +46,7 @@ export interface AgeGateStatus {
   age: number | null;
   isAdmin: boolean;
   kidsLocked: boolean;
-  reason: "ok" | "kids_mode" | "under_16" | "underage_admitted" | "age_missing";
+  reason: "ok" | "kids_mode" | "under_16" | "underage_admitted" | "age_missing" | "feature_removed";
 }
 
 export interface ModerationResult {
@@ -95,6 +96,20 @@ export function getUserChatAgeStatus(): AgeGateStatus {
 
   if (kidsLocked && !isAdmin) {
     return { allowed: false, age: null, isAdmin: false, kidsLocked: true, reason: "kids_mode" };
+  }
+
+  // Enforce Admin / Moderator Chat or Social Interaction removal (never blocks watching or searching media!)
+  if (!isAdmin) {
+    const restrictions = getMyActiveFeatureRestrictions();
+    if (restrictions.chatRemoved || restrictions.interactionsRemoved) {
+      return {
+        allowed: false,
+        age: null,
+        isAdmin: false,
+        kidsLocked: false,
+        reason: "feature_removed",
+      };
+    }
   }
 
   // Check if user was auto-removed for admitting an under-18 age in chat
@@ -183,6 +198,43 @@ export function enforceUnderageChatRemoval(admittedAge: number): void {
       detail: { age: safeAge },
     })
   );
+}
+
+/**
+ * Inspects whether this device has an active local underage chat-removal lock.
+ */
+export function getLocalUnderageRemovalRecord(): { age: number; removedAt: number } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(UNDERAGE_REMOVAL_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return {
+      age: Number(parsed?.age) || 15,
+      removedAt: Number(parsed?.removedAt) || 0,
+    };
+  } catch {
+    return { age: 15, removedAt: 0 };
+  }
+}
+
+/**
+ * Admin Restore Helper: Reverses a local underage chat removal or cooldown on this device.
+ */
+export function clearLocalUnderageChatRemoval(restoreAge = 18): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem(UNDERAGE_REMOVAL_KEY);
+    localStorage.removeItem(MODERATION_COOLDOWN_KEY);
+    localStorage.removeItem(MODERATION_STRIKES_KEY);
+    const curAge = parseInt(localStorage.getItem("rabtv_user_age") || "0", 10);
+    if (!Number.isFinite(curAge) || curAge < MIN_CHAT_AGE) {
+      localStorage.setItem("rabtv_user_age", String(Math.max(MIN_CHAT_AGE, restoreAge)));
+    }
+  } catch {
+    // ignore
+  }
+  window.dispatchEvent(new Event("rabtv_settings_updated"));
 }
 
 // ─── Unicode & Layout-Attack Sanitizer ───────────────────────────────────────
