@@ -75,6 +75,16 @@ import {
 import { checkForAppUpdates } from "@/lib/updater";
 import { getPlatformCapabilities } from "@/lib/platform-runtime";
 import {
+  getDeviceVaultStats,
+  requestDeviceStoragePermission,
+  DEVICE_VAULT_UPDATED_EVENT,
+} from "@/lib/device-vault";
+import {
+  syncTmdbCatalogToDevice,
+  getTmdbCatalogSyncStatus,
+  TMDB_CATALOG_SYNCED_EVENT,
+} from "@/lib/tmdb-catalog-sync";
+import {
   SUPPORTED_APP_LANGUAGES,
   APP_LANGUAGE_UPDATED_EVENT,
   getSavedAppLanguagePreference,
@@ -758,6 +768,14 @@ export function Sidebar({
   );
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
   const [cacheClearMsg, setCacheClearMsg] = useState<string | null>(null);
+  const [vaultStats, setVaultStats] = useState<{
+    nativeAvailable: boolean;
+    storageGranted: boolean;
+    fileCount: number;
+    totalKB: number;
+  }>({ nativeAvailable: false, storageGranted: true, fileCount: 0, totalKB: 0 });
+  const [tmdbSyncInfo, setTmdbSyncInfo] = useState(() => getTmdbCatalogSyncStatus());
+  const [tmdbSyncBusy, setTmdbSyncBusy] = useState(false);
 
   // Radio & Feed States (Default: Heart Dance in 2000s at 25% volume)
   const [bgMusicVolume, setBgMusicVolume] = useState<number>(() => {
@@ -894,6 +912,8 @@ export function Sidebar({
     setDefaultPlayerVolumeState(getDefaultPlayerVolume());
     setStorageHealth(getStorageHealth());
     setRemoteBranding(getCachedBrandingConfig());
+    setTmdbSyncInfo(getTmdbCatalogSyncStatus());
+    void getDeviceVaultStats().then(setVaultStats);
   }, []);
 
   useEffect(() => {
@@ -954,6 +974,8 @@ export function Sidebar({
     window.addEventListener(CLOUD_SYNC_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(SOCIAL_GOVERNANCE_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(APP_LANGUAGE_UPDATED_EVENT, syncLocalControls);
+    window.addEventListener(DEVICE_VAULT_UPDATED_EVENT, syncLocalControls);
+    window.addEventListener(TMDB_CATALOG_SYNCED_EVENT, syncLocalControls);
     return () => {
       controller.abort();
       window.removeEventListener("rabtv_settings_updated", syncLocalControls);
@@ -963,6 +985,8 @@ export function Sidebar({
       window.removeEventListener(CLOUD_SYNC_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(SOCIAL_GOVERNANCE_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(APP_LANGUAGE_UPDATED_EVENT, syncLocalControls);
+      window.removeEventListener(DEVICE_VAULT_UPDATED_EVENT, syncLocalControls);
+      window.removeEventListener(TMDB_CATALOG_SYNCED_EVENT, syncLocalControls);
     };
   }, [isOpen, syncLocalControls]);
 
@@ -3262,6 +3286,75 @@ export function Sidebar({
                             width: `${Math.max(4, storageHealth.percentUsed)}%`,
                           }}
                         />
+                      </div>
+
+                      {/* Phone File Storage Permission & Local TMDB Catalog Saver */}
+                      <div className={`rounded-xl border p-2.5 space-y-2 ${tokens.subBox}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-extrabold text-white">
+                            📁 Phone File Storage
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[9.5px] font-black uppercase ${
+                              vaultStats.storageGranted
+                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/45"
+                                : "bg-amber-500/20 text-amber-200 border border-amber-400/55"
+                            }`}
+                          >
+                            {vaultStats.storageGranted ? "✓ Allowed" : "Needs Permission"}
+                          </span>
+                        </div>
+
+                        {vaultStats.nativeAvailable && !vaultStats.storageGranted && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await requestDeviceStoragePermission();
+                              const updated = await getDeviceVaultStats();
+                              setVaultStats(updated);
+                            }}
+                            className="w-full py-2 px-2 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 text-xs font-black text-white cursor-pointer"
+                          >
+                            🔓 Grant File &amp; Storage Access
+                          </button>
+                        )}
+
+                        <div className="flex items-center justify-between text-[10px] text-zinc-300">
+                          <span>Saved Catalog: {tmdbSyncInfo.totalItems} titles</span>
+                          <span>
+                            {vaultStats.nativeAvailable
+                              ? `${vaultStats.fileCount} files (${vaultStats.totalKB} KB)`
+                              : "Device Cache Ready"}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={tmdbSyncBusy}
+                          onClick={async () => {
+                            setTmdbSyncBusy(true);
+                            try {
+                              const snap = await syncTmdbCatalogToDevice({ force: true });
+                              setTmdbSyncInfo(getTmdbCatalogSyncStatus());
+                              setVaultStats(await getDeviceVaultStats());
+                              setCacheClearMsg(
+                                snap
+                                  ? `✓ Saved ${snap.totalItems} TMDB catalog titles to your device!`
+                                  : "⚠️ Could not download catalog right now."
+                              );
+                              window.setTimeout(() => setCacheClearMsg(null), 3500);
+                            } finally {
+                              setTmdbSyncBusy(false);
+                            }
+                          }}
+                          className={`w-full py-2 px-2 rounded-xl text-xs font-extrabold transition cursor-pointer disabled:opacity-50 ${getPrimaryBgColor(
+                            appTheme
+                          )} text-white`}
+                        >
+                          {tmdbSyncBusy
+                            ? "Downloading Catalog to Phone..."
+                            : "📥 Download TMDB Catalog to Device"}
+                        </button>
                       </div>
 
                       <button
