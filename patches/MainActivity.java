@@ -316,7 +316,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     @SuppressWarnings("deprecation")
     public void onCreate(Bundle savedInstanceState) {
+        // Register native in-app APK updater & persistent device vault plugin BEFORE super.onCreate()
+        registerPlugin(RabbitUpdaterPlugin.class);
+
         super.onCreate(savedInstanceState);
+
+        // Clean up any leftover downloaded update APKs from previous installs
+        RabbitUpdateReceiver.cleanupUpdateApks(getApplicationContext(), null);
 
         // Load build-time bundled ad/popup blocklist in background without delaying app launch
         loadBundledAdblockListAsync();
