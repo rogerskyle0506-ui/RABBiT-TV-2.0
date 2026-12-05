@@ -69,66 +69,46 @@ jobs:
             exit 1
           fi
 
-      - name: Apply Explicit Patches for Android TV App
+      - name: Apply Explicit Patches for Android TV App (Newest-Commit Wins)
         run: |
           mkdir -p src/lib src/routes
 
-          # 0. Copy settings store & theme types to src/lib/settings.ts
-          if [ -f patches/settings.ts ]; then
-            cp patches/settings.ts src/lib/settings.ts
-            echo "Successfully patched src/lib/settings.ts"
-          else
-            echo "Warning: patches/settings.ts not found!"
-          fi
+          apply_if_newer() {
+            local src_patch="$1"
+            local dst_file="$2"
+            if [ ! -f "$src_patch" ]; then
+              return 0
+            fi
+            if [ ! -f "$dst_file" ]; then
+              cp "$src_patch" "$dst_file"
+              echo "Copied $src_patch -> $dst_file (destination missing)"
+              return 0
+            fi
+            local patch_ts
+            local dst_ts
+            patch_ts=$(git log -1 --format=%ct -- "$src_patch" 2>/dev/null || echo 0)
+            dst_ts=$(git log -1 --format=%ct -- "$dst_file" 2>/dev/null || echo 0)
+            patch_ts=${patch_ts:-0}
+            dst_ts=${dst_ts:-0}
+            if [ "$patch_ts" -ge "$dst_ts" ]; then
+              cp "$src_patch" "$dst_file"
+              echo "Applied newer patch: $src_patch -> $dst_file"
+            else
+              echo "Kept newer $dst_file (skipping older $src_patch)"
+            fi
+          }
 
-          # 1. Copy storage engine to src/lib/watch-history.ts
-          if [ -f patches/watch-history.ts ]; then
-            cp patches/watch-history.ts src/lib/watch-history.ts
-            echo "Successfully patched src/lib/watch-history.ts"
-          else
-            echo "Warning: patches/watch-history.ts not found!"
-          fi
+          apply_if_newer patches/settings.ts src/lib/settings.ts
+          apply_if_newer patches/watch-history.ts src/lib/watch-history.ts
+          apply_if_newer patches/watch-history.tsx src/routes/watch-history.tsx
+          apply_if_newer patches/details.tsx src/routes/details.tsx
+          apply_if_newer patches/index.tsx src/routes/index.tsx
+          apply_if_newer patches/__root.tsx src/routes/__root.tsx
+          apply_if_newer patches/styles.css src/styles.css
 
-          # 2. Copy watch history route UI to src/routes/watch-history.tsx
-          if [ -f patches/watch-history.tsx ]; then
-            cp patches/watch-history.tsx src/routes/watch-history.tsx
-            echo "Successfully patched src/routes/watch-history.tsx"
-          else
-            echo "Warning: patches/watch-history.tsx not found!"
-          fi
-
-          # 3. Copy details route UI to src/routes/details.tsx
-          if [ -f patches/details.tsx ]; then
-            cp patches/details.tsx src/routes/details.tsx
-            echo "Successfully patched src/routes/details.tsx"
-          else
-            echo "Error: patches/details.tsx not found!"
+          if [ ! -f src/routes/details.tsx ] || [ ! -f src/routes/__root.tsx ]; then
+            echo "Error: Core route files missing!"
             exit 1
-          fi
-
-          # 4. Copy main catalog & My List UI to src/routes/index.tsx
-          if [ -f patches/index.tsx ]; then
-            cp patches/index.tsx src/routes/index.tsx
-            echo "Successfully patched src/routes/index.tsx"
-          else
-            echo "Warning: patches/index.tsx not found!"
-          fi
-
-          # 5. Copy root UI (settings & tabs) to src/routes/__root.tsx
-          if [ -f patches/__root.tsx ]; then
-            cp patches/__root.tsx src/routes/__root.tsx
-            echo "Successfully patched src/routes/__root.tsx"
-          else
-            echo "Error: patches/__root.tsx not found!"
-            exit 1
-          fi
-
-          # 6. Copy global styles to src/styles.css (with slow-glow animations)
-          if [ -f patches/styles.css ]; then
-            cp patches/styles.css src/styles.css
-            echo "Successfully patched src/styles.css"
-          else
-            echo "Warning: patches/styles.css not found!"
           fi
 
       - name: Create Temporary index.html for Capacitor Build
@@ -138,7 +118,7 @@ jobs:
           <html lang="en">
             <head>
               <meta charset="UTF-8" />
-              <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+              <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
               <title>RABBiT TV</title>
             </head>
             <body>
@@ -245,7 +225,10 @@ jobs:
               (re.compile(r"(background-keepalive\.ts|background-audio\.ts)$", re.I), "📲 Android & Background Experience", "Background Audio & Session", "Improved background session persistence, Lobby Radio playback, and notifications while minimized."),
               (re.compile(r"(RabbitBackgroundService|MainActivity)\.java$|AndroidManifest\.xml$", re.I), "📲 Android & Background Experience", "Native Android Shell", "Updated native Android integration for smoother background running, audio, and system compatibility."),
               (re.compile(r"(BugReportModal|PublicBugFeedModal|UserNotifier|InteractiveWalkthrough|TermsOfServiceModal|ProfileSwitcherModal)\.tsx$", re.I), "💬 Community & Status", "App Modals & Notifications", "Updated in-app notifications, guided tour, profiles, and community support modals."),
-              (re.compile(r"updater\.ts$", re.I), "📲 Android & Background Experience", "App Updater", "Improved in-app update checking and release download handling."),
+              (re.compile(r"updater\.ts$|RabbitUpdaterPlugin\.java$|RabbitUpdateReceiver\.java$", re.I), "📲 Android & Background Experience", "In-App Updater", "Upgraded the in-app updater with background downloads, live progress, security verification, and automatic restart."),
+              (re.compile(r"device-vault\.ts$", re.I), "📲 Android & Background Experience", "Local Device Storage", "Added on-device storage caching for faster browsing, saved search history, and reduced network load."),
+              (re.compile(r"platform-runtime\.ts$", re.I), "🎛️ App Shell, Themes & Navigation", "Platform Optimization", "Streamlined the Web experience by disabling APK-only background services automatically in web browsers."),
+              (re.compile(r"(member-profiles\.ts|MemberProfileView\.tsx|UserChatModal\.tsx)$", re.I), "💬 Community & Status", "Messenger & Member Profiles", "Upgraded Rabbit Messenger with consent-first Message Requests, full server member discovery, and customizable public profile pages."),
               (re.compile(r"^assets/", re.I), "🎨 Visual & UI Polish", "Brand Artwork & Assets", "Added or refreshed visual icons, logos, banners, or audio assets."),
           ]
 
@@ -640,13 +623,26 @@ jobs:
           print(f"Wrote {len(domains)} domains to {out_path}")
           ' || true
 
-      - name: Install Native Android Files, TV Banners & Launch Theme
+      - name: Install Native Android Files, Updater Plugin, TV Banners & Launch Theme
         run: |
           mkdir -p android/app/src/main/java/com/rabbittv/app
           cp patches/MainActivity.java android/app/src/main/java/com/rabbittv/app/MainActivity.java
-          if [ -f patches/RabbitBackgroundService.java ]; then
-            cp patches/RabbitBackgroundService.java android/app/src/main/java/com/rabbittv/app/RabbitBackgroundService.java
-            echo "Copied RabbitBackgroundService.java into Android app package."
+
+          for java_file in RabbitBackgroundService.java RabbitUpdaterPlugin.java RabbitUpdateReceiver.java; do
+            if [ -f "patches/${java_file}" ]; then
+              cp "patches/${java_file}" "android/app/src/main/java/com/rabbittv/app/${java_file}"
+              echo "Copied ${java_file} into Android app package."
+            else
+              echo "Warning: patches/${java_file} not found!"
+            fi
+          done
+
+          mkdir -p android/app/src/main/res/xml
+          if [ -f patches/file_paths.xml ]; then
+            cp patches/file_paths.xml android/app/src/main/res/xml/file_paths.xml
+            echo "Copied patches/file_paths.xml into Android res/xml/file_paths.xml"
+          else
+            echo "Warning: patches/file_paths.xml not found!"
           fi
 
           mkdir -p android/app/src/main/res/drawable
@@ -715,8 +711,10 @@ jobs:
           APK_FILE="updates/${{ steps.version-extractor.outputs.apk_filename }}"
           cp android/app/build/outputs/apk/release/app-release.apk "$APK_FILE"
           APK_SIZE_MB=$(python3 -c 'import os, sys; print(f"{os.path.getsize(sys.argv[1]) / (1024 * 1024):.1f} MB")' "$APK_FILE")
+          APK_SHA256=$(sha256sum "$APK_FILE" | awk '{print $1}')
           echo "apk_size=${APK_SIZE_MB}" >> $GITHUB_OUTPUT
-          echo "Successfully saved APK as $APK_FILE ($APK_SIZE_MB)"
+          echo "apk_sha256=${APK_SHA256}" >> $GITHUB_OUTPUT
+          echo "Successfully saved APK as $APK_FILE ($APK_SIZE_MB) | SHA-256: $APK_SHA256"
 
       - name: Build Interactive Web App for GitHub Pages (100% GitHub-Backed + Native Basepath)
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -941,6 +939,7 @@ jobs:
           REL_VERSION: ${{ steps.version-extractor.outputs.version }}
           REL_APK_NAME: ${{ steps.version-extractor.outputs.apk_filename }}
           REL_APK_SIZE: ${{ steps.apk-prep.outputs.apk_size }}
+          REL_APK_SHA256: ${{ steps.apk-prep.outputs.apk_sha256 }}
           REL_PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
         run: |
           python3 - << 'PYEOF'
@@ -951,6 +950,7 @@ jobs:
           version = os.environ.get("REL_VERSION", "2.6.0.0")
           apk_name = os.environ.get("REL_APK_NAME", f"rabbittv-v{version}-nightly.apk")
           apk_size = os.environ.get("REL_APK_SIZE", "")
+          apk_sha256 = os.environ.get("REL_APK_SHA256", "")
           pages_url = os.environ.get("REL_PAGES_URL", "")
           build_date = datetime.datetime.now(datetime.timezone.utc).strftime("%B %d, %Y")
 
@@ -1022,6 +1022,7 @@ jobs:
               "",
               f"**Release Date:** {build_date}  ",
               f"**Package:** `{apk_name}`" + (f" ({apk_size})" if apk_size else "") + "  ",
+              f"**SHA-256:** `{apk_sha256}`  " if apk_sha256 else "",
               "**Channel:** Nightly Pre-Release (Android Phones, Tablets, Fire TV Sticks, Google/Android TV & Projectors)  ",
               f"**Web App (Interactive):** [{pages_url}]({pages_url})" if pages_url else "",
               scope_md,
@@ -1102,6 +1103,150 @@ jobs:
           body_path: /tmp/release_notes.md
           files: |
             updates/${{ steps.version-extractor.outputs.apk_filename }}
+
+      - name: Enforce Release Retention (Keep 10 Most Recent & Promote 10th to Stable)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          KEEP_COUNT: "10"
+        run: |
+          python3 - << 'PYEOF'
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO"]
+          keep_count = max(1, int(os.environ.get("KEEP_COUNT") or "10"))
+
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "RabbitTV-ReleaseRetention/2.0",
+          }
+
+          def api_req(method, path, body=None):
+              url = f"https://api.github.com{path}"
+              data = json.dumps(body).encode("utf-8") if body is not None else None
+              req_headers = dict(headers)
+              if data is not None:
+                  req_headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      raw = resp.read().decode("utf-8")
+                      return resp.status, (json.loads(raw) if raw.strip() else None)
+              except urllib.error.HTTPError as e:
+                  err_raw = e.read().decode("utf-8", errors="replace")
+                  return e.code, err_raw
+
+          # 1. Fetch ALL published releases (paginated)
+          all_releases = []
+          page = 1
+          while True:
+              status, batch = api_req("GET", f"/repos/{repo}/releases?per_page=100&page={page}")
+              if status != 200 or not isinstance(batch, list) or not batch:
+                  break
+              all_releases.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+
+          published = [r for r in all_releases if not r.get("draft")]
+          published.sort(
+              key=lambda r: (r.get("created_at") or "", int(r.get("id") or 0)),
+              reverse=True,
+          )
+
+          print(f"Found {len(published)} published releases in {repo}. Keeping newest {keep_count}.")
+          if not published:
+              raise SystemExit(0)
+
+          kept = published[:keep_count]
+          to_delete = published[keep_count:]
+
+          # 2. Delete all releases beyond the 10 most recent + clean up their git tags
+          for rel in to_delete:
+              rel_id = rel["id"]
+              tag = rel.get("tag_name") or ""
+              d_status, _ = api_req("DELETE", f"/repos/{repo}/releases/{rel_id}")
+              print(f"  [DELETE RELEASE] {tag} (id={rel_id}) -> HTTP {d_status}")
+              if tag:
+                  enc_tag = urllib.parse.quote(tag, safe="")
+                  t_status, _ = api_req("DELETE", f"/repos/{repo}/git/refs/tags/{enc_tag}")
+                  print(f"  [DELETE TAG]     {tag} -> HTTP {t_status}")
+
+          # 3. Keep the 9 newest releases marked as Pre-release (Nightly)
+          oldest_kept = kept[-1]
+          newer_kept = kept[:-1]
+
+          for rel in newer_kept:
+              rel_id = rel["id"]
+              tag = rel.get("tag_name") or ""
+              cur_name = (rel.get("name") or "").strip()
+              patch_payload = {}
+              if not rel.get("prerelease", False):
+                  patch_payload["prerelease"] = True
+              if "(stable)" in cur_name.lower():
+                  patch_payload["name"] = re.sub(r"\(\s*stable\s*\)", "(Nightly)", cur_name, flags=re.I)
+              if patch_payload:
+                  p_status, _ = api_req("PATCH", f"/repos/{repo}/releases/{rel_id}", patch_payload)
+                  print(f"  [PRE-RELEASE]    {tag} (id={rel_id}) -> HTTP {p_status}")
+              else:
+                  print(f"  [OK PRE-RELEASE] {tag}")
+
+          # 4. Promote the oldest kept release (10th) to Stable:
+          #    - Replace (Nightly) / (Nightly Build) in title & body with (Stable)
+          #    - Rename its APK asset from *-nightly.apk -> *.apk so Stable updater channel sees it!
+          #    - Mark prerelease=False and make_latest="true"
+          oldest_id = oldest_kept["id"]
+          oldest_tag = oldest_kept.get("tag_name") or ""
+          old_name = (oldest_kept.get("name") or oldest_tag or "RABBiT TV").strip()
+
+          if re.search(r"\(\s*nightly(?:\s+build)?\s*\)", old_name, flags=re.I):
+              new_name = re.sub(r"\(\s*nightly(?:\s+build)?\s*\)", "(Stable)", old_name, flags=re.I)
+          elif "(stable)" not in old_name.lower():
+              new_name = f"{old_name} (Stable)"
+          else:
+              new_name = old_name
+
+          old_body = oldest_kept.get("body") or ""
+          new_body = re.sub(r"\(\s*nightly(?:\s+build)?\s*\)", "(Stable)", old_body, flags=re.I)
+          new_body = re.sub(r"Nightly\s+Pre-Release", "Stable Release", new_body, flags=re.I)
+
+          assets = oldest_kept.get("assets") or []
+          for asset in assets:
+              a_id = asset.get("id")
+              a_name = (asset.get("name") or "").strip()
+              if a_id and a_name.lower().endswith(".apk") and "nightly" in a_name.lower():
+                  stable_apk_name = re.sub(r"[-_]?nightly(?=\.apk$)", "", a_name, flags=re.I)
+                  if stable_apk_name and stable_apk_name != a_name:
+                      a_status, _ = api_req(
+                          "PATCH",
+                          f"/repos/{repo}/releases/assets/{a_id}",
+                          {"name": stable_apk_name, "label": stable_apk_name},
+                      )
+                      print(f"  [RENAME ASSET]   {a_name} -> {stable_apk_name} -> HTTP {a_status}")
+                      if a_status == 200:
+                          new_body = new_body.replace(a_name, stable_apk_name)
+
+          patch_oldest = {
+              "name": new_name,
+              "prerelease": False,
+              "make_latest": "true",
+          }
+          if new_body != old_body:
+              patch_oldest["body"] = new_body
+
+          p_status, _ = api_req("PATCH", f"/repos/{repo}/releases/{oldest_id}", patch_oldest)
+          print(f"  [STABLE LATEST]  {oldest_tag} -> '{new_name}' (id={oldest_id}, oldest of {len(kept)}) -> HTTP {p_status}")
+          print(f"Done! Kept {len(kept)} releases, deleted {len(to_delete)} older releases.")
+          PYEOF
 
       - name: Upload APK Artifact (APK Only)
         uses: actions/upload-artifact@v4
