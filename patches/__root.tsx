@@ -110,6 +110,10 @@ import {
   applyPlatformAttributesToDocument,
 } from "@/lib/platform-runtime";
 import {
+  syncMySocialGovernance,
+  SOCIAL_GOVERNANCE_UPDATED_EVENT,
+} from "@/lib/social-governance";
+import {
   ADMIN_STORE_UPDATED_EVENT,
   getCachedBrandingConfig,
   refreshRemoteRuntimeConfig,
@@ -1517,6 +1521,7 @@ function RootComponent() {
       void refreshRemoteRuntimeConfig(force).then(({ branding }) => {
         applyRemote(branding);
       });
+      void syncMySocialGovernance(force);
     };
 
     // Always do a fresh non-blocking Gist check on boot so banner/flag changes appear immediately
@@ -2012,6 +2017,7 @@ function RootComponent() {
     window.addEventListener("rabtv_settings_updated", syncRootStateFromSettings);
     window.addEventListener(WEB_AUTH_UPDATED_EVENT, syncRootStateFromSettings);
     window.addEventListener(CLOUD_SYNC_UPDATED_EVENT, syncRootStateFromSettings);
+    window.addEventListener(SOCIAL_GOVERNANCE_UPDATED_EVENT, syncRootStateFromSettings);
     window.addEventListener(PROFILES_UPDATED_EVENT, syncRootStateFromSettings);
     window.addEventListener(MASCOT_UPDATED_EVENT, syncRootStateFromSettings);
     window.addEventListener(SIDEBAR_TOGGLE_EVENT, handleSidebarToggleEvent);
@@ -2030,6 +2036,7 @@ function RootComponent() {
       );
       window.removeEventListener(WEB_AUTH_UPDATED_EVENT, syncRootStateFromSettings);
       window.removeEventListener(CLOUD_SYNC_UPDATED_EVENT, syncRootStateFromSettings);
+      window.removeEventListener(SOCIAL_GOVERNANCE_UPDATED_EVENT, syncRootStateFromSettings);
       window.removeEventListener(PROFILES_UPDATED_EVENT, syncRootStateFromSettings);
       window.removeEventListener(MASCOT_UPDATED_EVENT, syncRootStateFromSettings);
       window.removeEventListener(SIDEBAR_TOGGLE_EVENT, handleSidebarToggleEvent);
