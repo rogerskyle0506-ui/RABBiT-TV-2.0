@@ -122,6 +122,13 @@ import {
   APP_LANGUAGE_UPDATED_EVENT,
 } from "@/lib/auto-translate";
 import {
+  getDeviceStoragePermissionStatus,
+  requestDeviceStoragePermission,
+  runDeviceVaultMaintenance,
+  DEVICE_VAULT_UPDATED_EVENT,
+} from "@/lib/device-vault";
+import { syncTmdbCatalogToDevice } from "@/lib/tmdb-catalog-sync";
+import {
   ADMIN_STORE_UPDATED_EVENT,
   getCachedBrandingConfig,
   refreshRemoteRuntimeConfig,
@@ -1463,6 +1470,8 @@ function RootComponent() {
     getEffectiveAppLanguage()
   );
   const [showQuickLangMenu, setShowQuickLangMenu] = useState(false);
+  const [showStoragePrompt, setShowStoragePrompt] = useState(false);
+  const [storagePromptBusy, setStoragePromptBusy] = useState(false);
   const [underageRemovalNotice, setUnderageRemovalNotice] = useState<number | null>(null);
   const [trialReplyAlert, setTrialReplyAlert] = useState<{ text: string; hasKey: boolean } | null>(null);
   const [adminStartupCatchup, setAdminStartupCatchup] = useState<{
@@ -1591,6 +1600,66 @@ function RootComponent() {
       teardown();
     };
   }, []);
+
+  // Native Android File & Storage Permission Prompt + On-Device TMDB Catalog Sync
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      !webAuthenticated ||
+      showFirstStartModal ||
+      showSplashIntro ||
+      showTosModal
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const SESSION_DISMISS_KEY = "rabtv_storage_prompt_dismissed_v1";
+
+    const checkStorageAndSync = async (isReturnFromSettings = false) => {
+      try {
+        const st = await getDeviceStoragePermissionStatus();
+        if (cancelled) return;
+
+        if (st.nativeAvailable) {
+          if (st.storageGranted) {
+            setShowStoragePrompt(false);
+            void runDeviceVaultMaintenance();
+            void syncTmdbCatalogToDevice({ force: false });
+          } else if (
+            !isReturnFromSettings &&
+            sessionStorage.getItem(SESSION_DISMISS_KEY) !== "1"
+          ) {
+            setShowStoragePrompt(true);
+          }
+        } else {
+          // Web browser: IndexedDB needs no OS popup, sync catalog quietly
+          void syncTmdbCatalogToDevice({ force: false });
+        }
+      } catch {
+        // non-fatal
+      }
+    };
+
+    const bootTimer = window.setTimeout(() => void checkStorageAndSync(false), 1200);
+    const onResumeCheck = () => {
+      if (!document.hidden) {
+        void checkStorageAndSync(true);
+      }
+    };
+
+    window.addEventListener("focus", onResumeCheck);
+    document.addEventListener("visibilitychange", onResumeCheck);
+    window.addEventListener(DEVICE_VAULT_UPDATED_EVENT, onResumeCheck);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(bootTimer);
+      window.removeEventListener("focus", onResumeCheck);
+      document.removeEventListener("visibilitychange", onResumeCheck);
+      window.removeEventListener(DEVICE_VAULT_UPDATED_EVENT, onResumeCheck);
+    };
+  }, [webAuthenticated, showFirstStartModal, showSplashIntro, showTosModal]);
 
   // Hardcode Native-App Viewport Lock (Blocks pinch-zoom, double-tap zoom & Ctrl+wheel zoom
   // across Android WebView, iOS Safari & Desktop while keeping 360° scrolling 100% smooth!)
@@ -2915,6 +2984,61 @@ function RootComponent() {
                 </button>
               </div>
             )}
+
+          {/* NATIVE ANDROID FILE & STORAGE PERMISSION PROMPT (Saves TMDB Catalogs, Chats & Settings to Phone) */}
+          {showStoragePrompt && (
+            <div className="rabtv-vidsrc-protected fixed inset-0 z-[159000] flex items-center justify-center bg-black/85 p-4 backdrop-blur-md">
+              <div className="max-w-md w-full rounded-3xl border-2 border-cyan-400/70 bg-zinc-950 p-6 text-center space-y-4 shadow-2xl">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-cyan-500/20 border border-cyan-400/50 text-3xl">
+                  📁
+                </div>
+                <h2 className="text-lg font-black text-white uppercase tracking-wide">
+                  Allow File &amp; Storage Access
+                </h2>
+                <p className="text-xs text-zinc-200 leading-relaxed">
+                  Let <strong className="text-white">RABBiT TV</strong> save movie catalogs, chat logs, watch history, and settings directly to your phone (<span className="font-mono text-cyan-300">/Documents/RABBiT-TV</span>). This makes pages load faster and cuts down server requests.
+                </p>
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
+                  On Android 11+, tapping below opens <strong className="text-zinc-200">All files access</strong> — just turn the switch <strong className="text-emerald-300">ON</strong> for RABBiT TV and press Back.
+                </p>
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={storagePromptBusy}
+                    onClick={async () => {
+                      setStoragePromptBusy(true);
+                      try {
+                        const granted = await requestDeviceStoragePermission();
+                        if (granted) {
+                          setShowStoragePrompt(false);
+                          void syncTmdbCatalogToDevice({ force: true });
+                        }
+                      } finally {
+                        setStoragePromptBusy(false);
+                      }
+                    }}
+                    className="w-full h-11 rounded-2xl bg-gradient-to-r from-emerald-600 to-cyan-600 hover:brightness-110 text-xs font-black uppercase tracking-wider text-white shadow-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {storagePromptBusy ? "Opening Android Settings..." : "✓ Allow File & Storage Access"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        sessionStorage.setItem("rabtv_storage_prompt_dismissed_v1", "1");
+                      } catch {
+                        // ignore
+                      }
+                      setShowStoragePrompt(false);
+                    }}
+                    className="w-full h-10 rounded-xl border border-white/15 bg-white/8 hover:bg-white/15 text-xs font-bold text-zinc-300 cursor-pointer"
+                  >
+                    Not Now (I&apos;ll turn it on in Sidebar later)
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* UNDER-18 SAFETY AUTO-REMOVAL BANNER (Triggers if user admits age < 18 in chat) */}
           {underageRemovalNotice !== null && (
