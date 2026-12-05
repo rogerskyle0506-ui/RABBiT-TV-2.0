@@ -75,6 +75,16 @@ import {
 import { checkForAppUpdates } from "@/lib/updater";
 import { getPlatformCapabilities } from "@/lib/platform-runtime";
 import {
+  SUPPORTED_APP_LANGUAGES,
+  APP_LANGUAGE_UPDATED_EVENT,
+  getSavedAppLanguagePreference,
+  getEffectiveAppLanguage,
+  getDeviceLanguageCode,
+  getLanguageDisplayLabel,
+  setAppLanguagePreference,
+  revertAppToEnglish,
+} from "@/lib/auto-translate";
+import {
   getHolidayPreviewOverride,
   setHolidayPreviewOverride,
   getAllHolidayOptions,
@@ -776,6 +786,13 @@ export function Sidebar({
     return heartDanceUrl;
   });
 
+  const [appLangPref, setAppLangPref] = useState<string>(() =>
+    getSavedAppLanguagePreference()
+  );
+  const [effectiveAppLang, setEffectiveAppLang] = useState<string>(() =>
+    getEffectiveAppLanguage()
+  );
+
   const [selectedGlobalFeed, setSelectedGlobalFeed] =
     useState<GlobalFeedOption>(() => {
       if (typeof window !== "undefined") {
@@ -867,6 +884,8 @@ export function Sidebar({
     setKidsLockedState(getKidsModeLocked());
     setUserChatAllowed(isUserChatLauncherVisible());
     setIsScopedModerator(isCurrentUserScopedModeratorOnly());
+    setAppLangPref(getSavedAppLanguagePreference());
+    setEffectiveAppLang(getEffectiveAppLanguage());
     setCloudSyncStatus(getCloudSyncStatus());
     setCloudHandleDraft(getActiveCloudSyncAccountKey());
     setRamModeState(getRamMode());
@@ -934,6 +953,7 @@ export function Sidebar({
     window.addEventListener(ADMIN_STORE_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(CLOUD_SYNC_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(SOCIAL_GOVERNANCE_UPDATED_EVENT, syncLocalControls);
+    window.addEventListener(APP_LANGUAGE_UPDATED_EVENT, syncLocalControls);
     return () => {
       controller.abort();
       window.removeEventListener("rabtv_settings_updated", syncLocalControls);
@@ -942,6 +962,7 @@ export function Sidebar({
       window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(CLOUD_SYNC_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(SOCIAL_GOVERNANCE_UPDATED_EVENT, syncLocalControls);
+      window.removeEventListener(APP_LANGUAGE_UPDATED_EVENT, syncLocalControls);
     };
   }, [isOpen, syncLocalControls]);
 
@@ -1705,6 +1726,62 @@ export function Sidebar({
 
                 {activeSection === "feedAndHistory" && (
                   <div className={crystalSubPanelClass}>
+                    {/* Device-Auto App Language & 1-Tap Revert to English */}
+                    <div
+                      data-no-translate="true"
+                      className={`pb-3 mb-2.5 border-b space-y-2 ${tokens.dividerBorder}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className={`text-[11px] font-extrabold ${tokens.accentText}`}>
+                          🗣️ App Display Language
+                        </p>
+                        <span className={`text-[9.5px] font-bold ${tokens.subMutedText}`}>
+                          Device: {getDeviceLanguageCode().toUpperCase()}
+                        </span>
+                      </div>
+
+                      <select
+                        value={appLangPref}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setAppLangPref(val);
+                          setAppLanguagePreference(val);
+                          setEffectiveAppLang(getEffectiveAppLanguage());
+                        }}
+                        aria-label="App Display Language"
+                        className={`h-10 w-full rounded-xl border px-3 text-xs font-bold focus:outline-none cursor-pointer ${tokens.inputClass}`}
+                      >
+                        {SUPPORTED_APP_LANGUAGES.map((lang) => (
+                          <option
+                            key={lang.code}
+                            value={lang.code}
+                            className={tokens.optionBg}
+                          >
+                            {lang.nativeLabel}
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-[10px] truncate ${tokens.subMutedText}`}>
+                          Active: <strong className="text-white">{getLanguageDisplayLabel(effectiveAppLang)}</strong>
+                        </span>
+                        {effectiveAppLang !== "en" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              revertAppToEnglish();
+                              setAppLangPref("en");
+                              setEffectiveAppLang("en");
+                            }}
+                            className="shrink-0 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[10px] font-black text-white cursor-pointer"
+                          >
+                            ↺ Revert to English
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
                     <div>
                       <p className={`text-[11px] font-bold mb-1.5 ${tokens.mutedText}`}>
                         Region / Language Catalog Feed:
