@@ -35,6 +35,7 @@ import {
   SAFE_QUICK_REACTIONS,
 } from "@/lib/chat-moderation";
 import { saveWebAccountAge } from "@/lib/web-auth-client";
+import { syncMySocialGovernance } from "@/lib/social-governance";
 import {
   fetchCompleteServerDirectory,
   fetchChatHandshakes,
@@ -198,6 +199,7 @@ const MESSENGER_VIEWPORT_STYLES = `
 
   .rabtv-msg-rail {
     flex: 1 1 100%;
+    width: 100%;
     min-width: 0;
     min-height: 0;
     display: flex;
@@ -208,12 +210,17 @@ const MESSENGER_VIEWPORT_STYLES = `
 
   .rabtv-msg-stage {
     flex: 1 1 100%;
+    width: 100%;
     min-width: 0;
     min-height: 0;
     display: flex;
     flex-direction: column;
     overflow: hidden;
     background: rgba(7, 6, 10, 0.86);
+  }
+
+  .rabtv-msg-pane-hidden {
+    display: none !important;
   }
 
   .rabtv-msg-scroll {
@@ -372,6 +379,10 @@ const MESSENGER_VIEWPORT_STYLES = `
       flex: 1 1 auto;
     }
 
+    .rabtv-msg-pane-hidden {
+      display: flex !important;
+    }
+
     .rabtv-msg-bubble {
       max-width: min(72%, 530px);
     }
@@ -444,6 +455,9 @@ export function UserChatModal({
   useEffect(() => {
     if (!isOpen) return;
     setAgeStatus(getUserChatAgeStatus());
+    void syncMySocialGovernance(false).then(() => {
+      setAgeStatus(getUserChatAgeStatus());
+    });
   }, [isOpen]);
 
   const [tab, setTab] = useState<"chats" | "network" | "safety">("chats");
@@ -1222,7 +1236,7 @@ export function UserChatModal({
                 <h2 className="text-sm sm:text-base font-black tracking-wide text-white truncate">
                   Rabbit Messenger
                 </h2>
-                <span className="rounded-full border border-emerald-400/45 bg-emerald-950/75 px-2 py-0.5 text-[9.5px] font-black uppercase tracking-wider text-emerald-300 shrink-0">
+                <span className="hidden sm:inline-flex rounded-full border border-emerald-400/45 bg-emerald-950/75 px-2 py-0.5 text-[9.5px] font-black uppercase tracking-wider text-emerald-300 shrink-0">
                   Text Only • Safe Guard
                 </span>
               </div>
@@ -1405,6 +1419,7 @@ export function UserChatModal({
                   <p>• <strong>Message Request Consent:</strong> First-time messages from non-friends require your approval before opening two-way chat.</p>
                   <p>• <strong>Zero Links or Phone Numbers:</strong> External URLs, phone numbers, and off-platform solicitation are blocked automatically.</p>
                   <p>• <strong>Text-Only Messenger:</strong> Photo, video, and audio uploads are permanently disabled for member safety.</p>
+                  <p>• <strong>Private Device-Saved Chat Logs:</strong> Your conversations are stored locally on your own device (not kept on our server). Chat transcripts are archived to moderation ONLY if reported so evidence cannot be deleted.</p>
                   <p>• <strong>Respectful Public Profiles:</strong> All personal profile details are 100% optional and never required for registration.</p>
                 </div>
               </div>
@@ -1545,7 +1560,7 @@ export function UserChatModal({
               {/* LEFT CONVERSATIONS RAIL + ALL MEMBERS STRIP + GLOBAL PROFILE SEARCH */}
               <aside
                 className={`rabtv-msg-rail ${
-                  mobileShowStage ? "hidden md:flex" : "flex"
+                  mobileShowStage ? "rabtv-msg-pane-hidden" : ""
                 }`}
               >
                 {/* Horizontal Active & Server Members Profile Strip */}
@@ -1777,7 +1792,7 @@ export function UserChatModal({
               {/* RIGHT MESSENGER CONVERSATION STAGE */}
               <section
                 className={`rabtv-msg-stage ${
-                  mobileShowStage ? "flex" : "hidden md:flex"
+                  mobileShowStage ? "" : "rabtv-msg-pane-hidden"
                 }`}
               >
                 {!selectedUserId ? (
@@ -1862,7 +1877,7 @@ export function UserChatModal({
                               : "border-cyan-400/60 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-600 hover:text-white"
                           }`}
                         >
-                          {myBuddiesSet.has(selectedUserId) ? "★ Friend" : "+ Add Friend"}
+                          {myBuddiesSet.has(selectedUserId) ? "★" : "+ Friend"}
                         </button>
                         <button
                           type="button"
