@@ -1,26 +1,33 @@
 // src/components/UserChatModal.tsx
 /**
  * ============================================================================
- * RABBiT TV — MESSENGER-STYLE COMMUNITY CHAT & WATCH BUDDY NETWORK (16+)
+ * RABBiT TV — COMMUNITY MESSENGER, MESSAGE REQUEST GATE & FACEBOOK PROFILES
  * ============================================================================
- * - Strictly Text & Safe Emojis ONLY (NO audio, NO video, NO picture uploads).
- * - Zero Sexuality, Zero Phone Numbers, Zero Links/Shortlinks, Zero Off-Platform
- *   Solicitation, & Instant Under-18 Admission Auto-Removal + Age Update.
- * - Facebook Messenger-inspired UX styled with RABBiT TV Punk-Neon assets:
- *     * Active Now horizontal circular profile-picture strip
- *     * Grouped chat bubbles with profile pictures & 1-tap safe emoji reactions
- *     * Built-in Safe Emoji Picker + Messenger quick-like 👍 button
- *     * Clickable User Profiles (View Bio, Add Friend / Watch Buddy, Invite to
- *       Watch a Movie Later, 1-tap Immediate Block, 1-tap Report)
- * - Viewport-engineered so nothing is ever cut off on phones, landscape screens,
- *   tablets, Xbox/PlayStation browsers, Android TV, or projectors.
+ * - Complete Server User Directory: Aggregates every registered member across
+ *   keys, trials, web accounts, community profiles, and Messenger via the
+ *   truncation-safe Multi-Gist engine (fixes "only seeing 1 user"!).
+ * - First-Time Message Request Handshake:
+ *     * Anyone can send a first message to a new member (e.g. Bugs).
+ *     * On the recipient's side, the message is held behind a clear consent prompt:
+ *       "X is trying to contact you. Do you wish to read their message?"
+ *     * Clicking Yes immediately opens full two-way chat for both users!
+ *     * Includes "+ Add Friend" right inside the chat header if not friends yet.
+ * - Global User Search + Grunge-Neon Facebook-Style Public Profiles:
+ *     * Search any username on the server to open their full public profile page
+ *       with auto Milestone Badges (6mo Blue Checkmark, 1-Yr Vet, 2-Yr Legend),
+ *       Viewer Dedication Rank, opt-in Recent Watches & Public Reviews, and
+ *       100% optional inclusive Facebook-style Personal Details!
+ * - Strictly Text & Safe Emojis ONLY (zero links, zero phones, zero media uploads).
  */
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { MascotAvatar } from "@/components/MascotAvatar";
+import {
+  MemberProfileView,
+  MemberMilestoneBadges,
+} from "@/components/MemberProfileView";
 import type { AppTheme } from "@/lib/settings";
 import {
-  isUserChatAllowed,
   getUserChatAgeStatus,
   MIN_CHAT_AGE,
   MAX_CHAT_MESSAGE_LENGTH,
@@ -29,9 +36,19 @@ import {
 } from "@/lib/chat-moderation";
 import { saveWebAccountAge } from "@/lib/web-auth-client";
 import {
+  fetchCompleteServerDirectory,
+  fetchChatHandshakes,
+  getEffectiveHandshakeState,
+  createPendingMessageRequest,
+  respondToMessageRequest,
+  computeDedicationStats,
+  MEMBER_PROFILES_UPDATED_EVENT,
+  type MemberPublicProfile,
+  type ChatHandshakesDoc,
+} from "@/lib/member-profiles";
+import {
   fetchUserChatNetwork,
   fetchGlobalUserDirectory,
-  searchDirectoryUsers,
   syncMyNetworkProfile,
   sendUserChatMessage,
   toggleMessageReaction,
@@ -209,7 +226,6 @@ const MESSENGER_VIEWPORT_STYLES = `
     box-sizing: border-box;
   }
 
-  /* Messenger Horizontal Active-Now Strip */
   .rabtv-msg-active-strip {
     display: flex;
     align-items: center;
@@ -226,7 +242,6 @@ const MESSENGER_VIEWPORT_STYLES = `
     display: none;
   }
 
-  /* Strictly Constrained Messenger Bubble: ZERO cutoff or horizontal blow-out! */
   .rabtv-msg-bubble {
     max-width: min(82%, 510px);
     min-width: 0;
@@ -291,7 +306,6 @@ const MESSENGER_VIEWPORT_STYLES = `
     animation: rabtvMsgBubbleInR 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
 
-  /* Interactive Pop-Out List & Card Hover/Focus Physics */
   .rabtv-msg-pop-row {
     position: relative;
     transition: transform 195ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 195ms ease, border-color 180ms ease, background-color 180ms ease;
@@ -300,7 +314,7 @@ const MESSENGER_VIEWPORT_STYLES = `
   .rabtv-msg-pop-row:hover,
   .rabtv-msg-pop-row:focus-visible,
   .rabtv-msg-pop-row:focus-within {
-    transform: translateY(-2px) scale(1.03);
+    transform: translateY(-2px) scale(1.028);
     box-shadow: 0 12px 26px rgba(0, 0, 0, 0.78), 0 0 20px var(--rabtv-neon-glow);
     z-index: 12;
   }
@@ -335,7 +349,6 @@ const MESSENGER_VIEWPORT_STYLES = `
     }
   }
 
-  /* Tablet, Desktop, Xbox Edge, PlayStation, Android TV & Projectors (>= 768px) */
   @media (min-width: 768px) {
     .rabtv-msg-backdrop {
       padding: clamp(10px, 2.2dvh, 26px) clamp(12px, 2.4vw, 30px);
@@ -350,8 +363,8 @@ const MESSENGER_VIEWPORT_STYLES = `
     }
 
     .rabtv-msg-rail {
-      flex: 0 0 clamp(260px, 31vw, 350px);
-      max-width: clamp(260px, 31vw, 350px);
+      flex: 0 0 clamp(270px, 32vw, 360px);
+      max-width: clamp(270px, 32vw, 360px);
       border-right: 1px solid rgba(255, 255, 255, 0.10);
     }
 
@@ -364,21 +377,11 @@ const MESSENGER_VIEWPORT_STYLES = `
     }
   }
 
-  /* Short Phone Landscape Guard (<= 500px height): maximize visible chat history */
   @media (max-height: 500px) {
-    .rabtv-msg-header {
-      min-height: 44px;
-      padding: 4px 12px;
-    }
-    .rabtv-msg-tabs-bar {
-      padding: 4px 10px;
-    }
-    .rabtv-msg-active-strip {
-      padding: 5px 10px;
-    }
-    .rabtv-msg-composer {
-      padding: 5px 10px;
-    }
+    .rabtv-msg-header { min-height: 44px; padding: 4px 12px; }
+    .rabtv-msg-tabs-bar { padding: 4px 10px; }
+    .rabtv-msg-active-strip { padding: 5px 10px; }
+    .rabtv-msg-composer { padding: 5px 10px; }
   }
 `;
 
@@ -427,7 +430,15 @@ export function UserChatModal({
   const [agePromptError, setAgePromptError] = useState<string | null>(null);
   const [agePromptSaving, setAgePromptSaving] = useState(false);
 
-  const [globalDirectory, setGlobalDirectory] = useState<NetworkUserProfile[]>([]);
+  // Complete Server Directory + Handshakes + Rich Profiles
+  const [serverMembers, setServerMembers] = useState<MemberPublicProfile[]>([]);
+  const [profilesById, setProfilesById] = useState<Record<string, MemberPublicProfile>>({});
+  const [handshakesDoc, setHandshakesDoc] = useState<ChatHandshakesDoc>({
+    v: 1,
+    updatedAt: 0,
+    handshakes: {},
+  });
+  const [handshakeBusy, setHandshakeBusy] = useState(false);
   const [railSearch, setRailSearch] = useState("");
 
   useEffect(() => {
@@ -460,16 +471,8 @@ export function UserChatModal({
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [reactingMessageId, setReactingMessageId] = useState<string | null>(null);
 
-  // Clickable Member Profile Sheet (Messenger-style profile interaction + Movie Night Invite!)
-  const [viewingProfileId, setViewingProfileId] = useState<string | null>(null);
-  const [inviteMovieTitle, setInviteMovieTitle] = useState("");
-  const [inviteSending, setInviteSending] = useState(false);
-
-  // My Profile Bio / Watch Later Editor in Network Tab
-  const [editingMyProfile, setEditingMyProfile] = useState(false);
-  const [myBioDraft, setMyBioDraft] = useState("");
-  const [myWatchLaterDraft, setMyWatchLaterDraft] = useState("");
-  const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
+  // Full Grunge-Neon Facebook-Style Public Profile Page State
+  const [viewingProfile, setViewingProfile] = useState<MemberPublicProfile | null>(null);
 
   // Directory Search & Privacy Policy
   const [searchTerm, setSearchTerm] = useState("");
@@ -501,13 +504,13 @@ export function UserChatModal({
     }, 3400);
   };
 
-  // Escape key closes topmost sheet cleanly (Keyboard / Xbox B / PS Circle / TV Back)
+  // Escape key closes topmost sheet cleanly
   useEffect(() => {
     if (!isOpen || !chatAllowed) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (reportTarget) setReportTarget(null);
-        else if (viewingProfileId) setViewingProfileId(null);
+        else if (viewingProfile) setViewingProfile(null);
         else if (confirmBlockTarget) setConfirmBlockTarget(null);
         else if (showEmojiPicker) setShowEmojiPicker(false);
         else if (reactingMessageId) setReactingMessageId(null);
@@ -521,7 +524,7 @@ export function UserChatModal({
     isOpen,
     chatAllowed,
     reportTarget,
-    viewingProfileId,
+    viewingProfile,
     confirmBlockTarget,
     showEmojiPicker,
     reactingMessageId,
@@ -529,7 +532,7 @@ export function UserChatModal({
     onClose,
   ]);
 
-  // Apply incoming launch payload (e.g., branched directly from a Movie/TV Comment)
+  // Apply incoming launch payload
   useEffect(() => {
     if (!isOpen || !chatAllowed) return;
     if (initialPayload?.initialTab) setTab(initialPayload.initialTab);
@@ -545,49 +548,89 @@ export function UserChatModal({
     }
   }, [isOpen, chatAllowed, initialPayload, me.userId]);
 
-  // Initial sync + 16s background poll while open
+  // Initial sync + 16s background poll while open (Loads ALL Server Users + Handshakes!)
   useEffect(() => {
     if (!isOpen || !chatAllowed) return;
     let cancelled = false;
 
-    const load = async (force = false) => {
+    const loadAll = async (force = false) => {
       if (force) setLoading(true);
       const res = await fetchUserChatNetwork({ force, maxAgeMs: 9_000 });
       if (cancelled) return;
       setDoc(res.doc);
       setSyncError(res.ok ? null : res.error || null);
-      const dir = await fetchGlobalUserDirectory({ force, existingDoc: res.doc }).catch(
-        () => Object.values(res.doc.users || {})
-      );
-      if (!cancelled) {
-        setGlobalDirectory(dir);
-        setLoading(false);
+
+      const [completeDir, legacyDir, hsDoc] = await Promise.all([
+        fetchCompleteServerDirectory({ force, existingChatDoc: res.doc }).catch(() => ({
+          members: [],
+          profilesById: {},
+        })),
+        fetchGlobalUserDirectory({ force, existingDoc: res.doc }).catch(() => []),
+        fetchChatHandshakes(force).catch(() => ({ v: 1 as const, updatedAt: 0, handshakes: {} })),
+      ]);
+
+      if (cancelled) return;
+
+      // Merge any extra users from legacyDir into completeDir so literally EVERY user appears!
+      const mergedByHandle = new Map<string, MemberPublicProfile>();
+      const byId: Record<string, MemberPublicProfile> = { ...completeDir.profilesById };
+
+      for (const m of completeDir.members) {
+        const key = m.displayName.trim().toLowerCase();
+        mergedByHandle.set(key, m);
+        byId[m.userId] = m;
       }
+      for (const lu of legacyDir as NetworkUserProfile[]) {
+        if (!lu?.displayName) continue;
+        const key = lu.displayName.trim().toLowerCase();
+        if (!mergedByHandle.has(key)) {
+          const prof: MemberPublicProfile = {
+            userId: lu.userId,
+            displayName: lu.displayName,
+            username: lu.username || lu.displayName,
+            mascot: lu.mascot || "🐰",
+            joinedAt: lu.lastActiveAt || Date.now(),
+            lastActiveAt: lu.lastActiveAt || Date.now(),
+            source: lu.source,
+            platformLabel: lu.platformLabel,
+            bio: lu.bio,
+            watchLaterNote: lu.watchLaterNote,
+          };
+          mergedByHandle.set(key, prof);
+          byId[prof.userId] = prof;
+        } else if (!byId[lu.userId]) {
+          byId[lu.userId] = mergedByHandle.get(key)!;
+        }
+      }
+
+      const sortedMembers = Array.from(mergedByHandle.values()).sort(
+        (a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0)
+      );
+
+      setServerMembers(sortedMembers);
+      setProfilesById(byId);
+      setHandshakesDoc(hsDoc);
+      setLoading(false);
     };
 
     void syncMyNetworkProfile().then((r) => {
-      if (!cancelled) {
-        setDoc(r.doc);
-        const mine = r.doc.users[me.userId];
-        if (mine) {
-          setMyBioDraft(mine.bio || "");
-          setMyWatchLaterDraft(mine.watchLaterNote || "");
-        }
-      }
+      if (!cancelled) setDoc(r.doc);
     });
-    void load(true);
+    void loadAll(true);
 
     const timer = window.setInterval(() => {
-      if (!document.hidden) void load(false);
+      if (!document.hidden) void loadAll(false);
     }, 16_000);
 
-    const onUpdated = () => void load(false);
+    const onUpdated = () => void loadAll(false);
     window.addEventListener(USER_CHAT_UPDATED_EVENT, onUpdated);
+    window.addEventListener(MEMBER_PROFILES_UPDATED_EVENT, onUpdated);
 
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       window.removeEventListener(USER_CHAT_UPDATED_EVENT, onUpdated);
+      window.removeEventListener(MEMBER_PROFILES_UPDATED_EVENT, onUpdated);
     };
   }, [isOpen, chatAllowed, me.userId]);
 
@@ -605,63 +648,135 @@ export function UserChatModal({
   const visibleThreads = useMemo(() => getMyVisibleThreads(doc), [doc]);
   const readMap = useMemo(() => getThreadReadMap(), [doc, selectedUserId]);
 
+  // Count incoming pending Message Requests waiting for my "Yes"
+  const incomingRequestsCount = useMemo(() => {
+    let count = 0;
+    for (const t of visibleThreads) {
+      const otherId = t.participants.find((id) => id !== me.userId) || null;
+      const hs = getEffectiveHandshakeState({
+        threadId: t.id,
+        handshakesDoc,
+        thread: t,
+        myUserId: me.userId,
+        otherUserId: otherId,
+        myBuddiesSet,
+      });
+      if (hs.isIncomingPendingForMe) count++;
+    }
+    return count;
+  }, [visibleThreads, handshakesDoc, me.userId, myBuddiesSet]);
+
   const activeThreadId = selectedUserId
     ? makeCanonicalThreadId(me.userId, selectedUserId)
     : null;
   const activeThread: UserChatThread | null =
     activeThreadId && doc.threads[activeThreadId] ? doc.threads[activeThreadId] : null;
 
+  const activeHandshake = useMemo(
+    () =>
+      getEffectiveHandshakeState({
+        threadId: activeThreadId,
+        handshakesDoc,
+        thread: activeThread,
+        myUserId: me.userId,
+        otherUserId: selectedUserId,
+        otherUserName: selectedUserName,
+        myBuddiesSet,
+      }),
+    [
+      activeThreadId,
+      handshakesDoc,
+      activeThread,
+      me.userId,
+      selectedUserId,
+      selectedUserName,
+      myBuddiesSet,
+    ]
+  );
+
   useEffect(() => {
-    if (!isOpen || !activeThread) return;
+    if (!isOpen || !activeThread || activeHandshake.isIncomingPendingForMe) return;
     markThreadAsRead(activeThread.id, activeThread.updatedAt || Date.now());
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [isOpen, activeThread?.id, activeThread?.messages?.length]);
+  }, [
+    isOpen,
+    activeThread?.id,
+    activeThread?.messages?.length,
+    activeHandshake.isIncomingPendingForMe,
+  ]);
 
-  const mergedDirectoryMap = useMemo(() => {
-    const map = new Map<string, NetworkUserProfile>();
-    for (const u of globalDirectory) {
-      if (u?.userId) map.set(u.userId, u);
-    }
-    for (const u of Object.values(doc.users || {})) {
-      if (!u?.userId) continue;
-      const prev = map.get(u.userId);
-      map.set(u.userId, prev ? { ...prev, ...u } : u);
-    }
-    return map;
-  }, [globalDirectory, doc.users]);
+  // ALL non-blocked server members (excluding self) — NEVER filtered down to 1!
+  const allOtherMembers = useMemo(() => {
+    const myNorm = me.displayName.trim().toLowerCase();
+    return serverMembers.filter((m) => {
+      if (m.userId === me.userId) return false;
+      if (m.displayName.trim().toLowerCase() === myNorm) return false;
+      if (blockedSet.has(m.userId)) return false;
+      return true;
+    });
+  }, [serverMembers, me.userId, me.displayName, blockedSet]);
 
-  const networkDirectory = useMemo(() => {
-    return searchDirectoryUsers(
-      Array.from(mergedDirectoryMap.values()),
-      searchTerm,
-      me.userId,
-      blockedSet,
-      myBuddiesSet
-    );
-  }, [mergedDirectoryMap, me.userId, blockedSet, myBuddiesSet, searchTerm]);
+  const filterMembersByQuery = (list: MemberPublicProfile[], qRaw: string) => {
+    const q = qRaw.trim().toLowerCase();
+    const sorted = [...list].sort((a, b) => {
+      const aFriend = myBuddiesSet.has(a.userId) ? 1 : 0;
+      const bFriend = myBuddiesSet.has(b.userId) ? 1 : 0;
+      if (aFriend !== bFriend) return bFriend - aFriend;
+      return (b.lastActiveAt || 0) - (a.lastActiveAt || 0);
+    });
+    if (!q) return sorted;
+    return sorted.filter((u) => {
+      const haystack = [
+        u.displayName,
+        u.username || "",
+        u.country || "",
+        u.cityRegion || "",
+        u.bio || "",
+        u.favoriteMovie || "",
+        u.favoriteShow || "",
+        ...(u.favoriteGenres || []),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  };
+
+  const networkDirectory = useMemo(
+    () => filterMembersByQuery(allOtherMembers, searchTerm),
+    [allOtherMembers, searchTerm, myBuddiesSet]
+  );
 
   const railQuickMatches = useMemo(() => {
     if (!railSearch.trim()) return [];
-    return searchDirectoryUsers(
-      Array.from(mergedDirectoryMap.values()),
-      railSearch,
-      me.userId,
-      blockedSet,
-      myBuddiesSet
-    ).slice(0, 8);
-  }, [mergedDirectoryMap, railSearch, me.userId, blockedSet, myBuddiesSet]);
+    return filterMembersByQuery(allOtherMembers, railSearch).slice(0, 10);
+  }, [allOtherMembers, railSearch, myBuddiesSet]);
 
   const activeStripMembers = useMemo(() => {
-    return networkDirectory.slice(0, 14);
-  }, [networkDirectory]);
+    return allOtherMembers.slice(0, 18);
+  }, [allOtherMembers]);
+
+  const myProfileObject = useMemo<MemberPublicProfile>(() => {
+    const existing = profilesById[me.userId];
+    return {
+      ...(existing || {}),
+      userId: me.userId,
+      displayName: me.displayName,
+      username: me.displayName,
+      mascot: me.mascot || existing?.mascot || "🐰",
+      joinedAt: existing?.joinedAt || Date.now(),
+      lastActiveAt: Date.now(),
+    };
+  }, [profilesById, me.userId, me.displayName, me.mascot]);
 
   const blockedList = useMemo(() => {
     return Array.from(blockedSet).map((id) => ({
       userId: id,
-      displayName: doc.users[id]?.displayName || `Member (${id.slice(-5)})`,
-      mascot: doc.users[id]?.mascot || "🚫",
+      displayName:
+        profilesById[id]?.displayName || doc.users[id]?.displayName || `Member (${id.slice(-5)})`,
+      mascot: profilesById[id]?.mascot || doc.users[id]?.mascot || "🚫",
     }));
-  }, [blockedSet, doc.users]);
+  }, [blockedSet, profilesById, doc.users]);
 
   if (!isOpen || (!chatAllowed && !needsWebAgePrompt)) {
     return null;
@@ -771,7 +886,7 @@ export function UserChatModal({
       flashToast("Unblock this user in Safety before messaging them.");
       return;
     }
-    setViewingProfileId(null);
+    setViewingProfile(null);
     setSelectedUserId(userId);
     setSelectedUserName(displayName);
     setSelectedUserMascot(mascot || "🐰");
@@ -785,35 +900,63 @@ export function UserChatModal({
     markThreadAsRead(tid, Date.now());
   };
 
-  const openMemberProfile = (userId: string, fallbackName?: string, fallbackMascot?: string) => {
-    if (!userId || userId === me.userId) return;
-    if (!doc.users[userId] && fallbackName) {
-      setDoc((prev) => ({
-        ...prev,
-        users: {
-          ...prev.users,
-          [userId]: {
-            userId,
-            displayName: fallbackName,
-            mascot: fallbackMascot || "🐰",
-            dmPolicy: "everyone",
-            buddies: [],
-            blockedIds: [],
-            lastActiveAt: Date.now(),
-          },
-        },
-      }));
+  const openMemberProfilePage = (
+    userId: string,
+    fallbackName?: string,
+    fallbackMascot?: string
+  ) => {
+    if (!userId) return;
+    if (userId === me.userId) {
+      setViewingProfile(myProfileObject);
+      return;
     }
-    setInviteMovieTitle("");
-    setViewingProfileId(userId);
+    const existing =
+      profilesById[userId] ||
+      allOtherMembers.find(
+        (m) =>
+          m.userId === userId ||
+          (fallbackName && m.displayName.toLowerCase() === fallbackName.toLowerCase())
+      );
+
+    if (existing) {
+      setViewingProfile(existing);
+      return;
+    }
+
+    const chatFallback = doc.users[userId];
+    setViewingProfile({
+      userId,
+      displayName: chatFallback?.displayName || fallbackName || "Member",
+      username: chatFallback?.displayName || fallbackName || "Member",
+      mascot: chatFallback?.mascot || fallbackMascot || "🐰",
+      joinedAt: chatFallback?.lastActiveAt || Date.now(),
+      lastActiveAt: chatFallback?.lastActiveAt || Date.now(),
+      bio: chatFallback?.bio,
+      watchLaterNote: chatFallback?.watchLaterNote,
+    });
   };
 
   const handleSendText = async (overrideText?: string) => {
     if (sending || !selectedUserId) return;
     setComposerError(null);
 
+    // Prevent follow-up spam while waiting for first-time recipient acceptance
+    if (activeHandshake.isOutgoingPendingFromMe) {
+      setComposerError(
+        `Waiting for ${selectedUserName} to accept your message request before two-way chat unlocks.`
+      );
+      return;
+    }
+    if (activeHandshake.status === "declined") {
+      setComposerError(`${selectedUserName} declined this message request.`);
+      return;
+    }
+
     const text = (overrideText !== undefined ? overrideText : draftText).trim();
     if (!text) return;
+
+    const isFirstContact =
+      activeHandshake.status === "none" && !myBuddiesSet.has(selectedUserId);
 
     setSending(true);
     try {
@@ -826,7 +969,6 @@ export function UserChatModal({
       });
 
       if (res.underageRemoved) {
-        // Under-18 admission triggered immediate age update & chat removal!
         setDraftText("");
         onClose();
         return;
@@ -841,6 +983,22 @@ export function UserChatModal({
       if (overrideText === undefined) setDraftText("");
       setPendingContext(null);
       setShowEmojiPicker(false);
+
+      // Register formal pending Message Request on first-time contact!
+      if (isFirstContact && activeThreadId) {
+        const hsRes = await createPendingMessageRequest({
+          threadId: activeThreadId,
+          initiatorId: me.userId,
+          initiatorName: me.displayName,
+          recipientId: selectedUserId,
+          recipientName: selectedUserName || "Member",
+        });
+        setHandshakesDoc(hsRes.doc);
+        flashToast(
+          `📩 Message request sent to ${selectedUserName}! Two-way chat unlocks when they accept.`
+        );
+      }
+
       window.setTimeout(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
       }, 60);
@@ -849,33 +1007,76 @@ export function UserChatModal({
     }
   };
 
-  const handleSendMovieInvite = async (target: NetworkUserProfile) => {
-    const title = inviteMovieTitle.trim();
-    if (!title || inviteSending) return;
-    setInviteSending(true);
+  const handleRespondHandshake = async (decision: "accepted" | "declined") => {
+    if (!activeThreadId || !selectedUserId || handshakeBusy) return;
+    setHandshakeBusy(true);
     try {
-      const res = await sendUserChatMessage({
-        targetUserId: target.userId,
-        targetUserName: target.displayName,
-        targetMascot: target.mascot,
-        rawText: `🍿 Movie Night Invite: Want to watch "${title}" later?`,
-        mediaContext: { title },
+      const res = await respondToMessageRequest(activeThreadId, decision, {
+        initiatorId: activeHandshake.initiatorId || selectedUserId,
+        initiatorName: activeHandshake.initiatorName || selectedUserName || "Member",
+        recipientId: me.userId,
+        recipientName: me.displayName,
       });
-      if (res.underageRemoved) {
-        onClose();
-        return;
+      setHandshakesDoc(res.doc);
+      if (decision === "accepted") {
+        markThreadAsRead(activeThreadId, Date.now());
+        flashToast(`✓ Chat unlocked with ${selectedUserName}! You can now message both ways.`);
+      } else {
+        flashToast(`Declined message request from ${selectedUserName}.`);
+        setSelectedUserId(null);
+        setSelectedUserName("");
+        setMobileShowStage(false);
       }
-      if (!res.ok) {
-        flashToast(`⚠️ ${res.error || "Could not send invite."}`);
-        return;
-      }
-      if (res.doc) setDoc(res.doc);
-      setInviteMovieTitle("");
-      openConversation(target.userId, target.displayName, target.mascot, null);
-      flashToast(`🍿 Sent Movie Night invite to ${target.displayName}!`);
     } finally {
-      setInviteSending(false);
+      setHandshakeBusy(false);
     }
+  };
+
+  const handleSendMovieInviteFromProfile = async (
+    target: MemberPublicProfile,
+    movieTitle: string
+  ) => {
+    const cleanTitle = movieTitle.trim();
+    if (!cleanTitle) return;
+    const tid = makeCanonicalThreadId(me.userId, target.userId);
+    const curHs = getEffectiveHandshakeState({
+      threadId: tid,
+      handshakesDoc,
+      thread: doc.threads[tid] || null,
+      myUserId: me.userId,
+      otherUserId: target.userId,
+      otherUserName: target.displayName,
+      myBuddiesSet,
+    });
+
+    const res = await sendUserChatMessage({
+      targetUserId: target.userId,
+      targetUserName: target.displayName,
+      targetMascot: target.mascot,
+      rawText: `🍿 Movie Night Invite: Want to watch "${cleanTitle}" later?`,
+      mediaContext: { title: cleanTitle },
+    });
+    if (res.underageRemoved) {
+      onClose();
+      return;
+    }
+    if (!res.ok) {
+      flashToast(`⚠️ ${res.error || "Could not send invite."}`);
+      return;
+    }
+    if (res.doc) setDoc(res.doc);
+    if (curHs.status === "none" && !myBuddiesSet.has(target.userId)) {
+      const hsRes = await createPendingMessageRequest({
+        threadId: tid,
+        initiatorId: me.userId,
+        initiatorName: me.displayName,
+        recipientId: target.userId,
+        recipientName: target.displayName,
+      });
+      setHandshakesDoc(hsRes.doc);
+    }
+    openConversation(target.userId, target.displayName, target.mascot, null);
+    flashToast(`🍿 Sent Movie Night invite to ${target.displayName}!`);
   };
 
   const handleReactionTap = async (threadId: string, messageId: string, emoji: string) => {
@@ -886,7 +1087,7 @@ export function UserChatModal({
 
   const handleImmediateBlock = async (userId: string, userName: string) => {
     setConfirmBlockTarget(null);
-    setViewingProfileId(null);
+    setViewingProfile(null);
     const res = await blockChatUserImmediately(userId);
     if (res.doc) setDoc(res.doc);
     if (selectedUserId === userId) {
@@ -910,7 +1111,7 @@ export function UserChatModal({
         alsoBlock,
       });
       if (alsoBlock) {
-        setViewingProfileId(null);
+        setViewingProfile(null);
         if (selectedUserId === reportTarget.userId) {
           setSelectedUserId(null);
           setSelectedUserName("");
@@ -941,24 +1142,8 @@ export function UserChatModal({
     }
   };
 
-  const handleSaveMyProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setProfileSaveError(null);
-    const res = await syncMyNetworkProfile({
-      bio: myBioDraft,
-      watchLaterNote: myWatchLaterDraft,
-    });
-    if (!res.ok) {
-      setProfileSaveError(res.error || "Could not update profile.");
-      return;
-    }
-    setDoc(res.doc);
-    setEditingMyProfile(false);
-    flashToast("✓ Profile updated for your Watch Buddies!");
-  };
-
   const handleBuddyToggle = async (targetId: string, targetName: string) => {
-    const found = mergedDirectoryMap.get(targetId);
+    const found = profilesById[targetId];
     const res = await toggleWatchBuddy(targetId, {
       displayName: found?.displayName || targetName,
       username: found?.username || targetName,
@@ -974,7 +1159,6 @@ export function UserChatModal({
     }
   };
 
-  // Block any pasted/dropped images, audio, or video files (Strictly Text-Only Chat!)
   const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(e.clipboardData?.items || []);
     if (items.some((item) => item.kind === "file")) {
@@ -1001,9 +1185,12 @@ export function UserChatModal({
     ? canMessageUser(doc, me.userId, selectedUserId)
     : { allowed: false };
 
-  const viewedProfile: NetworkUserProfile | null = viewingProfileId
-    ? mergedDirectoryMap.get(viewingProfileId) || doc.users[viewingProfileId] || null
-    : null;
+  // Build friend list for whichever profile is currently open
+  const viewedProfileFriends = viewingProfile
+    ? (doc.users[viewingProfile.userId]?.buddies || [])
+        .map((fid) => profilesById[fid])
+        .filter((p): p is MemberPublicProfile => Boolean(p))
+    : [];
 
   return (
     <div
@@ -1040,16 +1227,34 @@ export function UserChatModal({
                 </span>
               </div>
               <p className="text-[10.5px] text-zinc-300 truncate">
-                Zero Sexuality • Zero Links or Phone Numbers • Instant Block
+                {allOtherMembers.length + 1} Server Members • Consent-First Chat • Public Profiles
               </p>
             </div>
           </div>
 
-          <div className="relative z-10 flex items-center gap-2 shrink-0">
+          <div className="relative z-10 flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => void fetchUserChatNetwork({ force: true }).then((r) => setDoc(r.doc))}
-              title="Refresh messages"
+              onClick={() => setViewingProfile(myProfileObject)}
+              title="Open & Edit Your Public Profile Page"
+              className="h-9 sm:h-10 px-2.5 sm:px-3 rounded-xl border border-cyan-400/50 bg-cyan-950/75 hover:bg-cyan-600 text-[11px] font-black text-white cursor-pointer transition flex items-center gap-1.5"
+            >
+              <MascotAvatar mascot={me.mascot} size="xs" rounded="full" />
+              <span className="hidden sm:inline">My Profile</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void Promise.all([
+                  fetchUserChatNetwork({ force: true }).then((r) => setDoc(r.doc)),
+                  fetchCompleteServerDirectory({ force: true }).then((d) => {
+                    setServerMembers(d.members);
+                    setProfilesById(d.profilesById);
+                  }),
+                  fetchChatHandshakes(true).then(setHandshakesDoc),
+                ])
+              }
+              title="Refresh messages & server directory"
               className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl border border-white/20 bg-black/70 hover:bg-white/15 flex items-center justify-center text-sm cursor-pointer transition"
             >
               🔄
@@ -1070,8 +1275,14 @@ export function UserChatModal({
           <div className="rabtv-msg-pill-track">
             {(
               [
-                { id: "chats", label: `💬 Chats (${visibleThreads.length})` },
-                { id: "network", label: `👥 Friends (${networkDirectory.length})` },
+                {
+                  id: "chats",
+                  label:
+                    incomingRequestsCount > 0
+                      ? `💬 Chats (${visibleThreads.length}) • 📩 ${incomingRequestsCount}`
+                      : `💬 Chats (${visibleThreads.length})`,
+                },
+                { id: "network", label: `👥 All Members (${allOtherMembers.length})` },
                 { id: "safety", label: `🛡️ Safety (${blockedList.length})` },
               ] as const
             ).map((item) => {
@@ -1118,12 +1329,12 @@ export function UserChatModal({
               <div className="max-w-2xl mx-auto space-y-5">
                 <div className="rounded-2xl border border-white/15 bg-black/65 p-4 sm:p-5 space-y-3">
                   <h3 className="text-sm font-black uppercase tracking-wider text-cyan-300">
-                    🔒 Who Can Message You
+                    🔒 Who Can Send You Message Requests
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {(
                       [
-                        { id: "everyone", title: "Everyone", desc: "Any verified member" },
+                        { id: "everyone", title: "Everyone", desc: "Must ask before reading" },
                         { id: "buddies", title: "Friends Only", desc: "Only starred Watch Buddies" },
                         { id: "off", title: "DMs Off", desc: "Block all new messages" },
                       ] as const
@@ -1156,7 +1367,7 @@ export function UserChatModal({
                   </div>
                   {blockedList.length === 0 ? (
                     <p className="text-xs text-zinc-400 py-3">
-                      You have not blocked anyone. Tap <strong>🚫 Block</strong> inside any chat or profile card to block someone immediately.
+                      You have not blocked anyone. Tap <strong>🚫 Block</strong> inside any chat or profile page to block someone immediately.
                     </p>
                   ) : (
                     <div className="space-y-2">
@@ -1190,112 +1401,86 @@ export function UserChatModal({
                 </div>
 
                 <div className="rounded-2xl border border-emerald-400/25 bg-emerald-950/25 p-4 text-[11.5px] text-zinc-200 space-y-1.5 leading-relaxed">
-                  <p className="font-black text-emerald-300">🛡️ Zero-Tolerance Child &amp; Member Protection</p>
-                  <p>• <strong>Zero Sexuality:</strong> Explicit anatomy, sexual slang/workarounds, and suggestive emojis are automatically blocked.</p>
-                  <p>• <strong>Zero Contact Sharing:</strong> Phone numbers (all numeric, emoji, and spelled-out formats), web links, short links, and off-platform profile mentions are strictly blocked.</p>
+                  <p className="font-black text-emerald-300">🛡️ Zero-Tolerance Safety &amp; Consent Chat</p>
+                  <p>• <strong>Message Request Consent:</strong> First-time messages from non-friends require your approval before opening two-way chat.</p>
+                  <p>• <strong>Zero Links or Phone Numbers:</strong> External URLs, phone numbers, and off-platform solicitation are blocked automatically.</p>
                   <p>• <strong>Text-Only Messenger:</strong> Photo, video, and audio uploads are permanently disabled for member safety.</p>
-                  <p>• <strong>Automatic Under-18 Protection:</strong> Admitting an age under 18 in chat immediately removes chat access and updates the profile age.</p>
+                  <p>• <strong>Respectful Public Profiles:</strong> All personal profile details are 100% optional and never required for registration.</p>
                 </div>
               </div>
             </div>
           ) : tab === "network" ? (
-            /* ─── TAB: WATCH BUDDY FRIENDS & MOVIE CLUB DIRECTORY ─── */
+            /* ─── TAB: ALL SERVER MEMBERS DIRECTORY & PROFILE SEARCH ─── */
             <div className="rabtv-msg-scroll w-full p-3.5 sm:p-5">
               <div className="max-w-3xl mx-auto space-y-4">
-                {/* My Editable Movie Club Card */}
-                <div className="rounded-2xl border border-cyan-400/30 bg-black/65 p-3.5 sm:p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <MascotAvatar mascot={me.mascot} size="sm" rounded="full" />
-                      <div className="min-w-0">
-                        <p className="text-xs sm:text-sm font-black text-white truncate">
-                          {me.displayName} <span className="text-cyan-300 text-[10px]">(You)</span>
-                        </p>
-                        <p className="text-[10.5px] text-zinc-400 truncate">
-                          {doc.users[me.userId]?.watchLaterNote
-                            ? `🍿 Want to watch: ${doc.users[me.userId]?.watchLaterNote}`
-                            : "Set what movie or show you want to watch with friends later"}
-                        </p>
-                      </div>
+                {/* My Public Profile Banner */}
+                <div className="rounded-2xl border border-cyan-400/35 bg-gradient-to-r from-cyan-950/55 via-black/75 to-zinc-950 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <MascotAvatar mascot={me.mascot} size="sm" rounded="full" />
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-black text-white flex items-center gap-1.5 flex-wrap">
+                        <span>{me.displayName}</span>
+                        <MemberMilestoneBadges joinedAt={myProfileObject.joinedAt} />
+                        <span className="text-[10px] text-cyan-300">(You)</span>
+                      </p>
+                      <p className="text-[10.5px] text-zinc-300 truncate">
+                        Customize your Facebook-style public profile, watch activity, reviews &amp; optional personal details.
+                      </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingMyProfile((v) => !v);
-                        setProfileSaveError(null);
-                      }}
-                      className="rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 px-3 py-1.5 text-[11px] font-black text-white cursor-pointer shrink-0"
-                    >
-                      {editingMyProfile ? "Cancel" : "✏️ Edit Card"}
-                    </button>
                   </div>
-
-                  {editingMyProfile && (
-                    <form onSubmit={handleSaveMyProfile} className="space-y-2.5 pt-2 border-t border-white/10">
-                      {profileSaveError && (
-                        <p className="text-[11px] font-bold text-red-300">⚠️ {profileSaveError}</p>
-                      )}
-                      <input
-                        type="text"
-                        maxLength={110}
-                        value={myBioDraft}
-                        onChange={(e) => setMyBioDraft(e.target.value)}
-                        placeholder="Short Movie Club bio (e.g. Sci-fi & 90s action fan)"
-                        className="w-full h-11 rounded-xl border border-white/20 bg-black/80 px-3.5 text-base font-bold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-cyan-400"
-                      />
-                      <input
-                        type="text"
-                        maxLength={80}
-                        value={myWatchLaterDraft}
-                        onChange={(e) => setMyWatchLaterDraft(e.target.value)}
-                        placeholder="Movie/show to watch later with friends..."
-                        className="w-full h-11 rounded-xl border border-white/20 bg-black/80 px-3.5 text-base font-bold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-cyan-400"
-                      />
-                      <button
-                        type="submit"
-                        className="h-10 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-black text-white cursor-pointer"
-                      >
-                        Save Profile Card
-                      </button>
-                    </form>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setViewingProfile(myProfileObject)}
+                    className="h-9 px-3.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-black text-white cursor-pointer shrink-0 transition"
+                  >
+                    🪪 Open My Profile
+                  </button>
                 </div>
 
-                {/* Search Members */}
+                {/* Global Server Search */}
                 <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
                   <input
                     type="search"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="Search ANY username across the entire RABBiT TV database..."
+                    placeholder="Search ANY user by name, country, bio, or favorite movie..."
                     className="flex-1 min-w-0 h-11 rounded-xl border border-white/20 bg-black/80 px-4 text-base font-bold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-cyan-400"
                   />
                   <span className="text-[11px] font-bold text-amber-300 px-1 shrink-0">
-                    ⭐ {myBuddiesSet.size} Watch Buddy Friends
+                    👥 {networkDirectory.length} Showing • ⭐ {myBuddiesSet.size} Friends
                   </span>
                 </div>
 
-                {networkDirectory.length === 0 ? (
+                {loading && networkDirectory.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-zinc-400">
+                    Loading all server members...
+                  </div>
+                ) : networkDirectory.length === 0 ? (
                   <div className="rounded-2xl border border-white/12 bg-black/55 p-8 text-center space-y-2">
                     <p className="text-2xl">🎬</p>
-                    <p className="text-sm font-black text-white">No Members Found Yet</p>
+                    <p className="text-sm font-black text-white">No Matching Members</p>
                     <p className="text-xs text-zinc-400 max-w-md mx-auto">
-                      Click any member&apos;s profile picture or tap <strong>💬 Take to Chat</strong> on a movie review to add friends for watching movies later!
+                      Try clearing your search filter or tapping 🔄 to refresh the full server directory.
                     </p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {networkDirectory.map((u: NetworkUserProfile) => {
+                    {networkDirectory.map((u) => {
                       const isBuddy = myBuddiesSet.has(u.userId);
                       const online = isRecentlyActive(u.lastActiveAt);
+                      const ded = computeDedicationStats(
+                        u.moviesWatchedCount,
+                        u.showsWatchedCount,
+                        u.recentWatches
+                      );
                       return (
                         <div
                           key={u.userId}
-                          className="rabtv-msg-pop-row rounded-2xl border border-white/12 bg-zinc-950/85 p-3.5 flex items-center justify-between gap-2.5 min-w-0 hover:border-white/35"
+                          className="rabtv-msg-pop-row rounded-2xl border border-white/12 bg-zinc-950/88 p-3.5 flex items-center justify-between gap-2.5 min-w-0 hover:border-white/35"
                         >
                           <button
                             type="button"
-                            onClick={() => openMemberProfile(u.userId, u.displayName, u.mascot)}
+                            onClick={() => openMemberProfilePage(u.userId, u.displayName, u.mascot)}
                             className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer flex-1"
                           >
                             <div className="relative shrink-0">
@@ -1308,20 +1493,16 @@ export function UserChatModal({
                               )}
                             </div>
                             <div className="min-w-0">
-                              <p className="text-xs sm:text-sm font-black text-white truncate">
-                                {u.displayName} {isBuddy ? "⭐" : ""}
+                              <p className="text-xs sm:text-sm font-black text-white truncate flex items-center gap-1">
+                                <span className="truncate">{u.displayName}</span>
+                                <MemberMilestoneBadges joinedAt={u.joinedAt} compact />
+                                {isBuddy && <span title="Watch Buddy Friend">⭐</span>}
                               </p>
                               <p className="text-[10.5px] text-zinc-400 truncate">
-                                {u.watchLaterNote
-                                  ? `🍿 ${u.watchLaterNote}`
-                                  : u.bio ||
-                                    (online
-                                      ? `🟢 Active now${u.platformLabel ? ` • ${u.platformLabel}` : ""}`
-                                      : u.source === "web"
-                                        ? `🌐 Web Member${u.platformLabel ? ` • ${u.platformLabel}` : ""}`
-                                        : u.source === "movie_club"
-                                          ? "🎬 Movie Club Member"
-                                          : `Seen ${formatShortTime(u.lastActiveAt)}`)}
+                                {u.country && u.country !== "Prefer not to say"
+                                  ? `${u.country} • `
+                                  : ""}
+                                {ded.tierEmoji} {ded.tierTitle}
                               </p>
                             </div>
                           </button>
@@ -1329,19 +1510,16 @@ export function UserChatModal({
                           <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
-                              onClick={() => void handleBuddyToggle(u.userId, u.displayName)}
-                              title={isBuddy ? "Remove Friend" : "Add Friend for Movie Nights"}
-                              className={`h-9 px-2.5 rounded-xl border text-[11px] font-black cursor-pointer transition ${
-                                isBuddy
-                                  ? "border-amber-400/70 bg-amber-500/20 text-amber-300"
-                                  : "border-white/15 bg-white/5 text-zinc-200 hover:text-amber-300"
-                              }`}
+                              onClick={() => openMemberProfilePage(u.userId, u.displayName, u.mascot)}
+                              title="View Full Profile Page"
+                              className="h-9 px-2.5 rounded-xl border border-white/15 bg-white/8 hover:bg-white/18 text-[10.5px] font-black text-cyan-200 cursor-pointer transition"
                             >
-                              {isBuddy ? "★ Friend" : "+ Friend"}
+                              🪪 Profile
                             </button>
                             <button
                               type="button"
                               onClick={() => openConversation(u.userId, u.displayName, u.mascot, null)}
+                              title={`Message ${u.displayName}`}
                               className="rabtv-msg-art-btn h-9 px-3 rounded-xl border border-white/20 text-[11px] font-black text-white cursor-pointer hover:brightness-110 transition"
                               style={{
                                 backgroundImage: `url(${ASSETS.actionBtn})`,
@@ -1364,13 +1542,13 @@ export function UserChatModal({
           ) : (
             /* ─── TAB: MESSENGER SPLIT-PANE / MOBILE SINGLE-PANE CHATS ─── */
             <>
-              {/* LEFT CONVERSATIONS RAIL + MESSENGER "ACTIVE NOW" AVATAR STRIP */}
+              {/* LEFT CONVERSATIONS RAIL + ALL MEMBERS STRIP + GLOBAL PROFILE SEARCH */}
               <aside
                 className={`rabtv-msg-rail ${
                   mobileShowStage ? "hidden md:flex" : "flex"
                 }`}
               >
-                {/* Messenger-Style Active Now Circular Profile Pictures */}
+                {/* Horizontal Active & Server Members Profile Strip */}
                 {activeStripMembers.length > 0 && (
                   <div className="rabtv-msg-active-strip">
                     {activeStripMembers.map((u) => {
@@ -1379,9 +1557,9 @@ export function UserChatModal({
                         <button
                           key={u.userId}
                           type="button"
-                          onClick={() => openMemberProfile(u.userId, u.displayName, u.mascot)}
+                          onClick={() => openMemberProfilePage(u.userId, u.displayName, u.mascot)}
                           className="rabtv-msg-avatar-pop flex flex-col items-center gap-1 shrink-0 w-14 cursor-pointer group"
-                          title={`View ${u.displayName}'s profile`}
+                          title={`Open ${u.displayName}'s profile`}
                         >
                           <div className="relative">
                             <MascotAvatar
@@ -1409,24 +1587,29 @@ export function UserChatModal({
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-black uppercase tracking-wider text-zinc-300">
                       Messages
+                      {incomingRequestsCount > 0 && (
+                        <span className="ml-1.5 rounded-full bg-amber-500 text-black px-1.5 py-0.5 text-[9.5px] font-black">
+                          {incomingRequestsCount} Req
+                        </span>
+                      )}
                     </span>
                     <button
                       type="button"
                       onClick={() => setTab("network")}
                       className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[10.5px] font-black text-cyan-300 cursor-pointer"
                     >
-                      + All Users ({mergedDirectoryMap.size})
+                      👥 All Users ({allOtherMembers.length})
                     </button>
                   </div>
                   <input
                     type="search"
                     value={railSearch}
                     onChange={(e) => setRailSearch(e.target.value)}
-                    placeholder="Find any username to chat or add..."
+                    placeholder="Search any server user to view profile or chat..."
                     className="w-full h-9 rounded-xl border border-white/15 bg-black/75 px-3 text-xs font-bold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-cyan-400"
                   />
                   {railQuickMatches.length > 0 && (
-                    <div className="space-y-1 max-h-44 overflow-y-auto pt-1">
+                    <div className="rabtv-msg-drop space-y-1 max-h-48 overflow-y-auto pt-1">
                       {railQuickMatches.map((u) => {
                         const isBuddy = myBuddiesSet.has(u.userId);
                         return (
@@ -1436,22 +1619,26 @@ export function UserChatModal({
                           >
                             <button
                               type="button"
-                              onClick={() => {
-                                openMemberProfile(u.userId, u.displayName, u.mascot);
-                              }}
+                              onClick={() =>
+                                openMemberProfilePage(u.userId, u.displayName, u.mascot)
+                              }
                               className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
                             >
                               <MascotAvatar mascot={u.mascot} size="sm" rounded="full" />
-                              <span className="text-xs font-black text-white truncate">
-                                {u.displayName} {isBuddy ? "⭐" : ""}
+                              <span className="text-xs font-black text-white truncate flex items-center gap-1">
+                                <span className="truncate">{u.displayName}</span>
+                                <MemberMilestoneBadges joinedAt={u.joinedAt} compact />
+                                {isBuddy ? "⭐" : ""}
                               </span>
                             </button>
                             <button
                               type="button"
-                              onClick={() => void handleBuddyToggle(u.userId, u.displayName)}
-                              className="rounded-lg border border-white/15 bg-black/60 px-2 py-1 text-[10px] font-black text-amber-300 cursor-pointer shrink-0"
+                              onClick={() =>
+                                openMemberProfilePage(u.userId, u.displayName, u.mascot)
+                              }
+                              className="rounded-lg border border-white/15 bg-black/60 px-2 py-1 text-[10px] font-black text-cyan-200 cursor-pointer shrink-0"
                             >
-                              {isBuddy ? "★" : "+ Friend"}
+                              Profile
                             </button>
                             <button
                               type="button"
@@ -1480,27 +1667,45 @@ export function UserChatModal({
                       <p className="text-2xl">💬</p>
                       <p className="text-xs font-black text-white">No Chats Yet</p>
                       <p className="text-[11px] text-zinc-400 leading-relaxed">
-                        Find Movie Club friends in the <strong>Friends</strong> tab or tap{" "}
-                        <strong>Take to Chat</strong> on any movie comment!
+                        Browse <strong>All Members ({allOtherMembers.length})</strong> or search any username above to view their profile and send a message request!
                       </p>
                       <button
                         type="button"
                         onClick={() => setTab("network")}
                         className="mt-1 rounded-xl bg-cyan-600 hover:bg-cyan-500 px-3.5 py-2 text-xs font-black text-white cursor-pointer"
                       >
-                        Browse Movie Club Friends
+                        Browse All Server Members
                       </button>
                     </div>
                   ) : (
                     visibleThreads.map((t) => {
                       const otherId = t.participants.find((id) => id !== me.userId) || "";
-                      const otherName = t.participantNames?.[otherId] || "Member";
-                      const otherMascot = t.participantMascots?.[otherId] || "🐰";
+                      const otherProfile = profilesById[otherId];
+                      const otherName =
+                        otherProfile?.displayName || t.participantNames?.[otherId] || "Member";
+                      const otherMascot =
+                        otherProfile?.mascot || t.participantMascots?.[otherId] || "🐰";
                       const isSelected = selectedUserId === otherId;
                       const isUnread =
                         t.lastSenderId !== me.userId &&
                         (t.updatedAt || 0) > (readMap[t.id] || 0);
-                      const otherOnline = isRecentlyActive(doc.users[otherId]?.lastActiveAt || 0);
+                      const otherOnline = isRecentlyActive(
+                        otherProfile?.lastActiveAt || doc.users[otherId]?.lastActiveAt || 0
+                      );
+
+                      const rowHs = getEffectiveHandshakeState({
+                        threadId: t.id,
+                        handshakesDoc,
+                        thread: t,
+                        myUserId: me.userId,
+                        otherUserId: otherId,
+                        otherUserName: otherName,
+                        myBuddiesSet,
+                      });
+
+                      if (rowHs.status === "declined" && rowHs.recipientId === me.userId) {
+                        return null;
+                      }
 
                       return (
                         <button
@@ -1508,9 +1713,11 @@ export function UserChatModal({
                           type="button"
                           onClick={() => openConversation(otherId, otherName, otherMascot, null)}
                           className={`rabtv-msg-pop-row w-full text-left rounded-2xl p-2.5 flex items-center gap-2.5 cursor-pointer border min-w-0 ${
-                            isSelected
-                              ? "border-cyan-400/70 bg-cyan-950/45 shadow-md"
-                              : "border-white/8 bg-black/50 hover:bg-white/8"
+                            rowHs.isIncomingPendingForMe
+                              ? "border-amber-400/75 bg-amber-950/35 shadow-md"
+                              : isSelected
+                                ? "border-cyan-400/70 bg-cyan-950/45 shadow-md"
+                                : "border-white/8 bg-black/50 hover:bg-white/8"
                           }`}
                         >
                           <div className="relative shrink-0">
@@ -1518,32 +1725,47 @@ export function UserChatModal({
                             {otherOnline && (
                               <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-emerald-400 ring-2 ring-black" />
                             )}
-                            {isUnread && (
-                              <span className="absolute -top-0.5 -right-0.5 h-3 w-3 rounded-full bg-red-500 ring-2 ring-black" />
+                            {(isUnread || rowHs.isIncomingPendingForMe) && (
+                              <span className="absolute -top-0.5 -right-0.5 h-3 w-3 rounded-full bg-amber-400 ring-2 ring-black animate-pulse" />
                             )}
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-1.5">
-                              <span className="text-xs font-black text-white truncate">
-                                {otherName} {myBuddiesSet.has(otherId) ? "⭐" : ""}
+                              <span className="text-xs font-black text-white truncate flex items-center gap-1">
+                                <span className="truncate">{otherName}</span>
+                                <MemberMilestoneBadges joinedAt={otherProfile?.joinedAt} compact />
+                                {myBuddiesSet.has(otherId) ? "⭐" : ""}
                               </span>
                               <span className="text-[10px] text-zinc-400 shrink-0">
                                 {formatShortTime(t.updatedAt)}
                               </span>
                             </div>
-                            {t.topicContext?.title && (
-                              <p className="text-[10px] font-bold text-amber-300 truncate">
-                                🎬 {t.topicContext.title}
+
+                            {rowHs.isIncomingPendingForMe ? (
+                              <p className="text-[11px] font-black text-amber-300 truncate">
+                                📩 Trying to contact you — Tap to accept
                               </p>
+                            ) : rowHs.isOutgoingPendingFromMe ? (
+                              <p className="text-[11px] font-bold text-cyan-300 truncate">
+                                ⏳ Request sent — Waiting for reply
+                              </p>
+                            ) : (
+                              <>
+                                {t.topicContext?.title && (
+                                  <p className="text-[10px] font-bold text-amber-300 truncate">
+                                    🎬 {t.topicContext.title}
+                                  </p>
+                                )}
+                                <p
+                                  className={`text-[11px] truncate ${
+                                    isUnread ? "font-bold text-white" : "text-zinc-400"
+                                  }`}
+                                >
+                                  {t.lastSenderId === me.userId ? "You: " : ""}
+                                  {t.lastPreview}
+                                </p>
+                              </>
                             )}
-                            <p
-                              className={`text-[11px] truncate ${
-                                isUnread ? "font-bold text-white" : "text-zinc-400"
-                              }`}
-                            >
-                              {t.lastSenderId === me.userId ? "You: " : ""}
-                              {t.lastPreview}
-                            </p>
                           </div>
                         </button>
                       );
@@ -1564,15 +1786,22 @@ export function UserChatModal({
                       🍿
                     </div>
                     <h3 className="text-base font-black text-white">
-                      Pick a Friend to Start Chatting
+                      Find Any Member or Open a Chat
                     </h3>
                     <p className="text-xs text-zinc-400 max-w-sm leading-relaxed">
-                      Tap any profile picture to view their Movie Club card, add them as a friend for watching movies later, or send a text message.
+                      Click any profile picture to open their Grunge-Neon Profile Page, check their watch dedication &amp; reviews, add them as a friend, or send a first-time Message Request.
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => setTab("network")}
+                      className="rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:brightness-110 px-4 py-2 text-xs font-black text-white cursor-pointer"
+                    >
+                      👥 Browse All {allOtherMembers.length} Members
+                    </button>
                   </div>
                 ) : (
                   <>
-                    {/* CLICKABLE MESSENGER THREAD HEADER */}
+                    {/* CLICKABLE MESSENGER THREAD HEADER (With + Add Friend Right Inside!) */}
                     <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-white/12 bg-black/80 shrink-0 min-w-0">
                       <div className="flex items-center gap-2 min-w-0">
                         <button
@@ -1585,29 +1814,38 @@ export function UserChatModal({
                         <button
                           type="button"
                           onClick={() =>
-                            openMemberProfile(
+                            openMemberProfilePage(
                               selectedUserId,
                               selectedUserName,
                               selectedUserMascot
                             )
                           }
-                          title="Click to open profile & add friend"
+                          title="Click to open full profile page"
                           className="flex items-center gap-2 min-w-0 text-left cursor-pointer group rounded-xl px-1 py-0.5 hover:bg-white/8 transition"
                         >
                           <div className="relative shrink-0">
                             <MascotAvatar mascot={selectedUserMascot} size="sm" rounded="full" />
-                            {isRecentlyActive(doc.users[selectedUserId]?.lastActiveAt || 0) && (
+                            {isRecentlyActive(
+                              profilesById[selectedUserId]?.lastActiveAt ||
+                                doc.users[selectedUserId]?.lastActiveAt ||
+                                0
+                            ) && (
                               <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-black" />
                             )}
                           </div>
                           <div className="min-w-0">
-                            <p className="text-xs sm:text-sm font-black text-white group-hover:text-cyan-300 truncate transition">
-                              {selectedUserName} ▾
+                            <p className="text-xs sm:text-sm font-black text-white group-hover:text-cyan-300 truncate flex items-center gap-1 transition">
+                              <span className="truncate">{selectedUserName}</span>
+                              <MemberMilestoneBadges
+                                joinedAt={profilesById[selectedUserId]?.joinedAt}
+                                compact
+                              />
+                              <span className="text-zinc-400 text-[10px]">▾</span>
                             </p>
                             <p className="text-[10px] text-zinc-400 truncate">
                               {myBuddiesSet.has(selectedUserId)
-                                ? "⭐ Watch Buddy Friend • Tap profile"
-                                : "Tap to view profile & add friend"}
+                                ? "⭐ Watch Buddy Friend • View Profile"
+                                : "Tap to view full profile page"}
                             </p>
                           </div>
                         </button>
@@ -1621,10 +1859,10 @@ export function UserChatModal({
                           className={`h-9 px-2.5 rounded-xl border text-xs font-black cursor-pointer transition ${
                             myBuddiesSet.has(selectedUserId)
                               ? "border-amber-400/70 bg-amber-500/20 text-amber-300"
-                              : "border-white/15 bg-white/5 text-zinc-200 hover:text-amber-300"
+                              : "border-cyan-400/60 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-600 hover:text-white"
                           }`}
                         >
-                          {myBuddiesSet.has(selectedUserId) ? "★ Friend" : "+ Friend"}
+                          {myBuddiesSet.has(selectedUserId) ? "★ Friend" : "+ Add Friend"}
                         </button>
                         <button
                           type="button"
@@ -1687,325 +1925,399 @@ export function UserChatModal({
                       </div>
                     )}
 
-                    {/* MOVIE CONTEXT BANNER */}
-                    {(pendingContext || activeThread?.topicContext) && (
-                      <div className="px-3 py-2 bg-indigo-950/55 border-b border-indigo-400/30 flex items-center justify-between gap-2 text-[11px] shrink-0 min-w-0">
-                        <div className="min-w-0">
-                          <span className="font-black text-indigo-200">
-                            🎬 Talking about:{" "}
-                            {(pendingContext || activeThread?.topicContext)?.title}
-                          </span>
-                          {(pendingContext || activeThread?.topicContext)?.commentSnippet && (
-                            <p className="text-[10.5px] text-zinc-300 truncate italic">
-                              &ldquo;
-                              {(pendingContext || activeThread?.topicContext)?.commentSnippet}
-                              &rdquo;
-                            </p>
-                          )}
-                        </div>
-                        {pendingContext && (
-                          <button
-                            type="button"
-                            onClick={() => setPendingContext(null)}
-                            className="text-zinc-400 hover:text-white text-xs px-1.5 cursor-pointer shrink-0"
-                            aria-label="Clear movie tag"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                    {/* MESSENGER-STYLE GROUPED CHAT BUBBLES FEED */}
-                    <div className="rabtv-msg-scroll p-3 sm:p-4 space-y-2">
-                      {!activeThread || activeThread.messages.length === 0 ? (
-                        <div className="py-10 text-center space-y-2">
+                    {/* ============================================================= */}
+                    {/* INCOMING FIRST-TIME MESSAGE REQUEST CONSENT GATE (RECIPIENT)  */}
+                    {/* ============================================================= */}
+                    {activeHandshake.isIncomingPendingForMe ? (
+                      <div className="flex-1 flex items-center justify-center p-5">
+                        <div className="rabtv-msg-sheet w-full max-w-md rounded-3xl border-2 border-amber-400/75 bg-gradient-to-b from-amber-950/50 via-zinc-950 to-black p-6 text-center space-y-4 shadow-[0_20px_70px_rgba(0,0,0,0.95)]">
                           <div className="flex justify-center">
                             <MascotAvatar mascot={selectedUserMascot} size="lg" rounded="full" />
                           </div>
-                          <p className="text-sm font-black text-white">
-                            {selectedUserName}
-                          </p>
-                          <p className="text-[11px] text-zinc-400 max-w-xs mx-auto">
-                            Say hello or plan a movie night! Text &amp; safe emojis only — no links, phone numbers, or media uploads.
-                          </p>
-                        </div>
-                      ) : (
-                        activeThread.messages.map((m, idx) => {
-                          const mine = m.senderId === me.userId;
-                          const nextMsg = activeThread.messages[idx + 1];
-                          const isLastInGroup = !nextMsg || nextMsg.senderId !== m.senderId;
-                          const reactionEntries = Object.entries(m.reactions || {}).filter(
-                            ([, users]) => users.length > 0
-                          );
+                          <div className="space-y-1.5">
+                            <span className="inline-block rounded-full border border-amber-400/60 bg-amber-500/20 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-amber-200">
+                              📩 New Message Request
+                            </span>
+                            <h3 className="text-base sm:text-lg font-black text-white">
+                              {selectedUserName} is trying to contact you.
+                            </h3>
+                            <p className="text-xs text-zinc-300 leading-relaxed">
+                              Do you wish to read their message? If you click <strong>Yes</strong>, it will open two-way chat so both of you can message each other.
+                            </p>
+                          </div>
 
-                          return (
-                            <div
-                              key={m.id}
-                              className={`flex items-end gap-2 ${
-                                mine ? "justify-end" : "justify-start"
-                              } min-w-0`}
-                            >
-                              {/* Incoming Messenger Circular Profile Avatar (Clickable!) */}
-                              {!mine && (
-                                <div className="w-7 shrink-0">
-                                  {isLastInGroup ? (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        openMemberProfile(
-                                          m.senderId,
-                                          m.senderName,
-                                          m.senderMascot
-                                        )
-                                      }
-                                      title={`View ${m.senderName}'s profile`}
-                                      className="cursor-pointer rounded-full focus:outline-none"
-                                    >
-                                      <MascotAvatar
-                                        mascot={m.senderMascot || selectedUserMascot}
-                                        size="xs"
-                                        rounded="full"
-                                      />
-                                    </button>
-                                  ) : (
-                                    <span className="block w-7" />
-                                  )}
-                                </div>
-                              )}
-
-                              <div
-                                className={`flex flex-col ${
-                                  mine ? "items-end" : "items-start"
-                                } min-w-0 max-w-full`}
-                              >
-                                <div className="relative flex items-center gap-1.5 max-w-full">
-                                  {mine && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setReactingMessageId((cur) =>
-                                          cur === m.id ? null : m.id
-                                        )
-                                      }
-                                      title="React with safe emoji"
-                                      className="opacity-65 hover:opacity-100 text-xs px-1 cursor-pointer shrink-0"
-                                    >
-                                      ☺
-                                    </button>
-                                  )}
-
-                                  <div
-                                    className={`rabtv-msg-bubble rounded-3xl px-3.5 py-2.5 text-xs sm:text-[13.5px] leading-relaxed shadow-md border ${
-                                      mine
-                                        ? "rabtv-msg-bubble-in-r bg-gradient-to-br from-red-600/95 to-rose-700/95 border-red-400/40 text-white rounded-br-md"
-                                        : "rabtv-msg-bubble-in-l bg-zinc-900/95 border-white/12 text-zinc-100 rounded-bl-md"
-                                    }`}
-                                  >
-                                    {m.mediaContext?.title && (
-                                      <div className="mb-1.5 rounded-xl bg-black/40 border border-white/10 px-2.5 py-1 text-[10px] font-bold text-amber-300">
-                                        🎬 {m.mediaContext.title}
-                                      </div>
-                                    )}
-                                    <p className="m-0">{m.text}</p>
-                                  </div>
-
-                                  {!mine && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setReactingMessageId((cur) =>
-                                          cur === m.id ? null : m.id
-                                        )
-                                      }
-                                      title="React with safe emoji"
-                                      className="opacity-65 hover:opacity-100 text-xs px-1 cursor-pointer shrink-0"
-                                    >
-                                      ☺
-                                    </button>
-                                  )}
-                                </div>
-
-                                {/* 1-Tap Messenger Reaction Bar Popup */}
-                                {reactingMessageId === m.id && (
-                                  <div className="rabtv-msg-drop mt-1 inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/95 px-2 py-1 shadow-xl">
-                                    {SAFE_QUICK_REACTIONS.map((em) => (
-                                      <button
-                                        key={em}
-                                        type="button"
-                                        onClick={() =>
-                                          void handleReactionTap(activeThread.id, m.id, em)
-                                        }
-                                        className="h-7 w-7 rounded-full hover:bg-white/15 flex items-center justify-center text-sm cursor-pointer transition hover:scale-110"
-                                      >
-                                        {em}
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {/* Rendered Reaction Pills Under Bubble */}
-                                {reactionEntries.length > 0 && (
-                                  <div className="flex flex-wrap gap-1 mt-1 px-1">
-                                    {reactionEntries.map(([em, users]) => {
-                                      const iReacted = users.includes(me.userId);
-                                      return (
-                                        <button
-                                          key={em}
-                                          type="button"
-                                          onClick={() =>
-                                            void handleReactionTap(activeThread.id, m.id, em)
-                                          }
-                                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-bold cursor-pointer transition ${
-                                            iReacted
-                                              ? "border-cyan-400/70 bg-cyan-950/70 text-white"
-                                              : "border-white/15 bg-black/75 text-zinc-300"
-                                          }`}
-                                        >
-                                          <span>{em}</span>
-                                          <span>{users.length}</span>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-
-                                {/* Timestamp + Per-Message Report (on last message of group) */}
-                                {isLastInGroup && (
-                                  <div className="flex items-center gap-2 mt-0.5 px-1.5 text-[10px] text-zinc-400">
-                                    <span>{formatShortTime(m.createdAt)}</span>
-                                    {!mine && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setReportTarget({
-                                            userId: m.senderId,
-                                            userName: m.senderName,
-                                            messageSnippet: m.text,
-                                            threadId: activeThread.id,
-                                          })
-                                        }
-                                        className="text-zinc-500 hover:text-amber-300 font-bold cursor-pointer"
-                                      >
-                                        Report
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })
-                      )}
-                      <div ref={messagesEndRef} />
-                    </div>
-
-                    {/* MESSENGER COMPOSER + SAFE EMOJI PICKER (STRICTLY TEXT-ONLY, ZERO FILE UPLOADS) */}
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void handleSendText();
-                      }}
-                      className="rabtv-msg-composer space-y-2"
-                    >
-                      {composerError && (
-                        <div
-                          role="alert"
-                          className="rounded-xl border border-red-400/75 bg-red-950/90 px-3 py-2 text-[11px] font-bold text-red-100"
-                        >
-                          🛡️ {composerError}
-                        </div>
-                      )}
-
-                      {showEmojiPicker && permissionCheck.allowed && (
-                        <div className="rabtv-msg-drop rabtv-msg-emoji-tray rounded-2xl border border-white/15 bg-black/90 p-2.5 grid grid-cols-8 sm:grid-cols-12 gap-1">
-                          {SAFE_CHAT_EMOJIS.map((em) => (
-                            <button
-                              key={em}
-                              type="button"
-                              onClick={() => insertSafeEmoji(em)}
-                              className="h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-lg cursor-pointer transition duration-150 hover:scale-125 active:scale-90"
-                            >
-                              {em}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {!permissionCheck.allowed ? (
-                        <div className="rounded-xl border border-white/12 bg-black/65 px-3 py-2.5 text-center text-xs font-bold text-zinc-300">
-                          🔒 {permissionCheck.reason}
-                        </div>
-                      ) : (
-                        <>
-                          <div className="flex items-end gap-2">
+                          <div className="space-y-2 pt-1">
                             <button
                               type="button"
-                              onClick={() => setShowEmojiPicker((v) => !v)}
-                              title="Open Safe Emoji Picker"
-                              className={`h-11 w-11 rounded-full border flex items-center justify-center text-lg cursor-pointer shrink-0 transition ${
-                                showEmojiPicker
-                                  ? "border-cyan-400 bg-cyan-950/70"
-                                  : "border-white/20 bg-black/75 hover:bg-white/15"
-                              }`}
+                              disabled={handshakeBusy}
+                              onClick={() => void handleRespondHandshake("accepted")}
+                              className="w-full h-11 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:brightness-110 text-xs font-black uppercase tracking-wider text-white shadow-lg cursor-pointer disabled:opacity-50 transition"
                             >
-                              😊
+                              {handshakeBusy ? "Opening Chat..." : "✓ Yes, Read Message & Open Chat"}
                             </button>
-                            <textarea
-                              ref={composerRef}
-                              rows={1}
-                              maxLength={MAX_CHAT_MESSAGE_LENGTH}
-                              value={draftText}
-                              onPaste={handleComposerPaste}
-                              onDrop={handleComposerDrop}
-                              onChange={(e) => {
-                                setDraftText(e.target.value);
-                                if (composerError) setComposerError(null);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" && !e.shiftKey) {
-                                  e.preventDefault();
-                                  void handleSendText();
-                                }
-                              }}
-                              placeholder={`Aa — Message ${selectedUserName}...`}
-                              className="flex-1 min-w-0 max-h-28 min-h-[44px] resize-none rounded-3xl border border-white/20 bg-black/85 px-4 py-2.5 text-base font-semibold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-cyan-400"
-                            />
-                            {draftText.trim() ? (
-                              <button
-                                type="submit"
-                                disabled={sending}
-                                className="h-11 px-4 sm:px-5 rounded-full bg-gradient-to-r from-red-600 to-rose-600 hover:brightness-110 text-xs sm:text-sm font-black text-white shadow-lg cursor-pointer shrink-0 disabled:opacity-45 transition"
-                              >
-                                {sending ? "..." : "Send"}
-                              </button>
-                            ) : (
+                            <div className="grid grid-cols-2 gap-2">
                               <button
                                 type="button"
-                                disabled={sending}
-                                onClick={() => void handleSendText("👍")}
-                                title="Send quick Thumbs Up"
-                                className="h-11 w-11 rounded-full bg-gradient-to-r from-cyan-600 to-blue-600 hover:brightness-110 text-lg flex items-center justify-center shadow-lg cursor-pointer shrink-0 disabled:opacity-45 transition"
+                                onClick={() =>
+                                  openMemberProfilePage(
+                                    selectedUserId,
+                                    selectedUserName,
+                                    selectedUserMascot
+                                  )
+                                }
+                                className="h-10 rounded-xl border border-cyan-400/50 bg-cyan-950/50 hover:bg-cyan-600 text-xs font-black text-cyan-200 hover:text-white cursor-pointer transition"
                               >
-                                👍
+                                🪪 View Profile
+                              </button>
+                              <button
+                                type="button"
+                                disabled={handshakeBusy}
+                                onClick={() => void handleRespondHandshake("declined")}
+                                className="h-10 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-xs font-black text-zinc-200 cursor-pointer transition"
+                              >
+                                ✕ Decline
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        {/* MOVIE CONTEXT BANNER */}
+                        {(pendingContext || activeThread?.topicContext) && (
+                          <div className="px-3 py-2 bg-indigo-950/55 border-b border-indigo-400/30 flex items-center justify-between gap-2 text-[11px] shrink-0 min-w-0">
+                            <div className="min-w-0">
+                              <span className="font-black text-indigo-200">
+                                🎬 Talking about:{" "}
+                                {(pendingContext || activeThread?.topicContext)?.title}
+                              </span>
+                              {(pendingContext || activeThread?.topicContext)?.commentSnippet && (
+                                <p className="text-[10.5px] text-zinc-300 truncate italic">
+                                  &ldquo;
+                                  {(pendingContext || activeThread?.topicContext)?.commentSnippet}
+                                  &rdquo;
+                                </p>
+                              )}
+                            </div>
+                            {pendingContext && (
+                              <button
+                                type="button"
+                                onClick={() => setPendingContext(null)}
+                                className="text-zinc-400 hover:text-white text-xs px-1.5 cursor-pointer shrink-0"
+                                aria-label="Clear movie tag"
+                              >
+                                ✕
                               </button>
                             )}
                           </div>
-                          <div className="flex items-center justify-between text-[10px] text-zinc-400 px-1">
-                            <span>🛡️ Text &amp; Safe Emojis Only • No Links, Phones, or Media Uploads</span>
-                            <span
-                              className={
-                                draftText.length > MAX_CHAT_MESSAGE_LENGTH - 50
-                                  ? "text-amber-300 font-black"
-                                  : ""
-                              }
+                        )}
+
+                        {/* MESSENGER-STYLE GROUPED CHAT BUBBLES FEED */}
+                        <div className="rabtv-msg-scroll p-3 sm:p-4 space-y-2">
+                          {!activeThread || activeThread.messages.length === 0 ? (
+                            <div className="py-10 text-center space-y-2">
+                              <div className="flex justify-center">
+                                <MascotAvatar mascot={selectedUserMascot} size="lg" rounded="full" />
+                              </div>
+                              <p className="text-sm font-black text-white">
+                                {selectedUserName}
+                              </p>
+                              <p className="text-[11px] text-zinc-400 max-w-xs mx-auto leading-relaxed">
+                                {myBuddiesSet.has(selectedUserId)
+                                  ? "You are Watch Buddy friends! Say hello or plan a movie night."
+                                  : `Send your first message below — ${selectedUserName} will be asked if they'd like to read it and open two-way chat!`}
+                              </p>
+                            </div>
+                          ) : (
+                            activeThread.messages.map((m, idx) => {
+                              const mine = m.senderId === me.userId;
+                              const nextMsg = activeThread.messages[idx + 1];
+                              const isLastInGroup = !nextMsg || nextMsg.senderId !== m.senderId;
+                              const reactionEntries = Object.entries(m.reactions || {}).filter(
+                                ([, users]) => users.length > 0
+                              );
+
+                              return (
+                                <div
+                                  key={m.id}
+                                  className={`flex items-end gap-2 ${
+                                    mine ? "justify-end" : "justify-start"
+                                  } min-w-0`}
+                                >
+                                  {!mine && (
+                                    <div className="w-7 shrink-0">
+                                      {isLastInGroup ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openMemberProfilePage(
+                                              m.senderId,
+                                              m.senderName,
+                                              m.senderMascot
+                                            )
+                                          }
+                                          title={`View ${m.senderName}'s profile`}
+                                          className="cursor-pointer rounded-full focus:outline-none"
+                                        >
+                                          <MascotAvatar
+                                            mascot={m.senderMascot || selectedUserMascot}
+                                            size="xs"
+                                            rounded="full"
+                                          />
+                                        </button>
+                                      ) : (
+                                        <span className="block w-7" />
+                                      )}
+                                    </div>
+                                  )}
+
+                                  <div
+                                    className={`flex flex-col ${
+                                      mine ? "items-end" : "items-start"
+                                    } min-w-0 max-w-full`}
+                                  >
+                                    <div className="relative flex items-center gap-1.5 max-w-full">
+                                      {mine && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setReactingMessageId((cur) =>
+                                              cur === m.id ? null : m.id
+                                            )
+                                          }
+                                          title="React with safe emoji"
+                                          className="opacity-65 hover:opacity-100 text-xs px-1 cursor-pointer shrink-0"
+                                        >
+                                          ☺
+                                        </button>
+                                      )}
+
+                                      <div
+                                        className={`rabtv-msg-bubble rounded-3xl px-3.5 py-2.5 text-xs sm:text-[13.5px] leading-relaxed shadow-md border ${
+                                          mine
+                                            ? "rabtv-msg-bubble-in-r bg-gradient-to-br from-red-600/95 to-rose-700/95 border-red-400/40 text-white rounded-br-md"
+                                            : "rabtv-msg-bubble-in-l bg-zinc-900/95 border-white/12 text-zinc-100 rounded-bl-md"
+                                        }`}
+                                      >
+                                        {m.mediaContext?.title && (
+                                          <div className="mb-1.5 rounded-xl bg-black/40 border border-white/10 px-2.5 py-1 text-[10px] font-bold text-amber-300">
+                                            🎬 {m.mediaContext.title}
+                                          </div>
+                                        )}
+                                        <p className="m-0">{m.text}</p>
+                                      </div>
+
+                                      {!mine && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setReactingMessageId((cur) =>
+                                              cur === m.id ? null : m.id
+                                            )
+                                          }
+                                          title="React with safe emoji"
+                                          className="opacity-65 hover:opacity-100 text-xs px-1 cursor-pointer shrink-0"
+                                        >
+                                          ☺
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {reactingMessageId === m.id && (
+                                      <div className="rabtv-msg-drop mt-1 inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/95 px-2 py-1 shadow-xl">
+                                        {SAFE_QUICK_REACTIONS.map((em) => (
+                                          <button
+                                            key={em}
+                                            type="button"
+                                            onClick={() =>
+                                              void handleReactionTap(activeThread.id, m.id, em)
+                                            }
+                                            className="h-7 w-7 rounded-full hover:bg-white/15 flex items-center justify-center text-sm cursor-pointer transition hover:scale-110"
+                                          >
+                                            {em}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+
+                                    {reactionEntries.length > 0 && (
+                                      <div className="flex flex-wrap gap-1 mt-1 px-1">
+                                        {reactionEntries.map(([em, users]) => {
+                                          const iReacted = users.includes(me.userId);
+                                          return (
+                                            <button
+                                              key={em}
+                                              type="button"
+                                              onClick={() =>
+                                                void handleReactionTap(activeThread.id, m.id, em)
+                                              }
+                                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-bold cursor-pointer transition ${
+                                                iReacted
+                                                  ? "border-cyan-400/70 bg-cyan-950/70 text-white"
+                                                  : "border-white/15 bg-black/75 text-zinc-300"
+                                              }`}
+                                            >
+                                              <span>{em}</span>
+                                              <span>{users.length}</span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+
+                                    {isLastInGroup && (
+                                      <div className="flex items-center gap-2 mt-0.5 px-1.5 text-[10px] text-zinc-400">
+                                        <span>{formatShortTime(m.createdAt)}</span>
+                                        {!mine && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setReportTarget({
+                                                userId: m.senderId,
+                                                userName: m.senderName,
+                                                messageSnippet: m.text,
+                                                threadId: activeThread.id,
+                                              })
+                                            }
+                                            className="text-zinc-500 hover:text-amber-300 font-bold cursor-pointer"
+                                          >
+                                            Report
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                          <div ref={messagesEndRef} />
+                        </div>
+
+                        {/* MESSENGER COMPOSER (Honors Pending Outgoing Request & Declined State!) */}
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSendText();
+                          }}
+                          className="rabtv-msg-composer space-y-2"
+                        >
+                          {composerError && (
+                            <div
+                              role="alert"
+                              className="rounded-xl border border-red-400/75 bg-red-950/90 px-3 py-2 text-[11px] font-bold text-red-100"
                             >
-                              {draftText.length} / {MAX_CHAT_MESSAGE_LENGTH}
-                            </span>
-                          </div>
-                        </>
-                      )}
-                    </form>
+                              🛡️ {composerError}
+                            </div>
+                          )}
+
+                          {showEmojiPicker &&
+                            permissionCheck.allowed &&
+                            !activeHandshake.isOutgoingPendingFromMe &&
+                            activeHandshake.status !== "declined" && (
+                              <div className="rabtv-msg-drop rabtv-msg-emoji-tray rounded-2xl border border-white/15 bg-black/90 p-2.5 grid grid-cols-8 sm:grid-cols-12 gap-1">
+                                {SAFE_CHAT_EMOJIS.map((em) => (
+                                  <button
+                                    key={em}
+                                    type="button"
+                                    onClick={() => insertSafeEmoji(em)}
+                                    className="h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-lg cursor-pointer transition duration-150 hover:scale-125 active:scale-90"
+                                  >
+                                    {em}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                          {activeHandshake.isOutgoingPendingFromMe ? (
+                            <div className="rounded-xl border border-cyan-400/45 bg-cyan-950/45 px-3.5 py-2.5 text-center text-xs font-bold text-cyan-100">
+                              ⏳ Message request sent to <strong>{selectedUserName}</strong>. Two-way chat unlocks as soon as they click <strong>Yes</strong>!
+                            </div>
+                          ) : activeHandshake.status === "declined" ? (
+                            <div className="rounded-xl border border-white/15 bg-black/70 px-3.5 py-2.5 text-center text-xs font-bold text-zinc-400">
+                              ✕ {selectedUserName} declined this message request.
+                            </div>
+                          ) : !permissionCheck.allowed ? (
+                            <div className="rounded-xl border border-white/12 bg-black/65 px-3 py-2.5 text-center text-xs font-bold text-zinc-300">
+                              🔒 {permissionCheck.reason}
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex items-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setShowEmojiPicker((v) => !v)}
+                                  title="Open Safe Emoji Picker"
+                                  className={`h-11 w-11 rounded-full border flex items-center justify-center text-lg cursor-pointer shrink-0 transition ${
+                                    showEmojiPicker
+                                      ? "border-cyan-400 bg-cyan-950/70"
+                                      : "border-white/20 bg-black/75 hover:bg-white/15"
+                                  }`}
+                                >
+                                  😊
+                                </button>
+                                <textarea
+                                  ref={composerRef}
+                                  rows={1}
+                                  maxLength={MAX_CHAT_MESSAGE_LENGTH}
+                                  value={draftText}
+                                  onPaste={handleComposerPaste}
+                                  onDrop={handleComposerDrop}
+                                  onChange={(e) => {
+                                    setDraftText(e.target.value);
+                                    if (composerError) setComposerError(null);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && !e.shiftKey) {
+                                      e.preventDefault();
+                                      void handleSendText();
+                                    }
+                                  }}
+                                  placeholder={
+                                    activeHandshake.status === "none" &&
+                                    !myBuddiesSet.has(selectedUserId)
+                                      ? `Send first message request to ${selectedUserName}...`
+                                      : `Aa — Message ${selectedUserName}...`
+                                  }
+                                  className="flex-1 min-w-0 max-h-28 min-h-[44px] resize-none rounded-3xl border border-white/20 bg-black/85 px-4 py-2.5 text-base font-semibold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                                />
+                                {draftText.trim() ? (
+                                  <button
+                                    type="submit"
+                                    disabled={sending}
+                                    className="h-11 px-4 sm:px-5 rounded-full bg-gradient-to-r from-red-600 to-rose-600 hover:brightness-110 text-xs sm:text-sm font-black text-white shadow-lg cursor-pointer shrink-0 disabled:opacity-45 transition"
+                                  >
+                                    {sending ? "..." : "Send"}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={sending}
+                                    onClick={() => void handleSendText("👍")}
+                                    title="Send quick Thumbs Up"
+                                    className="h-11 w-11 rounded-full bg-gradient-to-r from-cyan-600 to-blue-600 hover:brightness-110 text-lg flex items-center justify-center shadow-lg cursor-pointer shrink-0 disabled:opacity-45 transition"
+                                  >
+                                    👍
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex items-center justify-between text-[10px] text-zinc-400 px-1">
+                                <span>🛡️ Text &amp; Safe Emojis Only • No Links, Phones, or Media Uploads</span>
+                                <span
+                                  className={
+                                    draftText.length > MAX_CHAT_MESSAGE_LENGTH - 50
+                                      ? "text-amber-300 font-black"
+                                      : ""
+                                  }
+                                >
+                                  {draftText.length} / {MAX_CHAT_MESSAGE_LENGTH}
+                                </span>
+                              </div>
+                            </>
+                          )}
+                        </form>
+                      </>
+                    )}
                   </>
                 )}
               </section>
@@ -2013,144 +2325,43 @@ export function UserChatModal({
           )}
         </div>
 
-        {/* CLICKABLE MEMBER PROFILE SHEET (Add Friend + Movie Night Invite + Block/Report) */}
-        {viewedProfile && (
-          <div
-            className="absolute inset-0 z-40 bg-black/82 backdrop-blur-md flex items-center justify-center p-4"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setViewingProfileId(null);
+        {/* FULL GRUNGE-NEON FACEBOOK-STYLE PUBLIC PROFILE PAGE OVERLAY */}
+        {viewingProfile && (
+          <MemberProfileView
+            profile={viewingProfile}
+            isOwnProfile={viewingProfile.userId === me.userId}
+            isFriend={myBuddiesSet.has(viewingProfile.userId)}
+            myIdentity={me}
+            friendProfiles={viewedProfileFriends}
+            onClose={() => setViewingProfile(null)}
+            onStartMessage={(prof) =>
+              openConversation(prof.userId, prof.displayName, prof.mascot, null)
+            }
+            onToggleFriend={(prof) => void handleBuddyToggle(prof.userId, prof.displayName)}
+            onSendMovieInvite={(prof, movieTitle) =>
+              handleSendMovieInviteFromProfile(prof, movieTitle)
+            }
+            onReportUser={(prof) => {
+              setViewingProfile(null);
+              setReportTarget({
+                userId: prof.userId,
+                userName: prof.displayName,
+              });
             }}
-          >
-            <div className="rabtv-msg-sheet w-full max-w-md rounded-3xl border border-white/20 bg-zinc-950 p-5 sm:p-6 space-y-4 shadow-2xl max-h-[90%] overflow-y-auto">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="relative shrink-0">
-                    <MascotAvatar mascot={viewedProfile.mascot} size="lg" rounded="full" />
-                    {isRecentlyActive(viewedProfile.lastActiveAt) && (
-                      <span className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full bg-emerald-400 ring-2 ring-zinc-950" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="text-base font-black text-white truncate">
-                      {viewedProfile.displayName}
-                    </h3>
-                    <p className="text-[11px] text-zinc-400">
-                      {isRecentlyActive(viewedProfile.lastActiveAt)
-                        ? "🟢 Active now"
-                        : `Last seen ${formatShortTime(viewedProfile.lastActiveAt)}`}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setViewingProfileId(null)}
-                  className="rounded-xl bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-
-              {(viewedProfile.bio || viewedProfile.watchLaterNote) && (
-                <div className="rounded-2xl border border-white/10 bg-black/65 p-3 space-y-1.5 text-xs">
-                  {viewedProfile.bio && (
-                    <p className="text-zinc-200 leading-relaxed">{viewedProfile.bio}</p>
-                  )}
-                  {viewedProfile.watchLaterNote && (
-                    <p className="text-amber-300 font-bold">
-                      🍿 Wants to watch later: {viewedProfile.watchLaterNote}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {/* Primary Friend & Chat Actions */}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleBuddyToggle(viewedProfile.userId, viewedProfile.displayName)
-                  }
-                  className={`h-11 rounded-2xl border text-xs font-black cursor-pointer transition ${
-                    myBuddiesSet.has(viewedProfile.userId)
-                      ? "border-amber-400/70 bg-amber-500/20 text-amber-300"
-                      : "border-cyan-400/60 bg-cyan-950/60 hover:bg-cyan-600 text-white"
-                  }`}
-                >
-                  {myBuddiesSet.has(viewedProfile.userId)
-                    ? "★ Watch Buddy Friend"
-                    : "⭐ Add Friend"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    openConversation(
-                      viewedProfile.userId,
-                      viewedProfile.displayName,
-                      viewedProfile.mascot,
-                      null
-                    )
-                  }
-                  className="h-11 rounded-2xl bg-gradient-to-r from-red-600 to-rose-600 hover:brightness-110 text-xs font-black text-white cursor-pointer transition"
-                >
-                  💬 Message
-                </button>
-              </div>
-
-              {/* Watch Movies Later Quick Invite */}
-              <div className="rounded-2xl border border-white/12 bg-black/60 p-3 space-y-2">
-                <p className="text-[11px] font-black uppercase tracking-wider text-amber-300">
-                  🍿 Invite to Watch a Movie Later
-                </p>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    maxLength={80}
-                    value={inviteMovieTitle}
-                    onChange={(e) => setInviteMovieTitle(e.target.value)}
-                    placeholder="Movie or show title..."
-                    className="flex-1 min-w-0 h-10 rounded-xl border border-white/20 bg-black/85 px-3 text-base font-bold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-400"
-                  />
-                  <button
-                    type="button"
-                    disabled={inviteSending || !inviteMovieTitle.trim()}
-                    onClick={() => void handleSendMovieInvite(viewedProfile)}
-                    className="h-10 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black cursor-pointer shrink-0 disabled:opacity-45"
-                  >
-                    {inviteSending ? "..." : "Invite"}
-                  </button>
-                </div>
-              </div>
-
-              {/* Instant Safety Controls */}
-              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/10">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setViewingProfileId(null);
-                    setReportTarget({
-                      userId: viewedProfile.userId,
-                      userName: viewedProfile.displayName,
-                    });
-                  }}
-                  className="h-10 rounded-xl border border-amber-400/45 bg-amber-950/50 hover:bg-amber-600 text-xs font-black text-amber-200 hover:text-white cursor-pointer"
-                >
-                  🚩 Report User
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleImmediateBlock(
-                      viewedProfile.userId,
-                      viewedProfile.displayName
-                    )
-                  }
-                  className="h-10 rounded-xl border border-red-400/60 bg-red-600/90 hover:bg-red-500 text-xs font-black text-white cursor-pointer"
-                >
-                  🚫 Block Now
-                </button>
-              </div>
-            </div>
-          </div>
+            onBlockUser={(prof) => void handleImmediateBlock(prof.userId, prof.displayName)}
+            onOpenOtherProfile={(other) => setViewingProfile(other)}
+            onProfileSaved={(updated) => {
+              setViewingProfile(updated);
+              setProfilesById((prev) => ({ ...prev, [updated.userId]: updated }));
+              setServerMembers((prev) => {
+                const idx = prev.findIndex((p) => p.userId === updated.userId);
+                if (idx === -1) return [updated, ...prev];
+                const copy = [...prev];
+                copy[idx] = updated;
+                return copy;
+              });
+            }}
+          />
         )}
 
         {/* INSTANT HARASSMENT REPORT & BLOCK MODAL SHEET */}
