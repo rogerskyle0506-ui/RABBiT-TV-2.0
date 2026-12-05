@@ -54,6 +54,7 @@ import {
 import { usePlaybackKeepAlive } from "@/lib/playback-keepalive";
 import { bgAudio } from "@/lib/background-audio";
 import { initAdBlockerGlobalInterceptors } from "@/lib/adblocker";
+import { getPlatformCapabilities } from "@/lib/platform-runtime";
 import {
   ADMIN_STORE_UPDATED_EVENT,
   getCachedSourcesManifest,
@@ -77,7 +78,7 @@ const MEMORY_CACHE_MAX_ENTRIES = 32;
 
 const FETCH_TIMEOUT_MS = 8000;
 const PLAYER_SERVER_STORAGE_KEY = "rabtv_preferred_cinema_stream_v4";
-const STRICT_IFRAME_LOCK_STORAGE_KEY = "rabtv_strict_iframe_lock_v1";
+const STRICT_IFRAME_LOCK_STORAGE_KEY = "rabtv_strict_iframe_lock_v2";
 const SILENT_PROBE_TIMEOUT_MS = 2800;
 const SILENT_IFRAME_TIMEOUT_MS = 5600;
 const CURTAIN_SETTLE_MS = 350;
@@ -246,10 +247,16 @@ function getSavedCinemaStream(): CinemaStreamId {
 
 function getSavedStrictIframeLock(): boolean {
   if (typeof window === "undefined") return false;
+  const isWeb = getPlatformCapabilities().isWeb;
   try {
-    return localStorage.getItem(STRICT_IFRAME_LOCK_STORAGE_KEY) === "1";
+    const saved = localStorage.getItem(STRICT_IFRAME_LOCK_STORAGE_KEY);
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+    // Default ON for ALL Web browsers (blocks 100% of popups, new tabs & top-page redirects!)
+    // On Native Android APK, MainActivity.java native firewall already blocks redirects & popups.
+    return isWeb;
   } catch {
-    return false;
+    return isWeb;
   }
 }
 
@@ -1435,7 +1442,26 @@ export function PlayerPage() {
 
     const cleanup = initAdBlockerGlobalInterceptors();
 
+    // Extra Web safety net: if an ad tries a full-page redirect while on /player,
+    // browser asks confirmation instead of hijacking the tab away from RABBiT TV!
+    const isWeb = getPlatformCapabilities().isWeb;
+    const handleBeforeUnload = (ev: BeforeUnloadEvent) => {
+      if (!isWeb) return;
+      // Only guard unexpected external escapes when document has focus/player active
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl.tagName === "IFRAME") {
+        ev.preventDefault();
+        ev.returnValue = "";
+      }
+    };
+    if (isWeb) {
+      window.addEventListener("beforeunload", handleBeforeUnload);
+    }
+
     return () => {
+      if (isWeb) {
+        window.removeEventListener("beforeunload", handleBeforeUnload);
+      }
       shieldObserver.disconnect();
       cleanup();
     };
@@ -3200,7 +3226,7 @@ export function PlayerPage() {
             {...(strictIframeLock
               ? {
                   sandbox:
-                    "allow-scripts allow-same-origin allow-forms allow-presentation allow-fullscreen",
+                    "allow-scripts allow-same-origin allow-forms allow-presentation",
                 }
               : {})}
             onLoad={() => {
@@ -3220,7 +3246,7 @@ export function PlayerPage() {
                 silentHealStream();
               }
             }}
-            className="relative z-10 h-full w-full rounded-xl sm:rounded-2xl border-0 bg-black"
+            className="rabtv-cinema-iframe rabtv-vidsrc-protected relative z-10 h-full w-full rounded-xl sm:rounded-2xl border-0 bg-black"
             allowFullScreen
             allow="autoplay; encrypted-media; picture-in-picture; accelerometer; gyroscope; fullscreen"
           ></iframe>
