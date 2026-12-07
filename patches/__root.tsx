@@ -129,6 +129,15 @@ import {
 } from "@/lib/device-vault";
 import { syncTmdbCatalogToDevice } from "@/lib/tmdb-catalog-sync";
 import {
+  initDeviceCastController,
+  triggerDeviceCastPicker,
+  stopCastMode,
+  dismissCastHelperModal,
+  getCastState,
+  CAST_STATE_UPDATED_EVENT,
+  type DeviceCastState,
+} from "@/lib/device-cast";
+import {
   ADMIN_STORE_UPDATED_EVENT,
   getCachedBrandingConfig,
   refreshRemoteRuntimeConfig,
@@ -1472,6 +1481,7 @@ function RootComponent() {
   const [showQuickLangMenu, setShowQuickLangMenu] = useState(false);
   const [showStoragePrompt, setShowStoragePrompt] = useState(false);
   const [storagePromptBusy, setStoragePromptBusy] = useState(false);
+  const [castState, setCastState] = useState<DeviceCastState>(() => getCastState());
   const [underageRemovalNotice, setUnderageRemovalNotice] = useState<number | null>(null);
   const [trialReplyAlert, setTrialReplyAlert] = useState<{ text: string; hasKey: boolean } | null>(null);
   const [adminStartupCatchup, setAdminStartupCatchup] = useState<{
@@ -1598,6 +1608,17 @@ function RootComponent() {
     return () => {
       window.removeEventListener(APP_LANGUAGE_UPDATED_EVENT, onLang);
       teardown();
+    };
+  }, []);
+
+  // Universal Device Cast Controller (Samsung Smart View, Android Cast, AirPlay, Chrome Cast + Landscape Mode)
+  useEffect(() => {
+    const teardownCast = initDeviceCastController();
+    const onCastChange = () => setCastState(getCastState());
+    window.addEventListener(CAST_STATE_UPDATED_EVENT, onCastChange);
+    return () => {
+      window.removeEventListener(CAST_STATE_UPDATED_EVENT, onCastChange);
+      teardownCast();
     };
   }, []);
 
@@ -2566,6 +2587,33 @@ function RootComponent() {
                       </span>
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() => void triggerDeviceCastPicker()}
+                      aria-label={castState.active ? "Casting Active — Tap to Manage" : "Cast to TV"}
+                      title={
+                        castState.active
+                          ? `Casting in Landscape Mode${castState.displayName ? ` (${castState.displayName})` : ""}`
+                          : "Cast RABBiT TV to your TV (Smart View / AirPlay / Chromecast)"
+                      }
+                      className={`h-9 w-9 sm:h-10 sm:w-auto sm:px-3 shrink-0 rounded-full border flex items-center justify-center gap-1.5 text-xs font-black transition hover:scale-105 active:scale-95 cursor-pointer shadow-lg ${
+                        castState.active
+                          ? "bg-emerald-600/90 border-emerald-300 text-white shadow-[0_0_16px_rgba(16,185,129,0.55)]"
+                          : "bg-black/75 hover:bg-black/95 border-white/25 text-zinc-100"
+                      }`}
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        className="h-4 w-4 shrink-0 fill-current"
+                        aria-hidden="true"
+                      >
+                        <path d="M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z" />
+                      </svg>
+                      <span className="hidden sm:inline">
+                        {castState.active ? "Casting" : "Cast"}
+                      </span>
+                    </button>
+
                     {showCornerClock && cornerClockText && !isPlayerRoute && (
                       <span
                         data-tour="corner-clock"
@@ -2984,6 +3032,56 @@ function RootComponent() {
                 </button>
               </div>
             )}
+
+          {/* UNIVERSAL CAST HELPER MODAL (iPhone AirPlay / Android Quick Settings / Desktop Chrome Cast + Landscape TV Mode) */}
+          {castState.helperModalOpen && (
+            <div className="rabtv-vidsrc-protected fixed inset-0 z-[158500] flex items-center justify-center bg-black/85 p-4 backdrop-blur-md">
+              <div className="max-w-md w-full rounded-3xl border-2 border-emerald-400/75 bg-zinc-950 p-6 text-left space-y-4 shadow-2xl">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base sm:text-lg font-black text-emerald-300">
+                    {castState.helperTitle || "📺 Cast RABBiT TV to Your TV"}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => dismissCastHelperModal()}
+                    aria-label="Close cast guide"
+                    className="h-8 w-8 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-black text-white cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <ol className="space-y-2 text-xs text-zinc-200 list-decimal list-inside leading-relaxed">
+                  {castState.helperSteps.map((step, i) => (
+                    <li key={i} className="rounded-xl border border-white/10 bg-black/70 px-3 py-2">
+                      {step}
+                    </li>
+                  ))}
+                </ol>
+
+                <p className="text-[11px] text-emerald-200/90 bg-emerald-950/50 border border-emerald-400/35 rounded-xl px-3 py-2">
+                  ✓ <strong>Widescreen Landscape Cast Mode is ON</strong> — browsing stays in full TV landscape layout and fullscreen video fills 100% of your TV screen!
+                </p>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => dismissCastHelperModal()}
+                    className="h-10 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 text-xs font-black text-white cursor-pointer"
+                  >
+                    ✓ Keep Casting
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void stopCastMode()}
+                    className="h-10 rounded-xl border border-red-400/50 bg-red-950/75 hover:bg-red-800 text-xs font-black text-red-100 cursor-pointer"
+                  >
+                    Stop Cast Mode
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* NATIVE ANDROID FILE & STORAGE PERMISSION PROMPT (Saves TMDB Catalogs, Chats & Settings to Phone) */}
           {showStoragePrompt && (
