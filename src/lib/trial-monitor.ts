@@ -56,12 +56,35 @@ export const TRIAL_REVOKED_EVENT = "rabtv_trial_revoked";
 export type TrialAnomalySeverity = "critical" | "suspicious" | "watch";
 
 export type TrialAnomalyCode =
+  | "duplicate_android_id"
   | "duplicate_device_id"
   | "duplicate_hw_fingerprint"
   | "same_identity_similar_device"
   | "same_name_and_age"
   | "clock_tamper"
   | "rapid_burst_same_hardware";
+
+export interface DeviceHardwareProfile {
+  androidIdHash: string;
+  manufacturer: string;
+  brand: string;
+  model: string;
+  device: string;
+  hardware: string;
+  board: string;
+  osVersion: string;
+  sdkInt: number;
+  abi: string;
+  gpu: string;
+  screen: string;
+  cpuCores: number;
+  ramGB: number;
+  timezone: string;
+  language: string;
+  platform: string;
+  signature: string;
+  source: "android_apk" | "web";
+}
 
 export interface TrialAnomalyFlag {
   code: TrialAnomalyCode;
@@ -85,8 +108,10 @@ export interface NormalizedTrialRecord {
   name: string;
   age: number;
   deviceId: string;
+  androidIdHash?: string;
   hwFingerprint: string;
   deviceSignature: string;
+  deviceProfile?: Partial<DeviceHardwareProfile>;
   appVersion: string;
   claimedAt: string;
   claimedAtMs: number;
@@ -197,10 +222,147 @@ export function buildLocalDeviceSignature(): string {
   }
 }
 
+let cachedHwProfile: DeviceHardwareProfile | null = null;
+
+/**
+ * Collects full device hardware specs on BOTH Native Android APK and Web:
+ * - On Android APK: calls `RabbitUpdater.getDeviceHardwareIdentity()` to get
+ *   a SHA-256 hash of `Settings.Secure.ANDROID_ID` (persists across uninstall &
+ *   reinstall!) plus Manufacturer, Model, Board, Hardware, Android OS & ABI.
+ * - On All Platforms: captures WebGL GPU, Screen resolution & DPR, CPU cores,
+ *   Device RAM, Timezone & Language.
+ */
+export async function collectFullDeviceHardwareProfile(): Promise<DeviceHardwareProfile> {
+  if (cachedHwProfile) return cachedHwProfile;
+
+  let gpu = "unknown";
+  let screen = "";
+  let cpuCores = 0;
+  let ramGB = 0;
+  let timezone = "";
+  let language = "";
+  let platform = "";
+
+  if (typeof window !== "undefined" && typeof navigator !== "undefined") {
+    try {
+      const canvas = document.createElement("canvas");
+      const gl =
+        (canvas.getContext("webgl") as WebGLRenderingContext | null) ||
+        (canvas.getContext("experimental-webgl") as WebGLRenderingContext | null);
+      if (gl) {
+        const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+        if (dbg) {
+          const vendor = String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || "").trim();
+          const renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "").trim();
+          if (vendor || renderer) gpu = `${vendor}|${renderer}`.slice(0, 90);
+        }
+      }
+    } catch {
+      // ignore WebGL restrictions
+    }
+
+    const sw = window.screen?.width || 0;
+    const sh = window.screen?.height || 0;
+    const dpr = Math.round((window.devicePixelRatio || 1) * 100) / 100;
+    screen = sw && sh ? `${Math.min(sw, sh)}x${Math.max(sw, sh)}@${dpr}x` : "";
+    cpuCores = Number(navigator.hardwareConcurrency) || 0;
+    ramGB = Number((navigator as any).deviceMemory) || 0;
+    try {
+      timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch {
+      timezone = "";
+    }
+    language = navigator.language || "";
+    platform = navigator.platform || "";
+  }
+
+  let androidIdHash = "";
+  let manufacturer = "";
+  let brand = "";
+  let model = "";
+  let device = "";
+  let hardware = "";
+  let board = "";
+  let osVersion = "";
+  let sdkInt = 0;
+  let abi = "";
+  let nativeSig = "";
+  let source: "android_apk" | "web" = "web";
+
+  if (typeof window !== "undefined") {
+    const plugin = (window as any).Capacitor?.Plugins?.RabbitUpdater;
+    if (plugin && typeof plugin.getDeviceHardwareIdentity === "function") {
+      try {
+        const hw = await plugin.getDeviceHardwareIdentity();
+        if (hw && typeof hw === "object") {
+          source = "android_apk";
+          androidIdHash = String(hw.androidIdHash || "").trim().slice(0, 64);
+          manufacturer = String(hw.manufacturer || "").trim().slice(0, 40);
+          brand = String(hw.brand || "").trim().slice(0, 40);
+          model = String(hw.model || "").trim().slice(0, 48);
+          device = String(hw.device || "").trim().slice(0, 40);
+          hardware = String(hw.hardware || "").trim().slice(0, 40);
+          board = String(hw.board || "").trim().slice(0, 40);
+          osVersion = String(hw.osVersion || "").trim().slice(0, 20);
+          sdkInt = Number(hw.sdkInt) || 0;
+          abi = String(hw.abi || "").trim().slice(0, 24);
+          nativeSig = String(hw.signature || "").trim();
+        }
+      } catch {
+        // non-fatal fallback to browser signals
+      }
+    }
+  }
+
+  const baseSignature = nativeSig || buildLocalDeviceSignature();
+  const fullSignature = [
+    baseSignature,
+    screen,
+    cpuCores ? `${cpuCores}c` : "",
+    ramGB ? `${ramGB}GB` : "",
+  ]
+    .filter(Boolean)
+    .join(" • ")
+    .slice(0, 120);
+
+  cachedHwProfile = {
+    androidIdHash,
+    manufacturer,
+    brand,
+    model,
+    device,
+    hardware,
+    board,
+    osVersion,
+    sdkInt,
+    abi,
+    gpu,
+    screen,
+    cpuCores,
+    ramGB,
+    timezone,
+    language,
+    platform,
+    signature: fullSignature || "Unknown Device",
+    source,
+  };
+  return cachedHwProfile;
+}
+
 /**
  * Deterministic SHA-256 hardware fingerprint for retroactive check-ins.
+ * On Android APK, anchors directly on `Settings.Secure.ANDROID_ID` hash so
+ * uninstall/reinstall or language changes NEVER produce a fresh fingerprint!
  */
 export async function computeMonitorHwFingerprint(): Promise<string> {
+  const hw = await collectFullDeviceHardwareProfile();
+  if (hw.androidIdHash) {
+    return hw.androidIdHash.slice(0, 32);
+  }
+  return computeFallbackBrowserFp();
+}
+
+async function computeFallbackBrowserFp(): Promise<string> {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
     return "";
   }
@@ -272,8 +434,10 @@ function normalizeRawTrialEntry(
   let name = "";
   let age = 0;
   let deviceId = "";
+  let androidIdHash = "";
   let hwFingerprint = "";
   let deviceSignature = "";
+  let deviceProfile: Partial<DeviceHardwareProfile> | undefined;
   let appVersion = "";
   let claimedAtMs = 0;
   let expiresAtMs = 0;
@@ -306,6 +470,13 @@ function normalizeRawTrialEntry(
       String(raw.deviceId || raw.device_id || raw.devId || ""),
       64
     );
+    androidIdHash = sanitizeChatText(
+      String(raw.androidIdHash || raw.android_id_hash || raw.deviceProfile?.androidIdHash || ""),
+      64
+    );
+    if (raw.deviceProfile && typeof raw.deviceProfile === "object") {
+      deviceProfile = raw.deviceProfile as Partial<DeviceHardwareProfile>;
+    }
     hwFingerprint = sanitizeChatText(
       String(
         raw.hwFingerprint ||
@@ -467,8 +638,10 @@ function normalizeRawTrialEntry(
     name,
     age,
     deviceId,
+    androidIdHash: androidIdHash || undefined,
     hwFingerprint,
     deviceSignature: deviceSignature || "Unknown Device",
+    deviceProfile,
     appVersion: appVersion || "Pre-Update",
     claimedAt: claimedAtMs > 0 ? new Date(claimedAtMs).toISOString() : "",
     claimedAtMs,
@@ -501,11 +674,18 @@ export function analyzeTrialAnomalies(
   records: NormalizedTrialRecord[],
   serverTimeMs: number
 ): NormalizedTrialRecord[] {
+  const byAndroidId = new Map<string, NormalizedTrialRecord[]>();
   const byDeviceId = new Map<string, NormalizedTrialRecord[]>();
   const byHwFp = new Map<string, NormalizedTrialRecord[]>();
   const byNameAge = new Map<string, NormalizedTrialRecord[]>();
 
   for (const r of records) {
+    const aid = (r.androidIdHash || "").trim().toLowerCase();
+    if (aid && aid.length >= 12) {
+      const arr = byAndroidId.get(aid) || [];
+      arr.push(r);
+      byAndroidId.set(aid, arr);
+    }
     const dev = r.deviceId.trim().toLowerCase();
     if (dev && dev.length >= 4) {
       const arr = byDeviceId.get(dev) || [];
@@ -538,6 +718,20 @@ export function analyzeTrialAnomalies(
 
   for (const r of records) {
     const flags: TrialAnomalyFlag[] = [];
+
+    // 0. CRITICAL: Same Permanent Android Hardware ID across multiple trials (Uninstall/Reinstall Bypass!)
+    const aidKey = (r.androidIdHash || "").trim().toLowerCase();
+    const aidGroup = aidKey ? byAndroidId.get(aidKey) || [] : [];
+    if (aidGroup.length > 1) {
+      const others = aidGroup.filter((x) => x.recordId !== r.recordId);
+      flags.push({
+        code: "duplicate_android_id",
+        severity: "critical",
+        title: `🚨 SAME ANDROID HARDWARE ID (${aidGroup.length}× Trials)`,
+        detail: `Permanent Android Hardware ID (${aidKey.slice(0, 12)}) was reused across ${aidGroup.length} trials (${others.map((o) => `${o.name} (${o.age})`).join(", ")}). Definite uninstall/reinstall attempt.`,
+        relatedRecordIds: others.map((o) => o.recordId),
+      });
+    }
 
     // 1. CRITICAL: Same Device ID activated more than once
     const devKey = r.deviceId.trim().toLowerCase();
@@ -859,8 +1053,10 @@ export async function syncActiveTrialTelemetry(): Promise<{
   const trialStartMs =
     Number(localStorage.getItem("rabtv_trial_start_timestamp") || 0) ||
     Date.now();
+  const hwProfile = await collectFullDeviceHardwareProfile();
   const hwFingerprint = await computeMonitorHwFingerprint();
-  const deviceSignature = buildLocalDeviceSignature();
+  const deviceSignature = hwProfile.signature || buildLocalDeviceSignature();
+  const androidIdHash = hwProfile.androidIdHash || "";
 
   return runSerializedGistTransaction(async () => {
     try {
@@ -876,10 +1072,12 @@ export async function syncActiveTrialTelemetry(): Promise<{
         }
         if (entry && typeof entry === "object") {
           const eDev = String(entry.deviceId || entry.device_id || "").trim();
+          const eAid = String(entry.androidIdHash || entry.deviceProfile?.androidIdHash || "").trim();
           const eFp = String(
             entry.hwFingerprint || entry.fingerprint || entry.fpHash || ""
           ).trim();
           return (
+            (eAid && androidIdHash && eAid === androidIdHash) ||
             (eDev && eDev === deviceId) ||
             (eFp && hwFingerprint && eFp === hwFingerprint)
           );
@@ -916,6 +1114,8 @@ export async function syncActiveTrialTelemetry(): Promise<{
           !prevObj.name ||
           !prevObj.age ||
           !prevObj.deviceSignature ||
+          (androidIdHash && !prevObj.androidIdHash) ||
+          !prevObj.deviceProfile ||
           prevObj.appVersion !== APP_VERSION ||
           Date.now() - lastSeenMs > 6 * 60 * 60 * 1000;
 
@@ -929,8 +1129,10 @@ export async function syncActiveTrialTelemetry(): Promise<{
           name: profileName || prevObj.name,
           age: age || prevObj.age || 0,
           deviceId,
+          androidIdHash: androidIdHash || prevObj.androidIdHash || undefined,
           hwFingerprint: prevObj.hwFingerprint || hwFingerprint,
           deviceSignature,
+          deviceProfile: hwProfile,
           appVersion: APP_VERSION,
           claimedAt: preservedStart,
           expiresAt: preservedExp,
@@ -943,8 +1145,10 @@ export async function syncActiveTrialTelemetry(): Promise<{
           name: profileName,
           age,
           deviceId,
+          androidIdHash: androidIdHash || undefined,
           hwFingerprint,
           deviceSignature,
+          deviceProfile: hwProfile,
           appVersion: APP_VERSION,
           claimedAt: new Date(trialStartMs).toISOString(),
           expiresAt: new Date(trialStartMs + TRIAL_DURATION_MS).toISOString(),
