@@ -1,4 +1,20 @@
 // src/lib/tmdb-scraper.ts
+/**
+ * ============================================================================
+ * RABBiT TV — REGIONAL PRIORITY-FIRST TMDB CATALOG ENGINE (NEVER EMPTY!)
+ * ============================================================================
+ * 3-Tier Priority Cascade for Regional & Language Feeds:
+ *  - Tier 1 (Primary First): Prioritizes movies, TV shows & spoken-language
+ *    media matching the user's active Region / Language (e.g., Russian `ru`,
+ *    British `GB`, Ukrainian `uk`, Spanish `es`, German `DE`, etc.) with
+ *    localized TMDB metadata & matching `watch_region`.
+ *  - Tier 2 (Secondary Language Backfill): Whenever Tier 1 runs low on a niche
+ *    genre or deeper page, seamlessly backfills from the user's secondary OS
+ *    language (defaulting to English) so primary titles ALWAYS appear FIRST.
+ *  - Tier 3 (Global Popular Safety Net): Guarantees zero empty catalogs even
+ *    on rare combinations (e.g., niche genre + regional streaming provider).
+ */
+
 import {
   getOptimalTmdbImageWidth,
   getSavedUserAge,
@@ -13,6 +29,14 @@ import {
   getCachedTmdbCatalogSnapshot,
   syncTmdbCatalogToDevice,
 } from "./tmdb-catalog-sync";
+import {
+  getActiveRegionProfile,
+  getActiveTmdbLanguage,
+  getRegionProfileForGlobalFeed,
+  getSecondaryFallbackLanguage,
+  REGION_PROFILE_UPDATED_EVENT,
+  type LocaleRegionProfile,
+} from "./auto-translate";
 
 export type MediaItem = {
   id: string;
@@ -27,6 +51,7 @@ export type MediaItem = {
   releaseDate?: string;
   genreIds?: number[];
   certification?: string;
+  regionTier?: "primary" | "secondary" | "global";
 };
 
 export type ScrapeResult = {
@@ -43,11 +68,12 @@ const TMDB_API_KEY =
 
 const TMDB_BASE_URL = "https://api.themoviedb.org/3/";
 // Uses rabtv_cache_ prefix so settings.ts purgeOldTmdbCaches() automatically cleans it
-const STORAGE_PREFIX = "rabtv_cache_catalog_v20_";
+const STORAGE_PREFIX = "rabtv_cache_catalog_v21_";
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6-hour freshness window
-const FETCH_TIMEOUT_MS = 8000; // Prevent UI hangs on slow TV Wi-Fi
+const FETCH_TIMEOUT_MS = 8500; // Prevent UI hangs on slow TV Wi-Fi
 const ITEMS_PER_PAGE = 20;
 const MAX_CACHED_ITEMS_PER_KEY = 100;
+const MAX_MEMORY_CACHE_KEYS = 48;
 
 interface CachedCatalogEntry {
   items: MediaItem[];
@@ -57,11 +83,28 @@ interface CachedCatalogEntry {
   cachedAt: number;
 }
 
-// Fast in-memory session cache (avoids repeated JSON.parse on 1-2GB sticks)
+// Bounded LRU in-memory session cache (protects 1-2GB sticks from RAM creep)
 const memoryCatalogCache = new Map<string, CachedCatalogEntry>();
 
+function setMemoryCacheBounded(key: string, entry: CachedCatalogEntry): void {
+  if (memoryCatalogCache.has(key)) {
+    memoryCatalogCache.delete(key);
+  } else if (memoryCatalogCache.size >= MAX_MEMORY_CACHE_KEYS) {
+    const oldest = memoryCatalogCache.keys().next().value;
+    if (oldest !== undefined) memoryCatalogCache.delete(oldest);
+  }
+  memoryCatalogCache.set(key, entry);
+}
+
+// Clear in-memory catalog immediately whenever user switches Region / Global Feed
+if (typeof window !== "undefined") {
+  const clearMem = () => memoryCatalogCache.clear();
+  window.addEventListener("rabtv_global_feed_updated", clearMem);
+  window.addEventListener(REGION_PROFILE_UPDATED_EVENT, clearMem);
+}
+
 let lastRequestTimestamp = 0;
-const MIN_REQUEST_INTERVAL_MS = 180;
+const MIN_REQUEST_INTERVAL_MS = 160;
 
 async function throttleRequest() {
   const now = Date.now();
@@ -116,7 +159,6 @@ interface GenreQuerySpec {
   requireAdultAge?: boolean;
 }
 
-// Complete mapping for all 29 categories in index.tsx (Movie + TV ID accurate)
 const GENRE_SPECS: Record<string, GenreQuerySpec> = {
   action: { movieGenres: "28", tvGenres: "10759" },
   adult: {
@@ -187,7 +229,6 @@ const GENRE_SPECS: Record<string, GenreQuerySpec> = {
   western: { movieGenres: "37", tvGenres: "37" },
 };
 
-// Official TMDB Watch Provider IDs for Canada (watch_region=CA)
 const providerIdMap: Record<string, string> = {
   Netflix: "8",
   Prime: "119",
@@ -205,7 +246,8 @@ function getGenreName(genreIds: number[]): string {
 function mapTmdbItemToMediaItem(
   item: Record<string, unknown>,
   mediaType: "movie" | "tv",
-  imageWidth: "w342" | "w500"
+  imageWidth: "w342" | "w500",
+  regionTier?: "primary" | "secondary" | "global"
 ): MediaItem | null {
   const title = (item.title || item.name) as string | undefined;
   if (!title) return null;
@@ -252,6 +294,7 @@ function mapTmdbItemToMediaItem(
     releaseDate,
     genreIds,
     certification: item.adult ? "R" : undefined,
+    regionTier,
   };
 }
 
@@ -268,6 +311,9 @@ async function fetchTmdb(
   }
   url.searchParams.set("page", page.toString());
   url.searchParams.set("include_adult", "false");
+  if (!extraParams.language) {
+    url.searchParams.set("language", getActiveTmdbLanguage());
+  }
 
   for (const [key, value] of Object.entries(extraParams)) {
     if (value !== undefined && value !== null && value !== "") {
@@ -298,35 +344,69 @@ async function fetchTmdb(
   }
 }
 
-function buildRegionParams(cleanSubFeed?: string): Record<string, string> {
-  const params: Record<string, string> = {};
-  if (!cleanSubFeed || providerIdMap[cleanSubFeed]) return params;
+interface ResolvedRegionStrategy {
+  activeProfile: LocaleRegionProfile | null;
+  primaryParams: Record<string, string>;
+  secondaryParams: Record<string, string> | null;
+  watchRegion: string;
+  tmdbLocale: string;
+  regionCacheTag: string;
+}
 
-  if (cleanSubFeed === "Russian") {
-    params.with_original_language = "ru";
-  } else if (cleanSubFeed === "English") {
-    params.with_original_language = "en";
-  } else if (cleanSubFeed === "British") {
-    params.with_original_language = "en";
-    params.with_origin_country = "GB";
-  } else if (cleanSubFeed === "Hungarian") {
-    params.with_original_language = "hu";
-  } else if (cleanSubFeed === "German") {
-    params.with_original_language = "de";
-    params.with_origin_country = "DE";
-  } else if (cleanSubFeed === "Arabic / Islamic") {
-    params.with_original_language = "ar";
-  } else if (cleanSubFeed === "Ukrainian") {
-    params.with_original_language = "uk";
-  } else if (
-    cleanSubFeed === "Canada (All)" ||
-    cleanSubFeed === "Ontario / Toronto" ||
-    cleanSubFeed === "Atlantic Canada" ||
-    cleanSubFeed === "Western Canada"
-  ) {
-    params.with_origin_country = "CA";
+/**
+ * Resolves the exact Primary + Secondary Regional Priority strategy for any
+ * sub-feed OR active region profile (even when combined with Netflix/Prime/Disney+!).
+ */
+function resolveRegionStrategy(cleanSubFeed?: string): ResolvedRegionStrategy {
+  const activeProfile = getActiveRegionProfile();
+  const isProviderFeed = Boolean(cleanSubFeed && providerIdMap[cleanSubFeed]);
+
+  // Explicit non-provider regional sub-feed takes priority; if user clicked Netflix/Prime/Disney+,
+  // keep their active regional profile so Russian/British Netflix/Prime/Disney+ titles STILL come first!
+  const feedProfile = !isProviderFeed && cleanSubFeed
+    ? getRegionProfileForGlobalFeed(cleanSubFeed)
+    : null;
+  const effectiveProfile = feedProfile || activeProfile;
+
+  const primaryParams: Record<string, string> = {};
+  let secondaryParams: Record<string, string> | null = null;
+  let watchRegion = "CA";
+  let tmdbLocale = getActiveTmdbLanguage();
+  let regionCacheTag = "global";
+
+  if (!isProviderFeed && cleanSubFeed === "English") {
+    primaryParams.with_original_language = "en";
+    regionCacheTag = "en";
+  } else if (effectiveProfile) {
+    primaryParams.with_original_language = effectiveProfile.originalLanguage;
+    if (effectiveProfile.originCountry) {
+      primaryParams.with_origin_country = effectiveProfile.originCountry;
+    }
+    watchRegion = effectiveProfile.watchRegion || "CA";
+    tmdbLocale = effectiveProfile.tmdbLocale || tmdbLocale;
+    regionCacheTag = effectiveProfile.key;
+
+    // Tier 2 Secondary Backfill:
+    // - For country-pinned English variants (e.g. British GB / Canadian CA / Australian AU),
+    //   Tier 2 widens to all English-language titles (`with_original_language: "en"` without country pin).
+    // - For non-English languages (e.g. Russian `ru`, Ukrainian `uk`, Spanish `es`),
+    //   Tier 2 backfills with the user's secondary OS language (defaulting to English `en`).
+    if (effectiveProfile.originCountry && effectiveProfile.originalLanguage === "en") {
+      secondaryParams = { with_original_language: "en" };
+    } else {
+      const secLang = getSecondaryFallbackLanguage(effectiveProfile.originalLanguage);
+      secondaryParams = { with_original_language: secLang || "en" };
+    }
   }
-  return params;
+
+  return {
+    activeProfile: effectiveProfile,
+    primaryParams,
+    secondaryParams,
+    watchRegion,
+    tmdbLocale,
+    regionCacheTag,
+  };
 }
 
 function readCatalogCache(storageKey: string): CachedCatalogEntry | null {
@@ -346,7 +426,7 @@ function readCatalogCache(storageKey: string): CachedCatalogEntry | null {
       typeof parsed.cachedAt === "number" &&
       Date.now() - parsed.cachedAt < CACHE_TTL_MS
     ) {
-      memoryCatalogCache.set(storageKey, parsed);
+      setMemoryCacheBounded(storageKey, parsed);
       return parsed;
     }
   } catch {
@@ -363,17 +443,14 @@ function writeCatalogCache(
     ...entry,
     items: entry.items.slice(0, MAX_CACHED_ITEMS_PER_KEY),
   };
-  memoryCatalogCache.set(storageKey, capped);
+  setMemoryCacheBounded(storageKey, capped);
 
-  // Persist asynchronously to phone disk vault (`/Documents/RABBiT-TV/tmdb_cache/`)
-  // so catalogs survive app restarts & low-storage localStorage purges!
   void saveTmdbCatalogCache<CachedCatalogEntry>(storageKey, capped, CACHE_TTL_MS);
 
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(storageKey, JSON.stringify(capped));
   } catch {
-    // Quota full on 1-2GB stick: purge stale caches and retry once
     try {
       purgeOldTmdbCaches();
       localStorage.setItem(storageKey, JSON.stringify(capped));
@@ -397,7 +474,7 @@ async function readCatalogCacheWithDisk(
     );
     if (diskEntry && Array.isArray(diskEntry.items) && diskEntry.items.length > 0) {
       if (allowStale || Date.now() - (diskEntry.cachedAt || 0) < CACHE_TTL_MS) {
-        memoryCatalogCache.set(storageKey, diskEntry);
+        setMemoryCacheBounded(storageKey, diskEntry);
         return diskEntry;
       }
     }
@@ -418,23 +495,19 @@ const SNAPSHOT_GENRE_BUCKET_MAP: Record<string, string> = {
   documentary: "genre_documentary",
 };
 
-/**
- * Checks the phone's saved TMDB catalog snapshot (`/Documents/RABBiT-TV/tmdb_cache/catalog_snapshot_v1.json`)
- * BEFORE making any live TMDB API call. When a matching bucket exists, serves it instantly with 0 API calls!
- */
 async function tryServeFromDeviceSnapshot(params: {
   category: string;
   normalizedGenre: string;
   cleanSubFeed?: string;
+  hasActiveRegion: boolean;
   page: number;
   imageWidth: "w342" | "w500";
 }): Promise<ScrapeResult | null> {
-  const { category, normalizedGenre, cleanSubFeed, page, imageWidth } = params;
+  const { category, normalizedGenre, cleanSubFeed, hasActiveRegion, page, imageWidth } = params;
 
-  // Provider (Netflix/Prime/Disney+) or regional language sub-feeds require live filtered queries
-  if (cleanSubFeed || providerIdMap[category]) return null;
+  // Regional profiles & streaming providers require live priority-filtered queries
+  if (cleanSubFeed || hasActiveRegion || providerIdMap[category]) return null;
 
-  // Read fresh snapshot from phone storage (or trigger 1-time shared snapshot pull on page 1)
   let snap = await getCachedTmdbCatalogSnapshot(false);
   if (!snap && page === 1) {
     snap = await syncTmdbCatalogToDevice({ force: false });
@@ -486,7 +559,6 @@ async function tryServeFromDeviceSnapshot(params: {
 
   if (!matchedItems || matchedItems.length === 0) return null;
 
-  // Respect Data Saver w342 image width preference on 1-2GB sticks
   const adjustedItems =
     imageWidth === "w342"
       ? matchedItems.map((it) => ({
@@ -510,6 +582,161 @@ async function tryServeFromDeviceSnapshot(params: {
   };
 }
 
+/**
+ * Unified helper that fetches a single discover batch (interleaving movies & TV
+ * cleanly when both are requested) for a given language/region filter tier.
+ */
+async function fetchDiscoverTierBatch(params: {
+  category: string;
+  apiPage: number;
+  genreSpec?: GenreQuerySpec;
+  providerId?: string;
+  watchRegion: string;
+  tmdbLocale: string;
+  regionParams: Record<string, string>;
+  imageWidth: "w342" | "w500";
+  tier: "primary" | "secondary" | "global";
+  isInTheaters: boolean;
+}): Promise<{ items: MediaItem[]; maxPages: number }> {
+  const {
+    category,
+    apiPage,
+    genreSpec,
+    providerId,
+    watchRegion,
+    tmdbLocale,
+    regionParams,
+    imageWidth,
+    tier,
+    isInTheaters,
+  } = params;
+
+  const isTvTab = category === "Series" || category === "TV Shows";
+  const isMovieTab = category === "Movies";
+
+  if (isInTheaters) {
+    const today = new Date();
+    const pastWindowDays = tier === "primary" ? 90 : 45;
+    const pastDate = new Date(Date.now() - pastWindowDays * 24 * 60 * 60 * 1000);
+    const fmt = (d: Date) => d.toISOString().split("T")[0];
+
+    const theaterParams: Record<string, string> = {
+      sort_by: "popularity.desc",
+      "primary_release_date.gte": fmt(pastDate),
+      "primary_release_date.lte": fmt(today),
+      language: tmdbLocale,
+      ...regionParams,
+    };
+
+    if (genreSpec?.movieGenres) theaterParams.with_genres = genreSpec.movieGenres;
+    if (genreSpec?.movieKeywords) theaterParams.with_keywords = genreSpec.movieKeywords;
+    if (genreSpec?.movieExtra) Object.assign(theaterParams, genreSpec.movieExtra);
+
+    const useDiscover =
+      Boolean(genreSpec) || Object.keys(regionParams).length > 0;
+    const data = await fetchTmdb(
+      useDiscover ? "discover/movie" : "movie/now_playing",
+      apiPage,
+      useDiscover ? theaterParams : { language: tmdbLocale, region: watchRegion }
+    );
+    const results = (data.results as Record<string, unknown>[]) || [];
+    const items: MediaItem[] = [];
+    for (const raw of results) {
+      const m = mapTmdbItemToMediaItem(raw, "movie", imageWidth, tier);
+      if (m) items.push(m);
+    }
+    return { items, maxPages: Math.min((data.total_pages as number) || 1, 50) };
+  }
+
+  const baseParams: Record<string, string> = {
+    sort_by: "popularity.desc",
+    language: tmdbLocale,
+    ...regionParams,
+  };
+
+  if (providerId) {
+    baseParams.with_watch_providers = providerId;
+    baseParams.watch_region = watchRegion;
+    baseParams.with_watch_monetization_types = "flatrate";
+  }
+
+  const shouldFetchMovies = isMovieTab || (!isTvTab && !genreSpec?.preferTvOnly);
+  const shouldFetchTv =
+    isTvTab ||
+    (category === "Home" && !genreSpec?.preferMovieOnly) ||
+    (!isMovieTab && Boolean(genreSpec?.preferTvOnly));
+
+  const fetchPromises: Promise<{
+    type: "movie" | "tv";
+    data: Record<string, unknown>;
+  }>[] = [];
+
+  if (shouldFetchMovies) {
+    const movieParams: Record<string, string> = { ...baseParams };
+    if (genreSpec?.movieGenres) movieParams.with_genres = genreSpec.movieGenres;
+    if (genreSpec?.movieKeywords) movieParams.with_keywords = genreSpec.movieKeywords;
+    if (genreSpec?.movieExtra) Object.assign(movieParams, genreSpec.movieExtra);
+
+    fetchPromises.push(
+      fetchTmdb("discover/movie", apiPage, movieParams).then(async (data) => {
+        const res = (data.results as Record<string, unknown>[]) || [];
+        if (res.length === 0 && movieParams.with_keywords) {
+          delete movieParams.with_keywords;
+          const retry = await fetchTmdb("discover/movie", apiPage, movieParams);
+          return { type: "movie" as const, data: retry };
+        }
+        return { type: "movie" as const, data };
+      })
+    );
+  }
+
+  if (shouldFetchTv) {
+    const tvParams: Record<string, string> = { ...baseParams };
+    if (genreSpec?.tvGenres) tvParams.with_genres = genreSpec.tvGenres;
+    if (genreSpec?.tvKeywords) tvParams.with_keywords = genreSpec.tvKeywords;
+    if (genreSpec?.tvExtra) Object.assign(tvParams, genreSpec.tvExtra);
+
+    fetchPromises.push(
+      fetchTmdb("discover/tv", apiPage, tvParams).then(async (data) => {
+        const res = (data.results as Record<string, unknown>[]) || [];
+        if (res.length === 0 && tvParams.with_keywords) {
+          delete tvParams.with_keywords;
+          const retry = await fetchTmdb("discover/tv", apiPage, tvParams);
+          return { type: "tv" as const, data: retry };
+        }
+        return { type: "tv" as const, data };
+      })
+    );
+  }
+
+  const settled = await Promise.all(fetchPromises);
+  let maxPages = 1;
+  const movieMapped: MediaItem[] = [];
+  const tvMapped: MediaItem[] = [];
+
+  for (const entry of settled) {
+    const tp = (entry.data.total_pages as number) || 1;
+    if (tp > maxPages) maxPages = tp;
+    const results = (entry.data.results as Record<string, unknown>[]) || [];
+    for (const raw of results) {
+      const mapped = mapTmdbItemToMediaItem(raw, entry.type, imageWidth, tier);
+      if (!mapped) continue;
+      if (entry.type === "movie") movieMapped.push(mapped);
+      else tvMapped.push(mapped);
+    }
+  }
+
+  // Interleave Movies & TV Shows cleanly so Home feels balanced in every region/language
+  const interleaved: MediaItem[] = [];
+  const maxLen = Math.max(movieMapped.length, tvMapped.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (movieMapped[i]) interleaved.push(movieMapped[i]);
+    if (tvMapped[i]) interleaved.push(tvMapped[i]);
+  }
+
+  return { items: interleaved, maxPages: Math.min(maxPages, 50) };
+}
+
 export async function scrapeTrendingContent(page = 1): Promise<ScrapeResult> {
   return scrapeCategoryContent("Home", page, "Trending");
 }
@@ -528,7 +755,6 @@ export async function scrapeCategoryContent(
     const genreSpec =
       normalizedGenre !== "trending" ? GENRE_SPECS[normalizedGenre] : undefined;
 
-    // Gate "Adult" category strictly behind age 16+ and unlocked Kids Mode
     if (
       genreSpec?.requireAdultAge &&
       (getKidsModeLocked() || getSavedUserAge() < 16)
@@ -544,8 +770,10 @@ export async function scrapeCategoryContent(
       };
     }
 
+    const regionStrategy = resolveRegionStrategy(cleanSubFeed);
+    const hasRegionFilter = Object.keys(regionStrategy.primaryParams).length > 0;
     const feedKey = cleanSubFeed ? `_${cleanSubFeed}` : "";
-    const storageKey = `${STORAGE_PREFIX}${category}${feedKey}_${normalizedGenre}_${imageWidth}`;
+    const storageKey = `${STORAGE_PREFIX}${category}${feedKey}_${regionStrategy.regionCacheTag}_${normalizedGenre}_${imageWidth}`;
     const requiredItemsCount = page * ITEMS_PER_PAGE;
 
     let catalogItems: MediaItem[] = [];
@@ -553,7 +781,7 @@ export async function scrapeCategoryContent(
     let totalAvailablePages = 50;
     let isFullyLoaded = false;
 
-    // 1. Check Memory + localStorage + Phone Disk Vault (`/Documents/RABBiT-TV/tmdb_cache/`) first
+    // 1. Check Memory + localStorage + Phone Disk Vault first
     const cached = await readCatalogCacheWithDisk(storageKey, false);
     if (cached) {
       catalogItems = [...cached.items];
@@ -562,13 +790,13 @@ export async function scrapeCategoryContent(
       isFullyLoaded = cached.isFullyLoaded || false;
     }
 
-    // 2. If not already cached for this exact page, serve instantly from the downloaded
-    //    on-device TMDB catalog snapshot (0 live TMDB API calls!)
+    // 2. If global default (no region or provider active), serve instantly from device snapshot
     if (catalogItems.length < requiredItemsCount) {
       const snapshotHit = await tryServeFromDeviceSnapshot({
         category,
         normalizedGenre,
         cleanSubFeed,
+        hasActiveRegion: hasRegionFilter,
         page,
         imageWidth,
       });
@@ -578,6 +806,25 @@ export async function scrapeCategoryContent(
     }
 
     const seenIds = new Set(catalogItems.map((i) => i.id));
+    const appendUnique = (incoming: MediaItem[]) => {
+      for (const item of incoming) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          catalogItems.push(item);
+        }
+      }
+    };
+
+    const providerId =
+      providerIdMap[category] ||
+      (cleanSubFeed ? providerIdMap[cleanSubFeed] : undefined);
+    const isInTheaters = category === "In Theaters";
+    const isHomeTrending =
+      category === "Home" &&
+      normalizedGenre === "trending" &&
+      !providerId &&
+      !cleanSubFeed &&
+      !hasRegionFilter;
 
     if (catalogItems.length < requiredItemsCount && !isFullyLoaded) {
       let safetyLoops = 0;
@@ -588,27 +835,15 @@ export async function scrapeCategoryContent(
       ) {
         safetyLoops++;
         const nextApiPage = maxApiPageReached + 1;
-        const batch: MediaItem[] = [];
-
-        const providerId =
-          providerIdMap[category] ||
-          (cleanSubFeed ? providerIdMap[cleanSubFeed] : undefined);
-        const regionParams = buildRegionParams(cleanSubFeed);
-
-        const isTvTab = category === "Series" || category === "TV Shows";
-        const isMovieTab = category === "Movies";
-        const isInTheaters = category === "In Theaters";
-        const isHomeTrending =
-          category === "Home" &&
-          normalizedGenre === "trending" &&
-          !providerId &&
-          !cleanSubFeed;
 
         if (isHomeTrending) {
-          // Pure Home + Trending -> weekly trending movies & TV
           const [movieData, tvData] = await Promise.all([
-            fetchTmdb("trending/movie/week", nextApiPage),
-            fetchTmdb("trending/tv/week", nextApiPage),
+            fetchTmdb("trending/movie/week", nextApiPage, {
+              language: regionStrategy.tmdbLocale,
+            }),
+            fetchTmdb("trending/tv/week", nextApiPage, {
+              language: regionStrategy.tmdbLocale,
+            }),
           ]);
 
           totalAvailablePages = Math.min(
@@ -622,189 +857,121 @@ export async function scrapeCategoryContent(
           const movieResults =
             (movieData.results as Record<string, unknown>[]) || [];
           const tvResults = (tvData.results as Record<string, unknown>[]) || [];
-
-          // Interleave movies and TV shows so Home feels balanced
+          const batch: MediaItem[] = [];
           const maxLen = Math.max(movieResults.length, tvResults.length);
           for (let i = 0; i < maxLen; i++) {
             if (movieResults[i]) {
-              const m = mapTmdbItemToMediaItem(
-                movieResults[i],
-                "movie",
-                imageWidth
-              );
+              const m = mapTmdbItemToMediaItem(movieResults[i], "movie", imageWidth, "global");
               if (m) batch.push(m);
             }
             if (tvResults[i]) {
-              const t = mapTmdbItemToMediaItem(tvResults[i], "tv", imageWidth);
+              const t = mapTmdbItemToMediaItem(tvResults[i], "tv", imageWidth, "global");
               if (t) batch.push(t);
             }
           }
-        } else if (isInTheaters) {
-          // In Theaters: use discover/movie with a 45-day theatrical window when a genre is picked
-          const today = new Date();
-          const past45 = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
-          const fmt = (d: Date) => d.toISOString().split("T")[0];
-
-          const theaterParams: Record<string, string> = {
-            sort_by: "popularity.desc",
-            "primary_release_date.gte": fmt(past45),
-            "primary_release_date.lte": fmt(today),
-            ...regionParams,
-          };
-
-          if (genreSpec?.movieGenres) {
-            theaterParams.with_genres = genreSpec.movieGenres;
+          maxApiPageReached = nextApiPage;
+          appendUnique(batch);
+          if (batch.length === 0 || nextApiPage >= totalAvailablePages) {
+            isFullyLoaded = true;
           }
-          if (genreSpec?.movieKeywords) {
-            theaterParams.with_keywords = genreSpec.movieKeywords;
-          }
-          if (genreSpec?.movieExtra) {
-            Object.assign(theaterParams, genreSpec.movieExtra);
-          }
-
-          const endpoint =
-            genreSpec || cleanSubFeed ? "discover/movie" : "movie/now_playing";
-          const data = await fetchTmdb(
-            endpoint,
-            nextApiPage,
-            endpoint === "discover/movie" ? theaterParams : {}
-          );
-          const results = (data.results as Record<string, unknown>[]) || [];
-          totalAvailablePages = Math.min((data.total_pages as number) || 20, 50);
-
-          results.forEach((item) => {
-            const mapped = mapTmdbItemToMediaItem(item, "movie", imageWidth);
-            if (mapped) batch.push(mapped);
-          });
         } else {
-          // Unified Discover engine for Home+Genre, Movies, TV Shows, Providers & Regions
-          const baseParams: Record<string, string> = {
-            sort_by: "popularity.desc",
-            ...regionParams,
-          };
+          // TIER 1: Primary Region / Spoken Language FIRST (e.g. Russian or British UK)
+          const tier1 = await fetchDiscoverTierBatch({
+            category,
+            apiPage: nextApiPage,
+            genreSpec,
+            providerId,
+            watchRegion: regionStrategy.watchRegion,
+            tmdbLocale: regionStrategy.tmdbLocale,
+            regionParams: regionStrategy.primaryParams,
+            imageWidth,
+            tier: hasRegionFilter ? "primary" : "global",
+            isInTheaters,
+          });
 
-          if (providerId) {
-            baseParams.with_watch_providers = providerId;
-            baseParams.watch_region = "CA";
-            baseParams.with_watch_monetization_types = "flatrate";
-          }
+          totalAvailablePages = Math.max(1, tier1.maxPages);
+          maxApiPageReached = nextApiPage;
+          appendUnique(tier1.items);
 
-          const shouldFetchMovies =
-            isMovieTab ||
-            (!isTvTab && !genreSpec?.preferTvOnly);
-          const shouldFetchTv =
-            isTvTab ||
-            (category === "Home" && !genreSpec?.preferMovieOnly) ||
-            (!isMovieTab && Boolean(genreSpec?.preferTvOnly));
-
-          const fetchPromises: Promise<{
-            type: "movie" | "tv";
-            data: Record<string, unknown>;
-          }>[] = [];
-
-          if (shouldFetchMovies) {
-            const movieParams: Record<string, string> = { ...baseParams };
-            if (genreSpec?.movieGenres) {
-              movieParams.with_genres = genreSpec.movieGenres;
-            }
-            if (genreSpec?.movieKeywords) {
-              movieParams.with_keywords = genreSpec.movieKeywords;
-            }
-            if (genreSpec?.movieExtra) {
-              Object.assign(movieParams, genreSpec.movieExtra);
-            }
-
-            fetchPromises.push(
-              fetchTmdb("discover/movie", nextApiPage, movieParams).then(
-                async (data) => {
-                  const res = (data.results as Record<string, unknown>[]) || [];
-                  // If strict keyword + genre combo returned 0, relax keyword and retry
-                  if (res.length === 0 && movieParams.with_keywords) {
-                    delete movieParams.with_keywords;
-                    const retry = await fetchTmdb(
-                      "discover/movie",
-                      nextApiPage,
-                      movieParams
-                    );
-                    return { type: "movie" as const, data: retry };
-                  }
-                  return { type: "movie" as const, data };
-                }
-              )
-            );
-          }
-
-          if (shouldFetchTv) {
-            const tvParams: Record<string, string> = { ...baseParams };
-            if (genreSpec?.tvGenres) {
-              tvParams.with_genres = genreSpec.tvGenres;
-            }
-            if (genreSpec?.tvKeywords) {
-              tvParams.with_keywords = genreSpec.tvKeywords;
-            }
-            if (genreSpec?.tvExtra) {
-              Object.assign(tvParams, genreSpec.tvExtra);
-            }
-
-            fetchPromises.push(
-              fetchTmdb("discover/tv", nextApiPage, tvParams).then(
-                async (data) => {
-                  const res = (data.results as Record<string, unknown>[]) || [];
-                  if (res.length === 0 && tvParams.with_keywords) {
-                    delete tvParams.with_keywords;
-                    const retry = await fetchTmdb(
-                      "discover/tv",
-                      nextApiPage,
-                      tvParams
-                    );
-                    return { type: "tv" as const, data: retry };
-                  }
-                  return { type: "tv" as const, data };
-                }
-              )
-            );
-          }
-
-          const settled = await Promise.all(fetchPromises);
-          let maxPages = 1;
-          for (const entry of settled) {
-            const tp = (entry.data.total_pages as number) || 1;
-            if (tp > maxPages) maxPages = tp;
-            const results =
-              (entry.data.results as Record<string, unknown>[]) || [];
-            results.forEach((item) => {
-              const mapped = mapTmdbItemToMediaItem(
-                item,
-                entry.type,
-                imageWidth
-              );
-              if (mapped) batch.push(mapped);
-            });
-          }
-          totalAvailablePages = Math.min(maxPages, 50);
-        }
-
-        maxApiPageReached = nextApiPage;
-
-        if (batch.length === 0 || nextApiPage >= totalAvailablePages) {
-          isFullyLoaded = true;
-        }
-
-        for (const item of batch) {
-          if (!seenIds.has(item.id)) {
-            seenIds.add(item.id);
-            catalogItems.push(item);
+          if (tier1.items.length === 0 || nextApiPage >= totalAvailablePages) {
+            isFullyLoaded = true;
           }
         }
       }
 
-      writeCatalogCache(storageKey, {
-        items: catalogItems,
-        maxApiPageReached,
-        totalAvailablePages,
-        isFullyLoaded,
-        cachedAt: Date.now(),
-      });
+      // TIER 2 (NEVER-EMPTY SECONDARY LANGUAGE BACKFILL):
+      // If a Regional/Language catalog ran short for this page (e.g. niche genre in Russian
+      // or British UK, or user scrolled past all available primary-language titles),
+      // seamlessly backfill RIGHT AFTER primary titles using their secondary language (e.g. English)!
+      if (
+        catalogItems.length < requiredItemsCount &&
+        hasRegionFilter &&
+        regionStrategy.secondaryParams
+      ) {
+        const tier2 = await fetchDiscoverTierBatch({
+          category,
+          apiPage: page,
+          genreSpec,
+          providerId,
+          watchRegion: regionStrategy.watchRegion,
+          tmdbLocale: regionStrategy.tmdbLocale,
+          regionParams: regionStrategy.secondaryParams,
+          imageWidth,
+          tier: "secondary",
+          isInTheaters,
+        });
+        appendUnique(tier2.items);
+        if (tier2.items.length > 0) {
+          isFullyLoaded = false;
+          totalAvailablePages = Math.max(totalAvailablePages, tier2.maxPages);
+        }
+      }
+
+      // TIER 3 (GLOBAL SAFETY NET — GUARANTEED ZERO EMPTY CATALOGS):
+      // If even Tier 1 + Tier 2 came up short (e.g. regional provider + rare genre combo),
+      // gracefully relax regional provider/language restriction and backfill popular titles in that genre!
+      if (catalogItems.length < requiredItemsCount) {
+        const tier3 = await fetchDiscoverTierBatch({
+          category,
+          apiPage: page,
+          genreSpec,
+          providerId,
+          watchRegion: "CA",
+          tmdbLocale: regionStrategy.tmdbLocale,
+          regionParams: {},
+          imageWidth,
+          tier: "global",
+          isInTheaters,
+        });
+        appendUnique(tier3.items);
+
+        // Final safeguard if provider itself had 0 matches in a niche genre
+        if (catalogItems.length < Math.min(8, requiredItemsCount) && providerId) {
+          const tier3Broad = await fetchDiscoverTierBatch({
+            category,
+            apiPage: 1,
+            genreSpec,
+            providerId: undefined,
+            watchRegion: "CA",
+            tmdbLocale: regionStrategy.tmdbLocale,
+            regionParams: {},
+            imageWidth,
+            tier: "global",
+            isInTheaters: false,
+          });
+          appendUnique(tier3Broad.items);
+        }
+      }
+
+      if (catalogItems.length > 0) {
+        writeCatalogCache(storageKey, {
+          items: catalogItems,
+          maxApiPageReached,
+          totalAvailablePages,
+          isFullyLoaded,
+          cachedAt: Date.now(),
+        });
+      }
     }
 
     const startIndex = (page - 1) * ITEMS_PER_PAGE;
@@ -816,12 +983,16 @@ export async function scrapeCategoryContent(
       Math.ceil(catalogItems.length / ITEMS_PER_PAGE)
     );
 
+    const activeRegionLabel = regionStrategy.activeProfile
+      ? `${regionStrategy.activeProfile.flag} ${regionStrategy.activeProfile.languageName} First`
+      : cleanSubFeed || "";
+
     return {
       source: "TMDB API",
       items: pageSlice,
       fetchedAt: new Date().toISOString(),
       message: `Loaded ${pageSlice.length} titles for ${category}${
-        cleanSubFeed ? ` (${cleanSubFeed})` : ""
+        activeRegionLabel ? ` (${activeRegionLabel})` : ""
       } / ${genreFilter} (Page ${page}).`,
       page,
       totalPages: isFullyLoaded ? totalPages : Math.max(totalPages, page + 1),
@@ -833,8 +1004,9 @@ export async function scrapeCategoryContent(
       const cleanSubFeed =
         subFeed && subFeed !== "All (Default)" ? subFeed : undefined;
       const normalizedGenre = (genreFilter || "Trending").trim().toLowerCase();
+      const regionStrategy = resolveRegionStrategy(cleanSubFeed);
       const feedKey = cleanSubFeed ? `_${cleanSubFeed}` : "";
-      const fallbackKey = `${STORAGE_PREFIX}${category}${feedKey}_${normalizedGenre}_${imageWidth}`;
+      const fallbackKey = `${STORAGE_PREFIX}${category}${feedKey}_${regionStrategy.regionCacheTag}_${normalizedGenre}_${imageWidth}`;
 
       const stale = await readCatalogCacheWithDisk(fallbackKey, true);
       if (stale && stale.items.length > 0) {
