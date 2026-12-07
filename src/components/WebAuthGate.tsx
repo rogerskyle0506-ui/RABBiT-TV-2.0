@@ -410,11 +410,13 @@ export function WebAuthGate({
 
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener(WEB_AUTH_UPDATED_EVENT, onAuthEvt);
+    window.addEventListener("rabtv_settings_updated", onAuthEvt);
     return () => {
       active = false;
       window.clearInterval(heartbeat);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener(WEB_AUTH_UPDATED_EVENT, onAuthEvt);
+      window.removeEventListener("rabtv_settings_updated", onAuthEvt);
     };
   }, [enforced]);
 
@@ -581,7 +583,10 @@ export function WebAuthGate({
   // AUTHENTICATED WEB VIEW -> App + Zero-Bloat Collapsible Web Browser Power Dock
   // ============================================================================
   if (verified && !checking) {
-    const isTrialSess = session?.accessType === "trial";
+    const localAccess =
+      typeof window !== "undefined" ? localStorage.getItem("rabtv_access_status") : null;
+    const isTrialSess =
+      session?.accessType === "trial" && localAccess !== "permanent";
 
     return (
       <>
