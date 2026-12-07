@@ -1,21 +1,18 @@
 // src/lib/device-cast.ts
 /**
  * ============================================================================
- * RABBiT TV — UNIVERSAL DEVICE CAST & LANDSCAPE TV MODE CONTROLLER
+ * RABBiT TV — UNIVERSAL DEVICE CAST & LANDSCAPE TV MODE CONTROLLER (v2)
  * ============================================================================
- * Attaches directly to each device's native cast services:
- *  - Android APK (Samsung Smart View, Google Cast, Miracast, Wireless Display):
- *      Calls `RabbitUpdater.openNativeCastPicker()`, monitors `DisplayManager`
- *      external TV displays automatically, and locks Landscape Browsing Mode
- *      via `setOrientationMode("landscape")` so browsing feels like a real TV!
- *  - iPhone / iPad (iOS Safari):
- *      Invokes `video.webkitShowPlaybackTargetPicker()` for native Apple AirPlay
- *      when a video is playing, or guides 1-tap Control Center Screen Mirroring
- *      with Landscape Cast Mode active.
- *  - Desktop & Mobile Web (Chrome / Edge / Android Browser):
- *      Invokes W3C Remote Playback (`video.remote.prompt()`) for Chromecast/TVs
- *      when an HTML5 video is active, or opens the Cast helper while activating
- *      Landscape Cast Mode (`data-cast-mode="true"`).
+ * - Android APK (Samsung Smart View, Google Cast, Miracast, Wireless Display):
+ *     Opens the native device Cast picker WITHOUT getting stuck in landscape
+ *     if the user cancels! Automatically switches to Landscape Browsing Mode
+ *     ONLY while an external TV display is actually connected via Android's
+ *     `DisplayManager`, and automatically unlocks orientation the moment the
+ *     TV disconnects or the user returns without connecting.
+ * - iPhone / iPad (iOS Safari) & Desktop/Mobile Web:
+ *     Invokes native AirPlay (`webkitShowPlaybackTargetPicker`) or W3C Remote
+ *     Playback (`video.remote.prompt()`) when video is active, or shows the
+ *     quick guide with 1-tap toggle ON/OFF so it never gets stuck.
  */
 
 export const CAST_STATE_UPDATED_EVENT = "rabtv_cast_state_updated";
@@ -120,9 +117,8 @@ async function applyOrientationLock(lockLandscape: boolean): Promise<boolean> {
     }
   }
 
-  // Mobile Web Screen Orientation API (supported on Android Chrome/Edge & PWA)
   try {
-    const scrOrient = (typeof screen !== "undefined" ? (screen as any).orientation : null);
+    const scrOrient = typeof screen !== "undefined" ? (screen as any).orientation : null;
     if (scrOrient) {
       if (lockLandscape && typeof scrOrient.lock === "function") {
         await scrOrient.lock("landscape");
@@ -134,7 +130,7 @@ async function applyOrientationLock(lockLandscape: boolean): Promise<boolean> {
       }
     }
   } catch {
-    // Some browsers require fullscreen before orientation.lock(); CSS landscape mode still applies!
+    // Non-fatal on browsers that restrict orientation.lock()
   }
   return false;
 }
@@ -162,6 +158,8 @@ export async function stopCastMode(): Promise<void> {
   state = {
     ...state,
     active: false,
+    externalDisplayDetected: false,
+    displayName: "",
     landscapeLocked: false,
     helperModalOpen: false,
     statusMessage: null,
@@ -185,7 +183,6 @@ function findActivePlayableVideoElement(): HTMLVideoElement | null {
   const videos = Array.from(document.querySelectorAll<HTMLVideoElement>("video")).filter(
     (v) => !v.loop && !v.classList.contains("rabtv-plr-loading-video")
   );
-  // Prefer a video currently playing or with media loaded
   const playing = videos.find((v) => !v.paused && v.readyState >= 1);
   if (playing) return playing;
   const loaded = videos.find((v) => v.readyState >= 1 || Boolean(v.currentSrc || v.src));
@@ -193,9 +190,13 @@ function findActivePlayableVideoElement(): HTMLVideoElement | null {
 }
 
 /**
- * Main Universal Cast Trigger:
- * Attaches directly to the user's device Cast / Smart View / AirPlay / Chromecast
- * picker AND switches browsing into clean widescreen TV Landscape mode.
+ * Universal Cast Button Handler (Toggle-Safe — Never Gets Stuck!):
+ * - If Cast Mode is already active without a live external TV connected,
+ *   tapping turns Cast Mode OFF & unlocks rotation immediately!
+ * - On Android APK: opens your phone's native Cast / Smart View picker WITHOUT
+ *   pre-locking landscape. As soon as your TV connects, Android's DisplayManager
+ *   automatically enables Landscape TV Browsing Mode; when you disconnect (or
+ *   press Back without connecting), it automatically returns to normal!
  */
 export async function triggerDeviceCastPicker(options?: {
   videoEl?: HTMLVideoElement | null;
@@ -203,23 +204,34 @@ export async function triggerDeviceCastPicker(options?: {
   const platform = detectCastPlatform();
   state = { ...state, platform };
 
-  // Enable widescreen landscape browsing mode immediately so the TV view looks like the full site
-  await setCastLandscapeMode(true);
+  const native = getNativeCastPlugin();
 
   // 1. NATIVE ANDROID APK (Samsung Smart View, Pixel Cast, Miracast, Wireless Display)
-  const native = getNativeCastPlugin();
   if (native?.openNativeCastPicker) {
+    // If stuck in manual landscape without a real external display, toggle OFF cleanly!
+    if (state.active && !state.externalDisplayDetected) {
+      await stopCastMode();
+      return {
+        ok: true,
+        method: "stopped",
+        message: "Cast mode turned OFF.",
+      };
+    }
+
     try {
       const res = await native.openNativeCastPicker();
+      const connectedNow = Boolean(res?.isCasting);
       state = {
         ...state,
-        active: true,
-        externalDisplayDetected: Boolean(res?.isCasting),
-        displayName: res?.displayName || state.displayName,
-        statusMessage: res?.isCasting
-          ? `Casting to ${res.displayName || "TV"} (Landscape Mode ON)`
-          : "Select your TV in your phone's Cast / Smart View menu — Landscape Mode is ON!",
+        active: connectedNow,
+        externalDisplayDetected: connectedNow,
+        displayName: connectedNow ? res?.displayName || "External TV" : "",
+        landscapeLocked: connectedNow,
+        statusMessage: connectedNow
+          ? `Casting to ${res?.displayName || "TV"} (Landscape Mode ON)`
+          : "Choose your TV in your phone's Cast / Smart View menu.",
       };
+      await applyOrientationLock(connectedNow);
       emitState();
       return {
         ok: Boolean(res?.opened),
@@ -227,21 +239,30 @@ export async function triggerDeviceCastPicker(options?: {
         message: state.statusMessage || "Opened device Cast picker.",
       };
     } catch {
-      // fall through to helper
+      // fall through
     }
   }
 
-  // 2. ACTIVE HTML5 VIDEO -> Try Native Apple AirPlay OR W3C Remote Playback (Chromecast/TV)
+  // 2. WEB / iOS: If Cast Mode is already ON, tapping the button toggles it OFF immediately!
+  if (state.active) {
+    await stopCastMode();
+    return {
+      ok: true,
+      method: "stopped",
+      message: "Cast mode turned OFF.",
+    };
+  }
+
+  // 3. ACTIVE HTML5 VIDEO -> Try Native Apple AirPlay OR W3C Remote Playback (Chromecast/TV)
   const targetVideo = options?.videoEl || findActivePlayableVideoElement();
   if (targetVideo) {
-    // 2a. Apple iOS / macOS Safari AirPlay Picker
     const wkVideo = targetVideo as any;
     if (typeof wkVideo.webkitShowPlaybackTargetPicker === "function") {
       try {
         wkVideo.webkitShowPlaybackTargetPicker();
+        await setCastLandscapeMode(true);
         state = {
           ...state,
-          active: true,
           statusMessage: "AirPlay picker opened — select your Apple TV or AirPlay TV!",
         };
         emitState();
@@ -255,14 +276,13 @@ export async function triggerDeviceCastPicker(options?: {
       }
     }
 
-    // 2b. Chrome / Edge / Android Web Remote Playback API (Native Cast device list!)
     const remote = (targetVideo as any).remote;
     if (remote && typeof remote.prompt === "function") {
       try {
         await remote.prompt();
+        await setCastLandscapeMode(true);
         state = {
           ...state,
-          active: true,
           statusMessage: "Cast device picker opened — Landscape TV mode active!",
         };
         emitState();
@@ -272,19 +292,19 @@ export async function triggerDeviceCastPicker(options?: {
           message: state.statusMessage!,
         };
       } catch {
-        // User dismissed or no compatible route -> fall through to guided helper
+        // User dismissed or unsupported -> fall through
       }
     }
   }
 
-  // 3. BROWSER PRESENTATION API (Chrome / Edge Cast Tab/URL to Chromecast/TV)
+  // 4. BROWSER PRESENTATION API (Chrome / Edge Cast Tab)
   if (typeof window !== "undefined" && typeof (window as any).PresentationRequest === "function") {
     try {
       const req = new (window as any).PresentationRequest([window.location.href]);
       await req.start();
+      await setCastLandscapeMode(true);
       state = {
         ...state,
-        active: true,
         statusMessage: "Casting RABBiT TV to your TV display!",
       };
       emitState();
@@ -294,19 +314,19 @@ export async function triggerDeviceCastPicker(options?: {
         message: state.statusMessage!,
       };
     } catch {
-      // Fall through to clean device-specific quick guide
+      // Fall through to guided helper (do NOT lock landscape until user keeps casting)
     }
   }
 
-  // 4. DEVICE-SPECIFIC CAST PICKER HELPER (iPhone Screen Mirroring / Chrome Cast Tab / Samsung Smart View)
+  // 5. DEVICE-SPECIFIC CAST GUIDE (iPhone Screen Mirroring / Chrome Cast / Android Web)
   const helper =
     platform === "ios-safari"
       ? {
           title: "📺 Cast from iPhone / iPad (AirPlay)",
           steps: [
             "Swipe down from the top-right corner of your iPhone/iPad to open Control Center.",
-            "Tap Screen Mirroring (two overlapping rectangles) and pick your TV or Apple TV.",
-            "Rotate your phone sideways — RABBiT TV is already in Widescreen Cast Mode, and fullscreen video will fill 100% of your TV!",
+            "Tap Screen Mirroring and pick your TV or Apple TV.",
+            "Rotate sideways for widescreen TV browsing — fullscreen video fills 100% of your TV!",
           ],
         }
       : platform === "android-web"
@@ -315,25 +335,25 @@ export async function triggerDeviceCastPicker(options?: {
             steps: [
               "Swipe down from the top of your screen to open Quick Settings.",
               "Tap Smart View (Samsung) or Cast / Screen Cast and choose your TV.",
-              "RABBiT TV has switched to Widescreen Landscape Mode for TV browsing, and fullscreen video will fill your entire TV screen!",
+              "Tap Keep Casting below for Widescreen Landscape Mode, or tap Cast again anytime to turn it off.",
             ],
           }
         : {
             title: "📺 Cast from Your Computer Browser",
             steps: [
-              "In Chrome or Edge, click the ⋮ menu (top-right) → Cast, save, and share → Cast (or More tools → Cast media to device).",
+              "In Chrome or Edge, click ⋮ (top-right) → Cast, save, and share → Cast.",
               "Choose your Chromecast, Smart TV, or Android TV from the list.",
-              "When you hit Fullscreen on any movie or Live TV channel, it will expand cleanly edge-to-edge on your TV!",
+              "Fullscreen video expands cleanly edge-to-edge on your TV!",
             ],
           };
 
+  await setCastLandscapeMode(true);
   state = {
     ...state,
-    active: true,
     helperModalOpen: true,
     helperTitle: helper.title,
     helperSteps: helper.steps,
-    statusMessage: "Widescreen Cast Mode ON — connect your TV via your device's Cast menu.",
+    statusMessage: "Cast Mode ON — tap the Cast icon again anytime to turn OFF.",
   };
   emitState();
 
@@ -345,56 +365,79 @@ export async function triggerDeviceCastPicker(options?: {
 }
 
 /**
- * Starts native external-display detection & restores Cast Landscape Mode if active.
- * Call once in `__root.tsx`.
+ * Starts native external-display detection.
+ * On Android APK: always trusts live `DisplayManager` truth (never stuck on stale sessionStorage!).
  */
 export function initDeviceCastController(): () => void {
   if (typeof window === "undefined") return () => {};
 
   const platform = detectCastPlatform();
-  const savedLandscape = sessionStorage.getItem(CAST_LANDSCAPE_PREF_KEY) === "1";
+  const native = getNativeCastPlugin();
 
-  state = {
-    ...state,
-    platform,
-    landscapeLocked: savedLandscape,
-    active: savedLandscape || state.externalDisplayDetected,
-  };
-  emitState();
-
-  if (savedLandscape) {
-    void applyOrientationLock(true);
+  if (native) {
+    // Clear any stale lock on native boot; sync exclusively with real external displays
+    try {
+      sessionStorage.removeItem(CAST_LANDSCAPE_PREF_KEY);
+    } catch {
+      // ignore
+    }
+    state = {
+      ...state,
+      platform,
+      active: false,
+      externalDisplayDetected: false,
+      displayName: "",
+      landscapeLocked: false,
+    };
+    emitState();
+  } else {
+    const savedLandscape = sessionStorage.getItem(CAST_LANDSCAPE_PREF_KEY) === "1";
+    state = {
+      ...state,
+      platform,
+      landscapeLocked: savedLandscape,
+      active: savedLandscape,
+    };
+    emitState();
   }
 
   let nativeHandle: { remove?: () => void | Promise<void> } | null = null;
-  const native = getNativeCastPlugin();
+
+  const syncWithNativeDisplay = async (isCasting: boolean, displayName: string) => {
+    const changed =
+      state.externalDisplayDetected !== isCasting ||
+      state.active !== isCasting ||
+      state.landscapeLocked !== isCasting ||
+      state.displayName !== (isCasting ? displayName : "");
+
+    state = {
+      ...state,
+      externalDisplayDetected: isCasting,
+      displayName: isCasting ? displayName || "External TV" : "",
+      active: isCasting,
+      landscapeLocked: isCasting,
+      helperModalOpen: isCasting ? false : state.helperModalOpen,
+    };
+
+    if (!isCasting) {
+      try {
+        sessionStorage.removeItem(CAST_LANDSCAPE_PREF_KEY);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (changed) {
+      await applyOrientationLock(isCasting);
+      emitState();
+    }
+  };
 
   const refreshNativeDisplay = async () => {
     if (!native?.getCastDisplayState) return;
     try {
       const res = await native.getCastDisplayState();
-      const castingNow = Boolean(res?.isCasting);
-      const wasCasting = state.externalDisplayDetected;
-
-      state = {
-        ...state,
-        externalDisplayDetected: castingNow,
-        displayName: res?.displayName || "",
-        active: castingNow || state.landscapeLocked,
-      };
-
-      if (castingNow && !wasCasting) {
-        // External TV just connected -> automatically switch browsing to TV Landscape Mode!
-        state.landscapeLocked = true;
-        await applyOrientationLock(true);
-      } else if (!castingNow && wasCasting) {
-        // External TV disconnected -> unlock portrait/auto rotation cleanly!
-        state.active = false;
-        state.landscapeLocked = false;
-        sessionStorage.removeItem(CAST_LANDSCAPE_PREF_KEY);
-        await applyOrientationLock(false);
-      }
-      emitState();
+      await syncWithNativeDisplay(Boolean(res?.isCasting), res?.displayName || "");
     } catch {
       // ignore
     }
@@ -405,24 +448,7 @@ export function initDeviceCastController(): () => void {
     if (typeof native.addListener === "function") {
       try {
         const handleOrPromise = native.addListener("castStateChanged", (ev) => {
-          const castingNow = Boolean(ev?.isCasting);
-          const wasCasting = state.externalDisplayDetected;
-          state = {
-            ...state,
-            externalDisplayDetected: castingNow,
-            displayName: ev?.displayName || "",
-            active: castingNow || state.landscapeLocked,
-          };
-          if (castingNow && !wasCasting) {
-            state.landscapeLocked = true;
-            void applyOrientationLock(true);
-          } else if (!castingNow && wasCasting) {
-            state.active = false;
-            state.landscapeLocked = false;
-            sessionStorage.removeItem(CAST_LANDSCAPE_PREF_KEY);
-            void applyOrientationLock(false);
-          }
-          emitState();
+          void syncWithNativeDisplay(Boolean(ev?.isCasting), ev?.displayName || "");
         });
         if (handleOrPromise && typeof (handleOrPromise as any).then === "function") {
           void (handleOrPromise as Promise<any>).then((h) => {
