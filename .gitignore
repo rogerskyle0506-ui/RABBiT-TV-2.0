@@ -1,1 +1,18 @@
+# Local environment and secrets
 .env
+.env.*
+!.env.example
+
+# Android signing credentials — never commit keystores or signing properties
+*.keystore
+*.jks
+keystore.properties
+
+# Generated build outputs and local tool state
+node_modules/
+dist/
+build/
+android/.gradle/
+android/app/build/
+.gradle/
+.DS_Store

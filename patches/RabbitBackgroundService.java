@@ -19,11 +19,9 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 
 /**
- * RABBiT TV Native Background Keep-Alive & Radio Foreground Service.
- *
- * Keeps the Android process, WebView JS timers, Lobby Radio audio stream, and
- * background notification polling alive when the user minimizes RABBiT TV or
- * switches to another app (Android 8 through Android 16 / API 36 compatible).
+ * RABBiT TV native background notification and radio service.
+ * CPU/Wi-Fi locks are held only while background radio playback is active;
+ * an idle notification must not keep the device awake or prevent Wi-Fi sleep.
  */
 public class RabbitBackgroundService extends Service {
 
@@ -46,7 +44,8 @@ public class RabbitBackgroundService extends Service {
     public void onCreate() {
         super.onCreate();
         ensureNotificationChannels(this);
-        acquireLocks();
+        // Do not acquire wake/Wi-Fi locks here: the service can be started for
+        // notifications while no media is playing.
     }
 
     @Override
@@ -69,7 +68,6 @@ public class RabbitBackgroundService extends Service {
         boolean radioActive = intent != null && intent.getBooleanExtra(EXTRA_RADIO_ACTIVE, false);
 
         Notification notification = buildPersistentNotification(title, subtitle, radioActive);
-
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -81,14 +79,18 @@ public class RabbitBackgroundService extends Service {
                 startForeground(FOREGROUND_NOTIF_ID, notification);
             }
         } catch (Exception e) {
-            // Fallback for older OEM ROMs if foregroundServiceType throws
             try {
                 startForeground(FOREGROUND_NOTIF_ID, notification);
             } catch (Exception ignored) {
-                // Prevent crash if background FGS start was denied by OS battery saver
+                // OS/OEM may reject a foreground-service transition.
             }
         }
 
+        if (radioActive) {
+            acquireLocks();
+        } else {
+            releaseLocks();
+        }
         return START_STICKY;
     }
 
@@ -114,17 +116,14 @@ public class RabbitBackgroundService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             piFlags |= PendingIntent.FLAG_IMMUTABLE;
         }
-
         PendingIntent openPendingIntent = PendingIntent.getActivity(this, 100, openIntent, piFlags);
 
         Intent stopIntent = new Intent(this, RabbitBackgroundService.class);
         stopIntent.setAction(ACTION_STOP);
         PendingIntent stopPendingIntent = PendingIntent.getService(this, 101, stopIntent, piFlags);
 
-        int smallIcon = getApplicationInfo().icon;
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_BG_ALIVE)
-                .setSmallIcon(smallIcon)
+        return new NotificationCompat.Builder(this, CHANNEL_BG_ALIVE)
+                .setSmallIcon(getApplicationInfo().icon)
                 .setContentTitle(title)
                 .setContentText(subtitle)
                 .setContentIntent(openPendingIntent)
@@ -134,9 +133,8 @@ public class RabbitBackgroundService extends Service {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(radioActive ? NotificationCompat.CATEGORY_TRANSPORT : NotificationCompat.CATEGORY_SERVICE)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop Background", stopPendingIntent);
-
-        return builder.build();
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop Background", stopPendingIntent)
+                .build();
     }
 
     public static void ensureNotificationChannels(Context context) {
@@ -144,21 +142,19 @@ public class RabbitBackgroundService extends Service {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
-        // 1. Silent persistent channel for background keep-alive & lobby radio
         if (nm.getNotificationChannel(CHANNEL_BG_ALIVE) == null) {
             NotificationChannel bgChannel = new NotificationChannel(
                     CHANNEL_BG_ALIVE,
                     "RABBiT TV Background & Radio",
                     NotificationManager.IMPORTANCE_LOW
             );
-            bgChannel.setDescription("Keeps RABBiT TV session, radio playback, and notifications active in the background.");
+            bgChannel.setDescription("Background radio playback and session notifications.");
             bgChannel.setSound(null, null);
             bgChannel.enableVibration(false);
             bgChannel.setShowBadge(false);
             nm.createNotificationChannel(bgChannel);
         }
 
-        // 2. High-priority alert channel with custom Soviet Power Supreme sound
         if (nm.getNotificationChannel(CHANNEL_ALERTS) == null) {
             NotificationChannel alertChannel = new NotificationChannel(
                     CHANNEL_ALERTS,
@@ -170,9 +166,7 @@ public class RabbitBackgroundService extends Service {
             alertChannel.setShowBadge(true);
 
             int rawSoundRes = context.getResources().getIdentifier(
-                    "soviet_power_supreme",
-                    "raw",
-                    context.getPackageName()
+                    "soviet_power_supreme", "raw", context.getPackageName()
             );
             if (rawSoundRes != 0) {
                 Uri soundUri = Uri.parse("android.resource://" + context.getPackageName() + "/" + rawSoundRes);
@@ -186,9 +180,7 @@ public class RabbitBackgroundService extends Service {
         }
     }
 
-    /**
-     * Fires an instant high-priority Android notification (works even when app is minimized).
-     */
+    /** Posts an Android notification when permission and channel settings allow it. */
     public static void showAlertNotification(Context context, int notifId, String title, String body) {
         ensureNotificationChannels(context);
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -200,12 +192,10 @@ public class RabbitBackgroundService extends Service {
         openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NEW_TASK);
 
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            piFlags |= PendingIntent.FLAG_IMMUTABLE;
-        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) piFlags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent openPendingIntent = PendingIntent.getActivity(context, notifId, openIntent, piFlags);
 
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ALERTS)
+        Notification notification = new NotificationCompat.Builder(context, CHANNEL_ALERTS)
                 .setSmallIcon(context.getApplicationInfo().icon)
                 .setContentTitle(title != null ? title : "RABBiT TV")
                 .setContentText(body != null ? body : "New activity in RABBiT TV")
@@ -214,12 +204,12 @@ public class RabbitBackgroundService extends Service {
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
-
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .build();
         try {
-            nm.notify(notifId, builder.build());
+            nm.notify(notifId, notification);
         } catch (SecurityException ignored) {
-            // POST_NOTIFICATIONS not yet granted on Android 13+
+            // POST_NOTIFICATIONS is optional on Android 13+.
         }
     }
 
@@ -229,7 +219,7 @@ public class RabbitBackgroundService extends Service {
             if (pm != null && (cpuWakeLock == null || !cpuWakeLock.isHeld())) {
                 cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RabbitTV:BackgroundKeepAlive");
                 cpuWakeLock.setReferenceCounted(false);
-                // 8-hour safety timeout avoids indefinite battery drain if OS kills abnormally
+                // Safety timeout bounds battery use if the process is killed unexpectedly.
                 cpuWakeLock.acquire(8L * 60L * 60L * 1000L);
             }
         } catch (Exception ignored) {
@@ -251,15 +241,11 @@ public class RabbitBackgroundService extends Service {
 
     private void releaseLocks() {
         try {
-            if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
-                cpuWakeLock.release();
-            }
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) cpuWakeLock.release();
         } catch (Exception ignored) {
         }
         try {
-            if (wifiLock != null && wifiLock.isHeld()) {
-                wifiLock.release();
-            }
+            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         } catch (Exception ignored) {
         }
     }
