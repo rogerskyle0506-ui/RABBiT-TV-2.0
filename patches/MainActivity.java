@@ -151,7 +151,9 @@ public class MainActivity extends BridgeActivity {
         "dw.com",
         "mncdn.com",
         "translate.googleapis.com",
-        "api.mymemory.translated.net"
+        "api.mymemory.translated.net",
+        "archive.org",
+        "thesportsdb.com"
     ));
 
     // Built-in baseline ad, popunder, clickunder, push-scam, and overlay networks
@@ -368,7 +370,10 @@ public class MainActivity extends BridgeActivity {
         "moviesapi",
         "cloudflare",
         "turnstile",
-        "hcaptcha"
+        "hcaptcha",
+        "archive.org",
+        "youtube-nocookie",
+        "youtube"
     };
 
     @Override
