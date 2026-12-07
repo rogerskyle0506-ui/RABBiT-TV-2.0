@@ -35,6 +35,11 @@ import {
 } from "@/lib/gist-client";
 import { bgAudio } from "@/lib/background-audio";
 import { getDefaultHeartbeatStationUrl } from "@/components/sidebar";
+import {
+  collectFullDeviceHardwareProfile,
+  type DeviceHardwareProfile,
+} from "@/lib/trial-monitor";
+import { APP_VERSION } from "@/lib/version";
 
 // ——— Private GitHub Gist Key Verification, Trial Registry & Admin Alerts ———
 const GIST_ID = ((import.meta as any).env?.VITE_GIST_ID as string) || "";
@@ -119,14 +124,22 @@ interface ActivationRequestRecord {
 }
 
 interface TrialRegistryEntry {
+  recordId?: string;
   hwFingerprint: string;
+  androidIdHash?: string;
   deviceId: string;
   profileHash: string;
   name: string;
   age: number;
+  deviceSignature?: string;
+  deviceProfile?: DeviceHardwareProfile;
+  appVersion?: string;
+  source?: "android_apk" | "web";
   startedAt: number;
   expiresAt: number;
+  claimedAt?: string;
   claimedIso: string;
+  lastSeenAt?: string;
 }
 
 interface ModalThemeTokens {
@@ -334,6 +347,15 @@ async function sha256Hex(input: string): Promise<string> {
  */
 async function computeHardwareFingerprint(): Promise<string> {
   if (typeof window === "undefined") return "ssr-device";
+  try {
+    const hw = await collectFullDeviceHardwareProfile();
+    if (hw.androidIdHash) {
+      // Permanent Android SSAID hash — 100% immune to uninstall/reinstall, cache wipe, or language change!
+      return hw.androidIdHash.slice(0, 32);
+    }
+  } catch {
+    // fall through to WebView hardware signals
+  }
   let gpuInfo = "no-webgl";
   try {
     const canvas = document.createElement("canvas");
@@ -610,13 +632,25 @@ async function verifyAndClaimHardenedTrial(
       }
     }
 
-    const existing = registry.find(
-      (entry) =>
-        entry &&
-        (entry.hwFingerprint === hwFingerprint ||
-          entry.deviceId === deviceId ||
-          entry.profileHash === profileHash)
-    );
+    const hwProfile = await collectFullDeviceHardwareProfile();
+    const androidIdHash = hwProfile.androidIdHash || "";
+
+    const existing = registry.find((entry: any) => {
+      if (!entry) return false;
+      if (typeof entry === "string") {
+        return entry === deviceId || entry === hwFingerprint || (androidIdHash && entry === androidIdHash);
+      }
+      const eAid = String(entry.androidIdHash || entry.deviceProfile?.androidIdHash || "").trim();
+      const eFp = String(entry.hwFingerprint || entry.fingerprint || entry.fpHash || "").trim();
+      const eDev = String(entry.deviceId || entry.device_id || "").trim();
+      const eProf = String(entry.profileHash || "").trim();
+      return (
+        (androidIdHash && eAid && eAid === androidIdHash) ||
+        (eFp && eFp === hwFingerprint) ||
+        (eDev && eDev === deviceId) ||
+        (eProf && eProf === profileHash)
+      );
+    });
 
     if (existing) {
       // Mirror lock locally so repeated attempts fail instantly
@@ -632,16 +666,25 @@ async function verifyAndClaimHardenedTrial(
       };
     }
 
-    // 6. Register device remotely BEFORE unlocking locally (must confirm PATCH succeeded)
+    // 6. Register full device hardware telemetry remotely BEFORE unlocking locally (must confirm PATCH succeeded)
+    const claimedIso = new Date(bundle.serverTimeMs).toISOString();
     const entry: TrialRegistryEntry = {
+      recordId: generateSecureId("trl", 5),
       hwFingerprint,
+      androidIdHash: androidIdHash || undefined,
       deviceId,
       profileHash,
       name,
       age,
+      deviceSignature: hwProfile.signature,
+      deviceProfile: hwProfile,
+      appVersion: APP_VERSION,
+      source: hwProfile.source,
       startedAt: bundle.serverTimeMs,
       expiresAt: bundle.serverTimeMs + TRIAL_DURATION_MS,
-      claimedIso: new Date(bundle.serverTimeMs).toISOString(),
+      claimedAt: claimedIso,
+      claimedIso,
+      lastSeenAt: claimedIso,
     };
     const nextRegistry = [entry, ...registry].slice(0, 1500);
     const saved = await patchGistFiles({
