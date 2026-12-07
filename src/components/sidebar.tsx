@@ -93,12 +93,15 @@ import {
 import {
   SUPPORTED_APP_LANGUAGES,
   APP_LANGUAGE_UPDATED_EVENT,
+  REGION_PROFILE_UPDATED_EVENT,
   getSavedAppLanguagePreference,
   getEffectiveAppLanguage,
   getDeviceLanguageCode,
   getLanguageDisplayLabel,
   setAppLanguagePreference,
   revertAppToEnglish,
+  syncRegionProfileFromGlobalFeed,
+  resetRegionalSuiteToDefault,
 } from "@/lib/auto-translate";
 import {
   getHolidayPreviewOverride,
@@ -216,13 +219,33 @@ const DEFAULT_RADIO_VOLUME = 0.25;
 export const globalFeedOptions = [
   "All (Default)",
   "Canada (All)",
-  "English",
-  "German",
-  "Ukrainian",
-  "Arabic / Islamic",
-  "Russian",
   "British",
+  "Australian",
+  "English",
+  "Russian",
+  "Ukrainian",
+  "Spanish",
+  "French",
+  "German",
+  "Portuguese",
+  "Italian",
   "Hungarian",
+  "Polish",
+  "Dutch",
+  "Turkish",
+  "Arabic / Islamic",
+  "Hindi / Indian",
+  "Punjabi",
+  "Tagalog / Filipino",
+  "Chinese",
+  "Japanese",
+  "Korean",
+  "Vietnamese",
+  "Greek",
+  "Romanian",
+  "Swedish",
+  "Hebrew",
+  "Urdu",
 ] as const;
 
 export type GlobalFeedOption = (typeof globalFeedOptions)[number];
@@ -981,7 +1004,20 @@ export function Sidebar({
     window.addEventListener(ADMIN_STORE_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(CLOUD_SYNC_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(SOCIAL_GOVERNANCE_UPDATED_EVENT, syncLocalControls);
+    const syncGlobalFeedFromEvent = () => {
+      try {
+        const latest =
+          (localStorage.getItem("rabtv_global_feed") as GlobalFeedOption) ||
+          "All (Default)";
+        setSelectedGlobalFeed(latest);
+      } catch {
+        // ignore
+      }
+      syncLocalControls();
+    };
     window.addEventListener(APP_LANGUAGE_UPDATED_EVENT, syncLocalControls);
+    window.addEventListener("rabtv_global_feed_updated", syncGlobalFeedFromEvent);
+    window.addEventListener(REGION_PROFILE_UPDATED_EVENT, syncGlobalFeedFromEvent);
     window.addEventListener(DEVICE_VAULT_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(TMDB_CATALOG_SYNCED_EVENT, syncLocalControls);
     window.addEventListener(CAST_STATE_UPDATED_EVENT, syncLocalControls);
@@ -994,6 +1030,8 @@ export function Sidebar({
       window.removeEventListener(CLOUD_SYNC_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(SOCIAL_GOVERNANCE_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(APP_LANGUAGE_UPDATED_EVENT, syncLocalControls);
+      window.removeEventListener("rabtv_global_feed_updated", syncGlobalFeedFromEvent);
+      window.removeEventListener(REGION_PROFILE_UPDATED_EVENT, syncGlobalFeedFromEvent);
       window.removeEventListener(DEVICE_VAULT_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(TMDB_CATALOG_SYNCED_EVENT, syncLocalControls);
       window.removeEventListener(CAST_STATE_UPDATED_EVENT, syncLocalControls);
@@ -1214,6 +1252,7 @@ export function Sidebar({
     setSelectedGlobalFeed(feed);
     if (typeof window !== "undefined") {
       localStorage.setItem("rabtv_global_feed", feed);
+      syncRegionProfileFromGlobalFeed(feed);
       window.dispatchEvent(
         new CustomEvent("rabtv_global_feed_updated", { detail: feed })
       );
@@ -1846,10 +1885,24 @@ export function Sidebar({
                       </div>
                     </div>
 
-                    <div>
-                      <p className={`text-[11px] font-bold mb-1.5 ${tokens.mutedText}`}>
-                        Region / Language Catalog Feed:
-                      </p>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className={`text-[11px] font-bold ${tokens.mutedText}`}>
+                          Region / Language Catalog Feed:
+                        </p>
+                        {selectedGlobalFeed !== "All (Default)" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              resetRegionalSuiteToDefault();
+                              setSelectedGlobalFeed("All (Default)");
+                            }}
+                            className="shrink-0 rounded-lg bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[9.5px] font-extrabold text-zinc-200 cursor-pointer"
+                          >
+                            ↺ Reset Global
+                          </button>
+                        )}
+                      </div>
                       <select
                         value={selectedGlobalFeed}
                         onChange={(e) =>
@@ -1869,6 +1922,9 @@ export function Sidebar({
                           </option>
                         ))}
                       </select>
+                      <p className={`text-[9.5px] leading-snug ${tokens.subMutedText}`}>
+                        Prioritizes your chosen language &amp; region first, then automatically fills any gaps with your secondary language so catalogs are never empty.
+                      </p>
                     </div>
 
                     <div className={`pt-2.5 border-t ${tokens.dividerBorder}`}>
