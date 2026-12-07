@@ -502,6 +502,12 @@ export function SportsReplayPlayerModal({
   const activeLoadKeyRef = useRef<string>("");
   const lightsOutRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
+  const onCloseRef = useRef(onClose);
+  const itemRef = useRef(item);
+
+  onCloseRef.current = onClose;
+  itemRef.current = item;
+  const itemUid = item?.uid ?? "";
 
   useEffect(() => {
     lightsOutRef.current = lightsOut;
@@ -562,11 +568,12 @@ export function SportsReplayPlayerModal({
         syncBackgroundRadioState(true);
       }
     }
-    onClose();
-  }, [onClose]);
+    onCloseRef.current();
+  }, []);
 
   useEffect(() => {
-    if (!item) {
+    const activeItem = itemRef.current;
+    if (!itemUid || !activeItem) {
       activeLoadKeyRef.current = "";
       if (iframeLoadTimerRef.current !== null) {
         window.clearTimeout(iframeLoadTimerRef.current);
@@ -575,7 +582,7 @@ export function SportsReplayPlayerModal({
       return;
     }
 
-    const currentLoadKey = `${item.uid}-${reloadNonce}`;
+    const currentLoadKey = `${itemUid}-${reloadNonce}`;
     activeLoadKeyRef.current = currentLoadKey;
     if (iframeLoadTimerRef.current !== null) {
       window.clearTimeout(iframeLoadTimerRef.current);
@@ -583,6 +590,7 @@ export function SportsReplayPlayerModal({
     }
 
     setIframeReady(false);
+    setLoadingVideoReady(false);
     setLoadingVideoFailed(false);
     setLightsOut(false);
 
@@ -595,18 +603,18 @@ export function SportsReplayPlayerModal({
     bgAudio.pause();
     syncBackgroundRadioState(false);
 
-    if (item.sportId && item.sportId !== "all") {
-      recordSportWatch(item.sportId, 2.5, item.title);
+    if (activeItem.sportId && activeItem.sportId !== "all") {
+      recordSportWatch(activeItem.sportId, 2.5, activeItem.title);
     } else {
-      recordSportsFromTitle(`${item.title} ${item.leagueLabel || ""}`, 2.5);
+      recordSportsFromTitle(`${activeItem.title} ${activeItem.leagueLabel || ""}`, 2.5);
     }
 
-    // Fail-safe curtain lift in case cross-origin embed delays onLoad
+    // Fast fail-safe curtain lift so Archive.org / YouTube embeds are never covered indefinitely
     const curtainFallback = window.setTimeout(() => {
-      if (activeLoadKeyRef.current === currentLoadKey) {
+      if (isMountedRef.current && activeLoadKeyRef.current === currentLoadKey) {
         setIframeReady(true);
       }
-    }, 4200);
+    }, 2500);
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -644,27 +652,23 @@ export function SportsReplayPlayerModal({
       document.removeEventListener("webkitfullscreenchange", onFsChange);
       window.removeEventListener(CAST_STATE_UPDATED_EVENT, onCastChange);
     };
-  }, [item, reloadNonce, handleSafeClose]);
+  }, [itemUid, reloadNonce, handleSafeClose]);
 
-  // Pause looping rabbit loading video once broadcast is ready (saves stick RAM/GPU)
+  // Auto-play loading rabbit video while tuning; curtain unmounts cleanly once iframeReady is true
   useEffect(() => {
     const v = loadingVideoRef.current;
-    if (!v || loadingVideoFailed) return;
-    if (!iframeReady) {
-      v.muted = true;
-      v.defaultMuted = true;
-      void v.play().catch(() => {});
-      return;
-    }
-    const t = window.setTimeout(() => {
+    if (!v || loadingVideoFailed || iframeReady) return;
+    v.muted = true;
+    v.defaultMuted = true;
+    void v.play().catch(() => {});
+    return () => {
       try {
         v.pause();
       } catch {
         // ignore
       }
-    }, 450);
-    return () => window.clearTimeout(t);
-  }, [iframeReady, loadingVideoFailed]);
+    };
+  }, [iframeReady, loadingVideoFailed, itemUid, reloadNonce]);
 
   if (!item || typeof document === "undefined") return null;
 
@@ -930,7 +934,7 @@ export function SportsReplayPlayerModal({
                     if (isMountedRef.current && activeLoadKeyRef.current === loadKey) {
                       setIframeReady(true);
                     }
-                  }, 320);
+                  }, 220);
                 }}
                 className={`relative z-10 h-full w-full border-0 bg-black ${
                   isFullscreen ? "rounded-none" : "rounded-xl sm:rounded-2xl"
@@ -948,15 +952,12 @@ export function SportsReplayPlayerModal({
               </div>
             )}
 
-            {/* Looping Rabbit Loading Video Curtain while broadcast tunes in */}
-            {safeEmbed && !isFullscreen && (
+            {/* Looping Rabbit Loading Video Curtain — unmounts completely the moment iframeReady is true so it can NEVER sit overtop the playing stream! */}
+            {safeEmbed && !isFullscreen && !iframeReady && (
               <div
-                aria-hidden={iframeReady}
-                className={`rabtv-sod-loading-curtain rounded-xl sm:rounded-2xl transition-opacity duration-500 ${
-                  iframeReady
-                    ? "opacity-0 pointer-events-none"
-                    : "opacity-100 pointer-events-auto"
-                }`}
+                onClick={() => setIframeReady(true)}
+                title="Click to reveal video immediately"
+                className="rabtv-sod-loading-curtain rounded-xl sm:rounded-2xl cursor-pointer"
               >
                 {!loadingVideoFailed && (
                   <video
@@ -1368,6 +1369,10 @@ export function SportsOnDemandPanel({
       ? "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4"
       : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3";
 
+  const handleCloseReplayModal = useCallback(() => {
+    setPlayingItem(null);
+  }, []);
+
   const handleOpenItem = useCallback(
     (item: SportsOnDemandItem) => {
       const mappedSport = onDemandGenreToLiveSport(selectedGenre);
@@ -1751,7 +1756,7 @@ export function SportsOnDemandPanel({
       <SportsReplayPlayerModal
         item={playingItem}
         appTheme={appTheme}
-        onClose={() => setPlayingItem(null)}
+        onClose={handleCloseReplayModal}
       />
     </section>
   );
