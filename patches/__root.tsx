@@ -120,6 +120,15 @@ import {
   setAppLanguagePreference,
   SUPPORTED_APP_LANGUAGES,
   APP_LANGUAGE_UPDATED_EVENT,
+  REGION_SYNC_PROMPT_EVENT,
+  REGION_PROFILE_UPDATED_EVENT,
+  getPendingRegionalSyncPrompt,
+  dismissRegionalSyncPrompt,
+  applyRegionalSuiteForProfile,
+  resetRegionalSuiteToDefault,
+  getActiveRegionProfile,
+  type PendingRegionalSyncPrompt,
+  type LocaleRegionProfile,
 } from "@/lib/auto-translate";
 import {
   getDeviceStoragePermissionStatus,
@@ -1513,6 +1522,13 @@ function RootComponent() {
     getEffectiveAppLanguage()
   );
   const [showQuickLangMenu, setShowQuickLangMenu] = useState(false);
+  const [activeRegionProfile, setActiveRegionProfile] =
+    useState<LocaleRegionProfile | null>(() => getActiveRegionProfile());
+  const [regionalSyncPrompt, setRegionalSyncPrompt] =
+    useState<PendingRegionalSyncPrompt | null>(null);
+  const [regionalSyncConfirmToast, setRegionalSyncConfirmToast] = useState<
+    string | null
+  >(null);
   const [showStoragePrompt, setShowStoragePrompt] = useState(false);
   const [storagePromptBusy, setStoragePromptBusy] = useState(false);
   const [castState, setCastState] = useState<DeviceCastState>(() => getCastState());
@@ -1638,16 +1654,52 @@ function RootComponent() {
     return initUniversalInputNav();
   }, []);
 
-  // Automatic Device-Language Translator (reads OS language, zero hosted dictionaries, instant English revert)
+  // Automatic Device-Language Translator + Smart Regional Sync Detector
   useEffect(() => {
     const teardown = initDeviceAutoTranslator();
-    const onLang = () => setActiveAppLang(getEffectiveAppLanguage());
+    const onLang = () => {
+      setActiveAppLang(getEffectiveAppLanguage());
+      setActiveRegionProfile(getActiveRegionProfile());
+    };
+    const onRegionUpdate = () => {
+      setActiveRegionProfile(getActiveRegionProfile());
+    };
+    const onRegionSyncPrompt = (ev: Event) => {
+      const custom = ev as CustomEvent<PendingRegionalSyncPrompt>;
+      if (custom.detail?.profile) {
+        setRegionalSyncPrompt(custom.detail);
+      }
+    };
     window.addEventListener(APP_LANGUAGE_UPDATED_EVENT, onLang);
+    window.addEventListener(REGION_PROFILE_UPDATED_EVENT, onRegionUpdate);
+    window.addEventListener(REGION_SYNC_PROMPT_EVENT, onRegionSyncPrompt);
     return () => {
       window.removeEventListener(APP_LANGUAGE_UPDATED_EVENT, onLang);
+      window.removeEventListener(REGION_PROFILE_UPDATED_EVENT, onRegionUpdate);
+      window.removeEventListener(REGION_SYNC_PROMPT_EVENT, onRegionSyncPrompt);
       teardown();
     };
   }, []);
+
+  // Check on boot (once login/splash/ToS finish) if the OS/device locale should offer the Regional Sync Toast
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      !webAuthenticated ||
+      showFirstStartModal ||
+      showSplashIntro ||
+      showTosModal
+    ) {
+      return;
+    }
+    const checkTimer = window.setTimeout(() => {
+      const pending = getPendingRegionalSyncPrompt();
+      if (pending) {
+        setRegionalSyncPrompt(pending);
+      }
+    }, 1600);
+    return () => window.clearTimeout(checkTimer);
+  }, [webAuthenticated, showFirstStartModal, showSplashIntro, showTosModal]);
 
   // Universal Device Cast Controller (Samsung Smart View, Android Cast, AirPlay, Chrome Cast + Landscape Mode)
   useEffect(() => {
@@ -2964,56 +3016,202 @@ function RootComponent() {
             />
           )}
 
-          {/* 1-TAP REVERT TO ENGLISH / LANGUAGE SWITCHER PILL (Visible only when app is translated to a non-English language) */}
-          {activeAppLang !== "en" && !isPlayerRoute && !showSplashIntro && (
-            <div
-              data-no-translate="true"
-              className="rabtv-vidsrc-protected fixed bottom-4 left-4 z-[99986] flex flex-col items-start gap-1.5"
-            >
-              {showQuickLangMenu && (
-                <div className="w-52 max-h-60 overflow-y-auto rounded-2xl border border-white/25 bg-zinc-950/96 p-1.5 shadow-2xl space-y-1">
-                  {SUPPORTED_APP_LANGUAGES.map((l) => (
+          {/* INTERACTIVE SMART REGIONAL SYNC TOAST (Offers to switch Movies/TV Priority, Providers & Clock when OS/App Language is Detected) */}
+          {regionalSyncPrompt &&
+            webAuthenticated &&
+            !showFirstStartModal &&
+            !showSplashIntro &&
+            !showTosModal &&
+            !isPlayerRoute && (
+              <div
+                role="dialog"
+                aria-live="polite"
+                aria-label="Regional Language Sync Suggestion"
+                className="rabtv-vidsrc-protected fixed bottom-16 left-3 right-3 sm:left-auto sm:right-4 sm:max-w-md z-[99994]"
+              >
+                <div className="rounded-3xl border-2 border-cyan-400/75 bg-[#0c0a09]/96 p-4 sm:p-5 text-left text-white shadow-[0_20px_60px_rgba(0,0,0,0.95),0_0_30px_rgba(34,211,238,0.28)] backdrop-blur-xl space-y-3">
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-2xl shrink-0">
+                        {regionalSyncPrompt.profile.flag}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-cyan-300">
+                          Smart Region Match Detected
+                        </p>
+                        <h3 className="text-sm sm:text-base font-black text-white leading-snug">
+                          Switch region &amp; settings to{" "}
+                          {regionalSyncPrompt.profile.regionLabel}?
+                        </h3>
+                      </div>
+                    </div>
                     <button
-                      key={l.code}
                       type="button"
                       onClick={() => {
-                        setAppLanguagePreference(l.code);
-                        setShowQuickLangMenu(false);
+                        dismissRegionalSyncPrompt(regionalSyncPrompt.profile.key);
+                        setRegionalSyncPrompt(null);
                       }}
-                      className={`w-full text-left rounded-xl px-2.5 py-1.5 text-[11px] font-bold cursor-pointer transition ${
-                        activeAppLang === l.code
-                          ? "bg-emerald-600 text-white"
-                          : "text-zinc-200 hover:bg-white/10"
-                      }`}
+                      aria-label="Dismiss region suggestion"
+                      className="h-7 w-7 shrink-0 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-black text-zinc-200 cursor-pointer flex items-center justify-center"
                     >
-                      {l.nativeLabel}
+                      ✕
                     </button>
-                  ))}
+                  </div>
+
+                  <p className="text-xs text-zinc-200 leading-relaxed">
+                    Hey! We noticed you&apos;re using{" "}
+                    <strong className="text-white">
+                      {regionalSyncPrompt.profile.languageName}
+                    </strong>
+                    . Want us to put{" "}
+                    <strong className="text-cyan-200">
+                      {regionalSyncPrompt.profile.languageName} movies, TV shows &amp; spoken-language titles first
+                    </strong>{" "}
+                    (automatically filling any gaps with{" "}
+                    <strong className="text-white">
+                      {regionalSyncPrompt.secondaryLangLabel}
+                    </strong>{" "}
+                    so your catalog is never empty), plus align streaming region (
+                    {regionalSyncPrompt.profile.watchRegion}) &amp;{" "}
+                    {regionalSyncPrompt.profile.clockFormat} clock?
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const prof = regionalSyncPrompt.profile;
+                        applyRegionalSuiteForProfile(prof, {
+                          includeRegionalSettings: true,
+                        });
+                        setActiveRegionProfile(prof);
+                        setRegionalSyncPrompt(null);
+                        setRegionalSyncConfirmToast(
+                          `${prof.flag} Switched to ${prof.regionLabel} — ${prof.languageName} shows & movies now appear first!`
+                        );
+                        window.setTimeout(
+                          () => setRegionalSyncConfirmToast(null),
+                          4200
+                        );
+                      }}
+                      className="w-full rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 hover:brightness-110 px-3.5 py-2.5 text-xs font-black text-white shadow-lg cursor-pointer transition"
+                    >
+                      ✓ Yes, Switch All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const prof = regionalSyncPrompt.profile;
+                        applyRegionalSuiteForProfile(prof, {
+                          includeRegionalSettings: false,
+                        });
+                        setActiveRegionProfile(prof);
+                        setRegionalSyncPrompt(null);
+                        setRegionalSyncConfirmToast(
+                          `${prof.flag} Catalog updated — ${prof.languageName} titles now load first!`
+                        );
+                        window.setTimeout(
+                          () => setRegionalSyncConfirmToast(null),
+                          4200
+                        );
+                      }}
+                      className="w-full rounded-xl border border-cyan-400/50 bg-cyan-950/70 hover:bg-cyan-900/80 px-3.5 py-2.5 text-xs font-extrabold text-cyan-100 cursor-pointer transition"
+                    >
+                      🎬 Catalog Only
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissRegionalSyncPrompt(regionalSyncPrompt.profile.key);
+                      setRegionalSyncPrompt(null);
+                    }}
+                    className="w-full rounded-xl border border-white/12 bg-white/5 hover:bg-white/10 py-1.5 text-[11px] font-bold text-zinc-400 hover:text-white cursor-pointer transition"
+                  >
+                    Keep Current Region (Don&apos;t ask again for{" "}
+                    {regionalSyncPrompt.profile.languageName})
+                  </button>
                 </div>
-              )}
-              <div className="flex items-center gap-1 rounded-full border border-white/25 bg-zinc-950/92 p-1 shadow-[0_10px_28px_rgba(0,0,0,0.88)] backdrop-blur-md">
-                <button
-                  type="button"
-                  onClick={() => {
-                    revertAppToEnglish();
-                    setShowQuickLangMenu(false);
-                  }}
-                  title="Revert app back to English"
-                  className="rounded-full bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-black text-white cursor-pointer transition"
-                >
-                  ↺ English
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowQuickLangMenu((v) => !v)}
-                  title="Choose another language"
-                  className="rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-bold text-zinc-100 cursor-pointer transition"
-                >
-                  🌐 {activeAppLang.toUpperCase()} ▾
-                </button>
               </div>
+            )}
+
+          {/* REGIONAL SYNC CONFIRMATION TOAST */}
+          {regionalSyncConfirmToast && (
+            <div className="rabtv-vidsrc-protected fixed top-20 left-1/2 -translate-x-1/2 z-[99995] max-w-md w-[92%] sm:w-auto rounded-2xl border border-emerald-400/70 bg-emerald-950/95 px-4 py-2.5 text-center text-xs font-black text-emerald-100 shadow-2xl">
+              {regionalSyncConfirmToast}
             </div>
           )}
+
+          {/* 1-TAP REVERT TO ENGLISH / LANGUAGE & REGION SWITCHER PILL */}
+          {(activeAppLang !== "en" || activeRegionProfile !== null) &&
+            !isPlayerRoute &&
+            !showSplashIntro && (
+              <div
+                data-no-translate="true"
+                className="rabtv-vidsrc-protected fixed bottom-4 left-4 z-[99986] flex flex-col items-start gap-1.5"
+              >
+                {showQuickLangMenu && (
+                  <div className="w-56 max-h-64 overflow-y-auto rounded-2xl border border-white/25 bg-zinc-950/96 p-1.5 shadow-2xl space-y-1">
+                    {activeRegionProfile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetRegionalSuiteToDefault();
+                          setActiveRegionProfile(null);
+                          setShowQuickLangMenu(false);
+                        }}
+                        className="w-full text-left rounded-xl px-2.5 py-1.5 text-[11px] font-black text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 cursor-pointer transition"
+                      >
+                        🌍 Reset Catalog Region to Global
+                      </button>
+                    )}
+                    {SUPPORTED_APP_LANGUAGES.map((l) => (
+                      <button
+                        key={l.code}
+                        type="button"
+                        onClick={() => {
+                          setAppLanguagePreference(l.code);
+                          setShowQuickLangMenu(false);
+                        }}
+                        className={`w-full text-left rounded-xl px-2.5 py-1.5 text-[11px] font-bold cursor-pointer transition ${
+                          activeAppLang === l.code
+                            ? "bg-emerald-600 text-white"
+                            : "text-zinc-200 hover:bg-white/10"
+                        }`}
+                      >
+                        {l.nativeLabel}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="flex items-center gap-1 rounded-full border border-white/25 bg-zinc-950/92 p-1 shadow-[0_10px_28px_rgba(0,0,0,0.88)] backdrop-blur-md">
+                  {activeAppLang !== "en" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        revertAppToEnglish(false);
+                        setShowQuickLangMenu(false);
+                      }}
+                      title="Revert UI back to original English"
+                      className="rounded-full bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-black text-white cursor-pointer transition"
+                    >
+                      ↺ English
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickLangMenu((v) => !v)}
+                    title="Choose app language or reset regional catalog"
+                    className="rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-bold text-zinc-100 cursor-pointer transition"
+                  >
+                    {activeRegionProfile ? activeRegionProfile.flag : "🌐"}{" "}
+                    {activeAppLang.toUpperCase()}
+                    {activeRegionProfile ? ` • ${activeRegionProfile.watchRegion}` : ""} ▾
+                  </button>
+                </div>
+              </div>
+            )}
 
           {/* 16+ COMMUNITY CHAT FLOATING LAUNCH BUTTON (Strictly hidden for under-16, Kids Mode & video players) */}
           {userChatAllowed &&
