@@ -1,13 +1,16 @@
 // src/lib/auto-translate.ts
 /**
  * ============================================================================
- * RABBiT TV — DEVICE-LANGUAGE AUTO-TRANSLATOR (ZERO HOSTED DICTIONARIES)
+ * RABBiT TV — DEVICE-LANGUAGE AUTO-TRANSLATOR & SMART REGIONAL SYNC ENGINE v2
  * ============================================================================
  * How it works:
- *  1. Reads the device's OS/browser language automatically (`navigator.language`).
- *     - If the device is set to English -> 0 overhead, app stays native English.
- *     - If the device is set to Spanish, French, German, Arabic, etc. ->
- *       automatically translates the UI so the user can read it seamlessly!
+ *  1. Reads the device's full OS/browser locale (`navigator.languages` & `navigator.language`):
+ *     - Recognizes both non-English languages (Russian, Spanish, French, German,
+ *       Ukrainian, Arabic, Hungarian, Japanese, Korean, Hindi, etc.) AND
+ *       regional English variants (British `en-GB`, Australian `en-AU`, Canadian `en-CA`).
+ *     - Also captures the user's secondary fallback language (defaulting to English)
+ *       so regional catalogs ALWAYS put primary-language shows & movies first,
+ *       then backfill cleanly without EVER showing an empty catalog!
  *  2. Zero Hosted Dictionaries on GitHub:
  *     - Tier 1: Uses the browser's built-in on-device `window.Translator` AI
  *       language pack when available (Desktop Chrome / Chromebook Plus).
@@ -15,59 +18,490 @@
  *       automatic fallback to `api.mymemory.translated.net`) for Android phones,
  *       projectors, Fire Sticks, iOS, Safari, Firefox, Xbox & PlayStation.
  *     - Every translated phrase is cached permanently on the user's OWN device
- *       (`device-vault.ts` + `localStorage`) so each UI label is only ever
- *       translated once and loads instantly offline afterward!
- *  3. React-Safe In-Place Text Translation + Instant Revert to English:
- *     - Mutates only `Text.nodeValue` and input `placeholder` attributes (never
- *       injects wrapper `<font>` tags that crash React!).
- *     - Keeps every original English string in memory so tapping "English"
- *       reverts the entire app back to crisp original English in <5ms!
+ *       (`device-vault.ts` + `localStorage`) with bounded LRU size caps.
+ *  3. Smart Regional Sync Prompt ("Hey, we noticed you're using [Language]..."):
+ *     - Automatically offers to align Region Catalog Feed, Watch Providers,
+ *       TMDB metadata locale, and Regional Clock format (12h/24h) in 1 tap!
+ *     - Persists user choice ("Switch All", "Catalog Only", or "Keep Current")
+ *       so it never nags repeatedly, while re-offering whenever the user
+ *       explicitly picks a new language.
  */
 
 import { readDeviceVaultJson, writeDeviceVaultJson } from "./device-vault";
+import { setClockFormat, purgeOldTmdbCaches } from "./settings";
 
 export const APP_LANGUAGE_UPDATED_EVENT = "rabtv_app_language_updated";
+export const REGION_PROFILE_UPDATED_EVENT = "rabtv_region_profile_updated";
+export const REGION_SYNC_PROMPT_EVENT = "rabtv_region_sync_prompt";
 
 const PREF_STORAGE_KEY = "rabtv_app_language_pref_v1";
+const REGION_PROFILE_STORAGE_KEY = "rabtv_active_region_profile_v1";
+const REGION_PROMPT_DECISIONS_KEY = "rabtv_region_prompt_decisions_v1";
+const GLOBAL_FEED_STORAGE_KEY = "rabtv_global_feed";
 const CACHE_STORAGE_PREFIX = "rabtv_cache_i18n_v1_";
 const VAULT_PREF_FILE = "app_language_pref.json";
+const VAULT_REGION_FILE = "app_region_profile.json";
 const MAX_CACHED_PHRASES_PER_LANG = 900;
 
 export interface AppLanguageOption {
-  code: string; // "auto", "en", "es", "fr", etc.
+  code: string; // "auto", "en", "en-GB", "en-AU", "ru", "es", "fr", etc.
   nativeLabel: string; // Always readable in the user's own language!
   englishName: string;
   tmdbLocale: string;
   rtl?: boolean;
+  /** False for English regional variants (British / Australian / Canadian) so UI skips translation */
+  uiTranslate?: boolean;
+}
+
+export interface LocaleRegionProfile {
+  /** Unique normalized profile key (e.g. "ru", "en-GB", "de", "uk", "es") */
+  key: string;
+  /** App language code to store in PREF_STORAGE_KEY */
+  langCode: string;
+  /** Friendly English name (e.g. "Russian", "British English", "Ukrainian") */
+  languageName: string;
+  /** Native display name with flag (e.g. "🇷🇺 Русский", "🇬🇧 English (British / UK)") */
+  nativeLabel: string;
+  /** Flag emoji */
+  flag: string;
+  /** Friendly region description (e.g. "Russia / Russian-Language", "United Kingdom (UK)") */
+  regionLabel: string;
+  /** Matching GlobalFeedOption value for `rabtv_global_feed` */
+  globalFeedOption: string;
+  /** TMDB `with_original_language` ISO 639-1 code */
+  originalLanguage: string;
+  /** Optional TMDB `with_origin_country` ISO 3166-1 code (set for country-specific regions like GB, CA, AU, DE) */
+  originCountry?: string;
+  /** TMDB `watch_region` ISO 3166-1 code for Netflix/Prime/Disney+ */
+  watchRegion: string;
+  /** TMDB metadata `language` param (e.g. "ru-RU", "en-GB", "es-ES") */
+  tmdbLocale: string;
+  /** Standard clock format for this region */
+  clockFormat: "12h" | "24h";
+  /** Whether to auto-offer the Regional Sync Prompt when detected from OS */
+  promptOnAutoDetect: boolean;
+  /** True if UI stays native English (e.g. en-GB / en-AU) */
+  isEnglishVariant?: boolean;
 }
 
 export const SUPPORTED_APP_LANGUAGES: AppLanguageOption[] = [
-  { code: "auto", nativeLabel: "📱 Device Default (Auto)", englishName: "Device Default", tmdbLocale: "en-US" },
-  { code: "en", nativeLabel: "🇬🇧 English (Original)", englishName: "English", tmdbLocale: "en-US" },
-  { code: "es", nativeLabel: "🇪🇸 Español", englishName: "Spanish", tmdbLocale: "es-ES" },
-  { code: "fr", nativeLabel: "🇫🇷 Français", englishName: "French", tmdbLocale: "fr-CA" },
-  { code: "de", nativeLabel: "🇩🇪 Deutsch", englishName: "German", tmdbLocale: "de-DE" },
-  { code: "pt", nativeLabel: "🇧🇷 Português", englishName: "Portuguese", tmdbLocale: "pt-BR" },
-  { code: "it", nativeLabel: "🇮🇹 Italiano", englishName: "Italian", tmdbLocale: "it-IT" },
-  { code: "uk", nativeLabel: "🇺🇦 Українська", englishName: "Ukrainian", tmdbLocale: "uk-UA" },
-  { code: "ru", nativeLabel: "🇷🇺 Русский", englishName: "Russian", tmdbLocale: "ru-RU" },
-  { code: "ar", nativeLabel: "🇸🇦 العربية", englishName: "Arabic", tmdbLocale: "ar-SA", rtl: true },
-  { code: "hu", nativeLabel: "🇭🇺 Magyar", englishName: "Hungarian", tmdbLocale: "hu-HU" },
-  { code: "pl", nativeLabel: "🇵🇱 Polski", englishName: "Polish", tmdbLocale: "pl-PL" },
-  { code: "nl", nativeLabel: "🇳🇱 Nederlands", englishName: "Dutch", tmdbLocale: "nl-NL" },
-  { code: "tr", nativeLabel: "🇹🇷 Türkçe", englishName: "Turkish", tmdbLocale: "tr-TR" },
-  { code: "hi", nativeLabel: "🇮🇳 हिन्दी", englishName: "Hindi", tmdbLocale: "hi-IN" },
-  { code: "pa", nativeLabel: "🇮🇳 ਪੰਜਾਬੀ", englishName: "Punjabi", tmdbLocale: "pa-IN" },
-  { code: "tl", nativeLabel: "🇵🇭 Tagalog / Filipino", englishName: "Tagalog", tmdbLocale: "tl-PH" },
-  { code: "zh-CN", nativeLabel: "🇨🇳 中文 (简体)", englishName: "Chinese (Simplified)", tmdbLocale: "zh-CN" },
-  { code: "ja", nativeLabel: "🇯🇵 日本語", englishName: "Japanese", tmdbLocale: "ja-JP" },
-  { code: "ko", nativeLabel: "🇰🇷 한국어", englishName: "Korean", tmdbLocale: "ko-KR" },
-  { code: "vi", nativeLabel: "🇻🇳 Tiếng Việt", englishName: "Vietnamese", tmdbLocale: "vi-VN" },
-  { code: "el", nativeLabel: "🇬🇷 Ελληνικά", englishName: "Greek", tmdbLocale: "el-GR" },
-  { code: "ro", nativeLabel: "🇷🇴 Română", englishName: "Romanian", tmdbLocale: "ro-RO" },
-  { code: "sv", nativeLabel: "🇸🇪 Svenska", englishName: "Swedish", tmdbLocale: "sv-SE" },
-  { code: "he", nativeLabel: "🇮🇱 עברית", englishName: "Hebrew", tmdbLocale: "he-IL", rtl: true },
-  { code: "ur", nativeLabel: "🇵🇰 اردو", englishName: "Urdu", tmdbLocale: "ur-PK", rtl: true },
+  { code: "auto", nativeLabel: "📱 Device Default (Auto)", englishName: "Device Default", tmdbLocale: "en-US", uiTranslate: false },
+  { code: "en", nativeLabel: "🇺🇸 English (Original)", englishName: "English", tmdbLocale: "en-US", uiTranslate: false },
+  { code: "en-GB", nativeLabel: "🇬🇧 English (British / UK)", englishName: "British English", tmdbLocale: "en-GB", uiTranslate: false },
+  { code: "en-CA", nativeLabel: "🇨🇦 English (Canada)", englishName: "Canadian English", tmdbLocale: "en-CA", uiTranslate: false },
+  { code: "en-AU", nativeLabel: "🇦🇺 English (Australia)", englishName: "Australian English", tmdbLocale: "en-AU", uiTranslate: false },
+  { code: "es", nativeLabel: "🇪🇸 Español", englishName: "Spanish", tmdbLocale: "es-ES", uiTranslate: true },
+  { code: "fr", nativeLabel: "🇫🇷 Français", englishName: "French", tmdbLocale: "fr-CA", uiTranslate: true },
+  { code: "de", nativeLabel: "🇩🇪 Deutsch", englishName: "German", tmdbLocale: "de-DE", uiTranslate: true },
+  { code: "pt", nativeLabel: "🇧🇷 Português", englishName: "Portuguese", tmdbLocale: "pt-BR", uiTranslate: true },
+  { code: "it", nativeLabel: "🇮🇹 Italiano", englishName: "Italian", tmdbLocale: "it-IT", uiTranslate: true },
+  { code: "uk", nativeLabel: "🇺🇦 Українська", englishName: "Ukrainian", tmdbLocale: "uk-UA", uiTranslate: true },
+  { code: "ru", nativeLabel: "🇷🇺 Русский", englishName: "Russian", tmdbLocale: "ru-RU", uiTranslate: true },
+  { code: "ar", nativeLabel: "🇸🇦 العربية", englishName: "Arabic", tmdbLocale: "ar-SA", rtl: true, uiTranslate: true },
+  { code: "hu", nativeLabel: "🇭🇺 Magyar", englishName: "Hungarian", tmdbLocale: "hu-HU", uiTranslate: true },
+  { code: "pl", nativeLabel: "🇵🇱 Polski", englishName: "Polish", tmdbLocale: "pl-PL", uiTranslate: true },
+  { code: "nl", nativeLabel: "🇳🇱 Nederlands", englishName: "Dutch", tmdbLocale: "nl-NL", uiTranslate: true },
+  { code: "tr", nativeLabel: "🇹🇷 Türkçe", englishName: "Turkish", tmdbLocale: "tr-TR", uiTranslate: true },
+  { code: "hi", nativeLabel: "🇮🇳 हिन्दी", englishName: "Hindi", tmdbLocale: "hi-IN", uiTranslate: true },
+  { code: "pa", nativeLabel: "🇮🇳 ਪੰਜਾਬੀ", englishName: "Punjabi", tmdbLocale: "pa-IN", uiTranslate: true },
+  { code: "tl", nativeLabel: "🇵🇭 Tagalog / Filipino", englishName: "Tagalog", tmdbLocale: "tl-PH", uiTranslate: true },
+  { code: "zh-CN", nativeLabel: "🇨🇳 中文 (简体)", englishName: "Chinese (Simplified)", tmdbLocale: "zh-CN", uiTranslate: true },
+  { code: "ja", nativeLabel: "🇯🇵 日本語", englishName: "Japanese", tmdbLocale: "ja-JP", uiTranslate: true },
+  { code: "ko", nativeLabel: "🇰🇷 한국어", englishName: "Korean", tmdbLocale: "ko-KR", uiTranslate: true },
+  { code: "vi", nativeLabel: "🇻🇳 Tiếng Việt", englishName: "Vietnamese", tmdbLocale: "vi-VN", uiTranslate: true },
+  { code: "el", nativeLabel: "🇬🇷 Ελληνικά", englishName: "Greek", tmdbLocale: "el-GR", uiTranslate: true },
+  { code: "ro", nativeLabel: "🇷🇴 Română", englishName: "Romanian", tmdbLocale: "ro-RO", uiTranslate: true },
+  { code: "sv", nativeLabel: "🇸🇪 Svenska", englishName: "Swedish", tmdbLocale: "sv-SE", uiTranslate: true },
+  { code: "he", nativeLabel: "🇮🇱 עברית", englishName: "Hebrew", tmdbLocale: "he-IL", rtl: true, uiTranslate: true },
+  { code: "ur", nativeLabel: "🇵🇰 اردو", englishName: "Urdu", tmdbLocale: "ur-PK", rtl: true, uiTranslate: true },
+];
+
+export const LOCALE_REGION_PROFILES: LocaleRegionProfile[] = [
+  {
+    key: "ru",
+    langCode: "ru",
+    languageName: "Russian",
+    nativeLabel: "🇷🇺 Русский",
+    flag: "🇷🇺",
+    regionLabel: "Russian (RU)",
+    globalFeedOption: "Russian",
+    originalLanguage: "ru",
+    watchRegion: "RU",
+    tmdbLocale: "ru-RU",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "en-GB",
+    langCode: "en-GB",
+    languageName: "British English",
+    nativeLabel: "🇬🇧 English (British / UK)",
+    flag: "🇬🇧",
+    regionLabel: "United Kingdom (UK)",
+    globalFeedOption: "British",
+    originalLanguage: "en",
+    originCountry: "GB",
+    watchRegion: "GB",
+    tmdbLocale: "en-GB",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+    isEnglishVariant: true,
+  },
+  {
+    key: "en-AU",
+    langCode: "en-AU",
+    languageName: "Australian English",
+    nativeLabel: "🇦🇺 English (Australia)",
+    flag: "🇦🇺",
+    regionLabel: "Australia (AU)",
+    globalFeedOption: "Australian",
+    originalLanguage: "en",
+    originCountry: "AU",
+    watchRegion: "AU",
+    tmdbLocale: "en-AU",
+    clockFormat: "12h",
+    promptOnAutoDetect: true,
+    isEnglishVariant: true,
+  },
+  {
+    key: "en-CA",
+    langCode: "en-CA",
+    languageName: "Canadian English",
+    nativeLabel: "🇨🇦 English (Canada)",
+    flag: "🇨🇦",
+    regionLabel: "Canada (CA)",
+    globalFeedOption: "Canada (All)",
+    originalLanguage: "en",
+    originCountry: "CA",
+    watchRegion: "CA",
+    tmdbLocale: "en-CA",
+    clockFormat: "12h",
+    promptOnAutoDetect: false,
+    isEnglishVariant: true,
+  },
+  {
+    key: "uk",
+    langCode: "uk",
+    languageName: "Ukrainian",
+    nativeLabel: "🇺🇦 Українська",
+    flag: "🇺🇦",
+    regionLabel: "Ukraine (UA)",
+    globalFeedOption: "Ukrainian",
+    originalLanguage: "uk",
+    watchRegion: "UA",
+    tmdbLocale: "uk-UA",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "de",
+    langCode: "de",
+    languageName: "German",
+    nativeLabel: "🇩🇪 Deutsch",
+    flag: "🇩🇪",
+    regionLabel: "Germany / German (DE)",
+    globalFeedOption: "German",
+    originalLanguage: "de",
+    originCountry: "DE",
+    watchRegion: "DE",
+    tmdbLocale: "de-DE",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "es",
+    langCode: "es",
+    languageName: "Spanish",
+    nativeLabel: "🇪🇸 Español",
+    flag: "🇪🇸",
+    regionLabel: "Spanish (ES / LATAM)",
+    globalFeedOption: "Spanish",
+    originalLanguage: "es",
+    watchRegion: "ES",
+    tmdbLocale: "es-ES",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "fr",
+    langCode: "fr",
+    languageName: "French",
+    nativeLabel: "🇫🇷 Français",
+    flag: "🇫🇷",
+    regionLabel: "French (FR / QC)",
+    globalFeedOption: "French",
+    originalLanguage: "fr",
+    watchRegion: "FR",
+    tmdbLocale: "fr-FR",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "pt",
+    langCode: "pt",
+    languageName: "Portuguese",
+    nativeLabel: "🇧🇷 Português",
+    flag: "🇧🇷",
+    regionLabel: "Portuguese (BR / PT)",
+    globalFeedOption: "Portuguese",
+    originalLanguage: "pt",
+    watchRegion: "BR",
+    tmdbLocale: "pt-BR",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "it",
+    langCode: "it",
+    languageName: "Italian",
+    nativeLabel: "🇮🇹 Italiano",
+    flag: "🇮🇹",
+    regionLabel: "Italy (IT)",
+    globalFeedOption: "Italian",
+    originalLanguage: "it",
+    watchRegion: "IT",
+    tmdbLocale: "it-IT",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "hu",
+    langCode: "hu",
+    languageName: "Hungarian",
+    nativeLabel: "🇭🇺 Magyar",
+    flag: "🇭🇺",
+    regionLabel: "Hungary (HU)",
+    globalFeedOption: "Hungarian",
+    originalLanguage: "hu",
+    watchRegion: "HU",
+    tmdbLocale: "hu-HU",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "ar",
+    langCode: "ar",
+    languageName: "Arabic",
+    nativeLabel: "🇸🇦 العربية",
+    flag: "🇸🇦",
+    regionLabel: "Arabic / Middle East",
+    globalFeedOption: "Arabic / Islamic",
+    originalLanguage: "ar",
+    watchRegion: "SA",
+    tmdbLocale: "ar-SA",
+    clockFormat: "12h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "pl",
+    langCode: "pl",
+    languageName: "Polish",
+    nativeLabel: "🇵🇱 Polski",
+    flag: "🇵🇱",
+    regionLabel: "Poland (PL)",
+    globalFeedOption: "Polish",
+    originalLanguage: "pl",
+    watchRegion: "PL",
+    tmdbLocale: "pl-PL",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "nl",
+    langCode: "nl",
+    languageName: "Dutch",
+    nativeLabel: "🇳🇱 Nederlands",
+    flag: "🇳🇱",
+    regionLabel: "Netherlands (NL)",
+    globalFeedOption: "Dutch",
+    originalLanguage: "nl",
+    watchRegion: "NL",
+    tmdbLocale: "nl-NL",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "tr",
+    langCode: "tr",
+    languageName: "Turkish",
+    nativeLabel: "🇹🇷 Türkçe",
+    flag: "🇹🇷",
+    regionLabel: "Turkey (TR)",
+    globalFeedOption: "Turkish",
+    originalLanguage: "tr",
+    watchRegion: "TR",
+    tmdbLocale: "tr-TR",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "hi",
+    langCode: "hi",
+    languageName: "Hindi",
+    nativeLabel: "🇮🇳 हिन्दी",
+    flag: "🇮🇳",
+    regionLabel: "India / Hindi (IN)",
+    globalFeedOption: "Hindi / Indian",
+    originalLanguage: "hi",
+    watchRegion: "IN",
+    tmdbLocale: "hi-IN",
+    clockFormat: "12h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "pa",
+    langCode: "pa",
+    languageName: "Punjabi",
+    nativeLabel: "🇮🇳 ਪੰਜਾਬੀ",
+    flag: "🇮🇳",
+    regionLabel: "Punjabi (IN)",
+    globalFeedOption: "Punjabi",
+    originalLanguage: "pa",
+    watchRegion: "IN",
+    tmdbLocale: "pa-IN",
+    clockFormat: "12h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "tl",
+    langCode: "tl",
+    languageName: "Tagalog",
+    nativeLabel: "🇵🇭 Tagalog / Filipino",
+    flag: "🇵🇭",
+    regionLabel: "Philippines (PH)",
+    globalFeedOption: "Tagalog / Filipino",
+    originalLanguage: "tl",
+    watchRegion: "PH",
+    tmdbLocale: "tl-PH",
+    clockFormat: "12h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "zh-CN",
+    langCode: "zh-CN",
+    languageName: "Chinese",
+    nativeLabel: "🇨🇳 中文 (简体)",
+    flag: "🇨🇳",
+    regionLabel: "Chinese (CN / TW / HK)",
+    globalFeedOption: "Chinese",
+    originalLanguage: "zh",
+    watchRegion: "HK",
+    tmdbLocale: "zh-CN",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "ja",
+    langCode: "ja",
+    languageName: "Japanese",
+    nativeLabel: "🇯🇵 日本語",
+    flag: "🇯🇵",
+    regionLabel: "Japan (JP)",
+    globalFeedOption: "Japanese",
+    originalLanguage: "ja",
+    watchRegion: "JP",
+    tmdbLocale: "ja-JP",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "ko",
+    langCode: "ko",
+    languageName: "Korean",
+    nativeLabel: "🇰🇷 한국어",
+    flag: "🇰🇷",
+    regionLabel: "South Korea (KR)",
+    globalFeedOption: "Korean",
+    originalLanguage: "ko",
+    watchRegion: "KR",
+    tmdbLocale: "ko-KR",
+    clockFormat: "12h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "vi",
+    langCode: "vi",
+    languageName: "Vietnamese",
+    nativeLabel: "🇻🇳 Tiếng Việt",
+    flag: "🇻🇳",
+    regionLabel: "Vietnam (VN)",
+    globalFeedOption: "Vietnamese",
+    originalLanguage: "vi",
+    watchRegion: "VN",
+    tmdbLocale: "vi-VN",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "el",
+    langCode: "el",
+    languageName: "Greek",
+    nativeLabel: "🇬🇷 Ελληνικά",
+    flag: "🇬🇷",
+    regionLabel: "Greece (GR)",
+    globalFeedOption: "Greek",
+    originalLanguage: "el",
+    watchRegion: "GR",
+    tmdbLocale: "el-GR",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "ro",
+    langCode: "ro",
+    languageName: "Romanian",
+    nativeLabel: "🇷🇴 Română",
+    flag: "🇷🇴",
+    regionLabel: "Romania (RO)",
+    globalFeedOption: "Romanian",
+    originalLanguage: "ro",
+    watchRegion: "RO",
+    tmdbLocale: "ro-RO",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "sv",
+    langCode: "sv",
+    languageName: "Swedish",
+    nativeLabel: "🇸🇪 Svenska",
+    flag: "🇸🇪",
+    regionLabel: "Sweden (SE)",
+    globalFeedOption: "Swedish",
+    originalLanguage: "sv",
+    watchRegion: "SE",
+    tmdbLocale: "sv-SE",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "he",
+    langCode: "he",
+    languageName: "Hebrew",
+    nativeLabel: "🇮🇱 עברית",
+    flag: "🇮🇱",
+    regionLabel: "Israel (IL)",
+    globalFeedOption: "Hebrew",
+    originalLanguage: "he",
+    watchRegion: "IL",
+    tmdbLocale: "he-IL",
+    clockFormat: "24h",
+    promptOnAutoDetect: true,
+  },
+  {
+    key: "ur",
+    langCode: "ur",
+    languageName: "Urdu",
+    nativeLabel: "🇵🇰 اردو",
+    flag: "🇵🇰",
+    regionLabel: "Pakistan / Urdu (PK)",
+    globalFeedOption: "Urdu",
+    originalLanguage: "ur",
+    watchRegion: "PK",
+    tmdbLocale: "ur-PK",
+    clockFormat: "12h",
+    promptOnAutoDetect: true,
+  },
 ];
 
 const RTL_LANG_CODES = new Set(["ar", "he", "iw", "fa", "ur", "ps", "sd", "yi"]);
@@ -125,22 +559,30 @@ const SKIP_TAGS = new Set([
   "AUDIO",
 ]);
 
-// ─── Language Detection & Preference Storage ─────────────────────────────────
+// ─── Language Detection, Regional English Preservation & Secondary Fallback ──
 
 export function normalizeLanguageCode(raw?: string | null): string {
   if (!raw) return "en";
-  const cleaned = String(raw).trim().replace("_", "-");
+  const cleaned = String(raw).trim().replace(/_/g, "-");
   if (!cleaned) return "en";
   const lower = cleaned.toLowerCase();
   if (lower === "auto") return "auto";
+  if (lower === "en-gb" || lower === "en-uk") return "en-GB";
+  if (lower === "en-au") return "en-AU";
+  if (lower === "en-ca") return "en-CA";
   if (lower.startsWith("zh-tw") || lower.startsWith("zh-hk") || lower.startsWith("zh-hant")) {
-    return "zh-TW";
+    return "zh-CN";
   }
   if (lower.startsWith("zh")) return "zh-CN";
   const base = lower.split("-")[0];
   if (base === "fil") return "tl";
   if (base === "iw") return "he";
   return base || "en";
+}
+
+export function isEnglishVariant(code?: string | null): boolean {
+  const norm = normalizeLanguageCode(code);
+  return norm === "en" || norm.startsWith("en-");
 }
 
 export function getDeviceLanguageCode(): string {
@@ -150,6 +592,24 @@ export function getDeviceLanguageCode(): string {
     navigator.language ||
     "en";
   return normalizeLanguageCode(raw);
+}
+
+/**
+ * Reads the device's ordered language preferences and returns the user's best
+ * secondary ISO 639-1 language (different from `primaryIso`) — falling back to `"en"`
+ * so regional catalogs can seamlessly backfill without ever showing an empty grid.
+ */
+export function getSecondaryFallbackLanguage(primaryIso?: string | null): string {
+  const primaryBase = String(primaryIso || "en").toLowerCase().split("-")[0];
+  if (typeof navigator !== "undefined" && Array.isArray(navigator.languages)) {
+    for (const rawLang of navigator.languages) {
+      const base = normalizeLanguageCode(rawLang).toLowerCase().split("-")[0];
+      if (base && base !== "auto" && base !== primaryBase && /^[a-z]{2}$/.test(base)) {
+        return base;
+      }
+    }
+  }
+  return primaryBase === "en" ? "en" : "en";
 }
 
 export function getSavedAppLanguagePreference(): string {
@@ -180,7 +640,9 @@ export function isLanguageRtl(langCode: string): boolean {
 
 export function getLanguageDisplayLabel(langCode: string): string {
   const norm = normalizeLanguageCode(langCode);
-  const found = SUPPORTED_APP_LANGUAGES.find((l) => l.code.toLowerCase() === norm.toLowerCase());
+  const found = SUPPORTED_APP_LANGUAGES.find(
+    (l) => l.code.toLowerCase() === norm.toLowerCase()
+  );
   if (found) return found.nativeLabel;
   try {
     if (typeof Intl !== "undefined" && typeof (Intl as any).DisplayNames === "function") {
@@ -194,10 +656,303 @@ export function getLanguageDisplayLabel(langCode: string): string {
   return norm.toUpperCase();
 }
 
+export function getLocaleRegionProfile(code?: string | null): LocaleRegionProfile | null {
+  const norm = normalizeLanguageCode(code);
+  if (!norm || norm === "auto" || norm === "en") return null;
+
+  const exact = LOCALE_REGION_PROFILES.find(
+    (p) => p.key.toLowerCase() === norm.toLowerCase() || p.langCode.toLowerCase() === norm.toLowerCase()
+  );
+  if (exact) return exact;
+
+  const base = norm.toLowerCase().split("-")[0];
+  return (
+    LOCALE_REGION_PROFILES.find((p) => p.key.toLowerCase() === base) || null
+  );
+}
+
+export function getRegionProfileForGlobalFeed(feedName?: string | null): LocaleRegionProfile | null {
+  if (!feedName) return null;
+  const trimmed = feedName.trim();
+  if (!trimmed || trimmed === "All (Default)" || trimmed === "English") return null;
+
+  const exact = LOCALE_REGION_PROFILES.find(
+    (p) => p.globalFeedOption.toLowerCase() === trimmed.toLowerCase()
+  );
+  if (exact) return exact;
+
+  // Handle legacy Canadian regional sub-feeds gracefully
+  if (
+    trimmed === "Ontario / Toronto" ||
+    trimmed === "Atlantic Canada" ||
+    trimmed === "Western Canada"
+  ) {
+    return getLocaleRegionProfile("en-CA");
+  }
+  return null;
+}
+
+export function getActiveRegionProfile(): LocaleRegionProfile | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const activeFeed = localStorage.getItem(GLOBAL_FEED_STORAGE_KEY);
+    if (activeFeed && activeFeed !== "All (Default)") {
+      const fromFeed = getRegionProfileForGlobalFeed(activeFeed);
+      if (fromFeed) return fromFeed;
+    }
+    const raw = localStorage.getItem(REGION_PROFILE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { key?: string };
+      if (parsed?.key) {
+        return getLocaleRegionProfile(parsed.key);
+      }
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+  return null;
+}
+
 export function getActiveTmdbLanguage(): string {
+  const activeRegion = getActiveRegionProfile();
+  if (activeRegion?.tmdbLocale) return activeRegion.tmdbLocale;
+
   const eff = getEffectiveAppLanguage();
-  const match = SUPPORTED_APP_LANGUAGES.find((l) => l.code.toLowerCase() === eff.toLowerCase());
-  return match?.tmdbLocale || (eff === "en" ? "en-US" : eff);
+  const match = SUPPORTED_APP_LANGUAGES.find(
+    (l) => l.code.toLowerCase() === eff.toLowerCase()
+  );
+  return match?.tmdbLocale || (isEnglishVariant(eff) ? "en-US" : eff);
+}
+
+// ─── Smart Regional Sync Prompt State & Atomic Suite Applier ────────────────
+
+interface PromptDecisionsMap {
+  [profileKey: string]: {
+    status: "accepted" | "dismissed";
+    updatedAt: number;
+  };
+}
+
+function loadPromptDecisions(): PromptDecisionsMap {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(REGION_PROMPT_DECISIONS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as PromptDecisionsMap)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePromptDecision(profileKey: string, status: "accepted" | "dismissed"): void {
+  if (typeof window === "undefined" || !profileKey) return;
+  try {
+    const map = loadPromptDecisions();
+    map[profileKey] = { status, updatedAt: Date.now() };
+    localStorage.setItem(REGION_PROMPT_DECISIONS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function clearPromptDecision(profileKey: string): void {
+  if (typeof window === "undefined" || !profileKey) return;
+  try {
+    const map = loadPromptDecisions();
+    if (map[profileKey]) {
+      delete map[profileKey];
+      localStorage.setItem(REGION_PROMPT_DECISIONS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export interface PendingRegionalSyncPrompt {
+  profile: LocaleRegionProfile;
+  source: "system_os" | "manual_language_switch";
+  secondaryLangCode: string;
+  secondaryLangLabel: string;
+}
+
+/**
+ * Evaluates whether the user should be shown the friendly interactive Regional
+ * Sync Toast ("Hey, we noticed you're using Russian / British...").
+ */
+export function getPendingRegionalSyncPrompt(options?: {
+  ignoreDismissed?: boolean;
+  source?: "system_os" | "manual_language_switch";
+}): PendingRegionalSyncPrompt | null {
+  if (typeof window === "undefined") return null;
+
+  const pref = getSavedAppLanguagePreference();
+  const effectiveLang = getEffectiveAppLanguage();
+  const profile = getLocaleRegionProfile(effectiveLang);
+  if (!profile) return null;
+
+  const source: "system_os" | "manual_language_switch" =
+    options?.source || (pref === "auto" ? "system_os" : "manual_language_switch");
+
+  // On passive OS auto-detect, only prompt for profiles flagged for auto-detect
+  if (source === "system_os" && !profile.promptOnAutoDetect) {
+    return null;
+  }
+
+  // Already synced to this exact region feed -> no prompt needed!
+  const currentFeed = localStorage.getItem(GLOBAL_FEED_STORAGE_KEY) || "All (Default)";
+  if (currentFeed.toLowerCase() === profile.globalFeedOption.toLowerCase()) {
+    return null;
+  }
+
+  // Respect prior decision unless user just explicitly picked this language
+  if (!options?.ignoreDismissed) {
+    const decisions = loadPromptDecisions();
+    if (decisions[profile.key]) {
+      return null;
+    }
+  }
+
+  const secondaryCode = getSecondaryFallbackLanguage(profile.originalLanguage);
+  return {
+    profile,
+    source,
+    secondaryLangCode: secondaryCode,
+    secondaryLangLabel:
+      secondaryCode === "en" ? "English" : getLanguageDisplayLabel(secondaryCode),
+  };
+}
+
+export function dismissRegionalSyncPrompt(profileKey: string): void {
+  savePromptDecision(profileKey, "dismissed");
+}
+
+/**
+ * Atomically switches the user's Catalog Region Feed, TMDB priority language,
+ * Watch Providers region, and (optionally) Regional Clock Format (12h/24h),
+ * then purges stale catalog caches and notifies all mounted screens to refresh immediately!
+ */
+export function applyRegionalSuiteForProfile(
+  profile: LocaleRegionProfile,
+  options?: { includeRegionalSettings?: boolean }
+): void {
+  if (typeof window === "undefined") return;
+  const includeSettings = options?.includeRegionalSettings !== false;
+
+  try {
+    localStorage.setItem(GLOBAL_FEED_STORAGE_KEY, profile.globalFeedOption);
+    localStorage.setItem(
+      REGION_PROFILE_STORAGE_KEY,
+      JSON.stringify({
+        key: profile.key,
+        globalFeedOption: profile.globalFeedOption,
+        updatedAt: Date.now(),
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+
+  void writeDeviceVaultJson(
+    "settings",
+    VAULT_REGION_FILE,
+    {
+      key: profile.key,
+      globalFeedOption: profile.globalFeedOption,
+      updatedAt: Date.now(),
+    },
+    { ttlMs: 0, preferShared: true }
+  );
+
+  savePromptDecision(profile.key, "accepted");
+
+  if (includeSettings) {
+    try {
+      setClockFormat(profile.clockFormat);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  // Purge stale default-region TMDB caches so Home/Movies/TV populate fresh regional hits immediately
+  try {
+    purgeOldTmdbCaches();
+  } catch {
+    // ignore
+  }
+
+  // Notify Index, Sidebar, TMDB Scraper & Root immediately
+  window.dispatchEvent(
+    new CustomEvent("rabtv_global_feed_updated", {
+      detail: profile.globalFeedOption,
+    })
+  );
+  window.dispatchEvent(
+    new CustomEvent(REGION_PROFILE_UPDATED_EVENT, {
+      detail: profile,
+    })
+  );
+  window.dispatchEvent(new Event("rabtv_settings_updated"));
+}
+
+/**
+ * Syncs `REGION_PROFILE_STORAGE_KEY` when a user manually changes the Region dropdown in Sidebar.
+ */
+export function syncRegionProfileFromGlobalFeed(feedName: string): void {
+  if (typeof window === "undefined") return;
+  const profile = getRegionProfileForGlobalFeed(feedName);
+  try {
+    if (profile) {
+      localStorage.setItem(
+        REGION_PROFILE_STORAGE_KEY,
+        JSON.stringify({
+          key: profile.key,
+          globalFeedOption: profile.globalFeedOption,
+          updatedAt: Date.now(),
+        })
+      );
+      savePromptDecision(profile.key, "accepted");
+    } else {
+      localStorage.removeItem(REGION_PROFILE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  window.dispatchEvent(
+    new CustomEvent(REGION_PROFILE_UPDATED_EVENT, {
+      detail: profile,
+    })
+  );
+}
+
+export function resetRegionalSuiteToDefault(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(GLOBAL_FEED_STORAGE_KEY, "All (Default)");
+    localStorage.removeItem(REGION_PROFILE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  void writeDeviceVaultJson(
+    "settings",
+    VAULT_REGION_FILE,
+    { key: null, globalFeedOption: "All (Default)", updatedAt: Date.now() },
+    { ttlMs: 0, preferShared: true }
+  );
+  try {
+    purgeOldTmdbCaches();
+  } catch {
+    // ignore
+  }
+  window.dispatchEvent(
+    new CustomEvent("rabtv_global_feed_updated", { detail: "All (Default)" })
+  );
+  window.dispatchEvent(
+    new CustomEvent(REGION_PROFILE_UPDATED_EVENT, { detail: null })
+  );
+  window.dispatchEvent(new Event("rabtv_settings_updated"));
 }
 
 export function setAppLanguagePreference(code: string): void {
@@ -215,10 +970,30 @@ export function setAppLanguagePreference(code: string): void {
 
   applyLanguageToDocumentAndDom();
   window.dispatchEvent(new Event(APP_LANGUAGE_UPDATED_EVENT));
+
+  // If the user explicitly switched to a language/regional English (e.g. Russian or British)
+  // whose catalog region isn't active yet, offer the interactive Regional Sync Toast!
+  const effectiveAfter = getEffectiveAppLanguage();
+  const matchedProfile = getLocaleRegionProfile(effectiveAfter);
+  if (matchedProfile) {
+    clearPromptDecision(matchedProfile.key);
+    const pending = getPendingRegionalSyncPrompt({
+      ignoreDismissed: true,
+      source: "manual_language_switch",
+    });
+    if (pending) {
+      window.dispatchEvent(
+        new CustomEvent(REGION_SYNC_PROMPT_EVENT, { detail: pending })
+      );
+    }
+  }
 }
 
-export function revertAppToEnglish(): void {
+export function revertAppToEnglish(alsoResetRegion = false): void {
   setAppLanguagePreference("en");
+  if (alsoResetRegion) {
+    resetRegionalSuiteToDefault();
+  }
 }
 
 // ─── Per-Language Device-Local Translation Cache ─────────────────────────────
@@ -236,7 +1011,7 @@ function getLangCacheSync(lang: string): Record<string, string> {
       const raw = localStorage.getItem(`${CACHE_STORAGE_PREFIX}${lang}`);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           loaded = parsed as Record<string, string>;
         }
       }
@@ -257,7 +1032,7 @@ async function hydrateLangCacheFromVault(lang: string): Promise<void> {
       `i18n_cache_${lang}.json`,
       { preferShared: false }
     );
-    if (fromVault && typeof fromVault === "object") {
+    if (fromVault && typeof fromVault === "object" && !Array.isArray(fromVault)) {
       const cur = getLangCacheSync(lang);
       const merged = { ...fromVault, ...cur };
       memCaches.set(lang, merged);
@@ -295,7 +1070,7 @@ function schedulePersistLangCache(lang: string): void {
       // If localStorage is tight, device-vault still stores it on disk
     }
     void writeDeviceVaultJson("catalog_cache", `i18n_cache_${lang}.json`, trimmed, {
-      ttlMs: 30 * 24 * 60 * 60 * 1000, // 30 days on device disk
+      ttlMs: 30 * 24 * 60 * 60 * 1000,
       preferShared: false,
     });
   }, 900);
@@ -349,7 +1124,6 @@ async function fetchGoogleTranslateBatch(
   const out: Record<string, string> = {};
   if (phrases.length === 0) return out;
 
-  // Use a unique numeric-looking delimiter that translation engines preserve cleanly
   const SEP = "\n[[[991827]]]\n";
   const joined = phrases.join(SEP);
 
@@ -380,7 +1154,6 @@ async function fetchGoogleTranslateBatch(
       return out;
     }
 
-    // If batch delimiter shifted slightly, translate individually (small fallback)
     for (const phrase of phrases.slice(0, 8)) {
       const singleRes = await fetch(
         `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=${encodeURIComponent(
@@ -410,11 +1183,14 @@ async function fetchMyMemoryFallback(
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const phrase of phrases.slice(0, 6)) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
     try {
       const res = await fetch(
         `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
           phrase
-        )}&langpair=en|${encodeURIComponent(targetLang)}`
+        )}&langpair=en|${encodeURIComponent(targetLang)}`,
+        { signal: controller.signal }
       );
       if (!res.ok) continue;
       const json = await res.json();
@@ -424,6 +1200,8 @@ async function fetchMyMemoryFallback(
       }
     } catch {
       break;
+    } finally {
+      window.clearTimeout(timer);
     }
   }
   return out;
@@ -437,7 +1215,6 @@ async function translateBatch(
   const missing = phrases.filter((p) => !cache[p]);
   if (missing.length === 0) return cache;
 
-  // Tier 1: Built-in on-device browser AI Translator (Desktop Chrome / Chromebook Plus)
   if (typeof self !== "undefined" && "Translator" in self && !builtInFailedLangs.has(targetLang)) {
     const resolvedHere: Record<string, string> = {};
     for (const p of missing) {
@@ -452,8 +1229,6 @@ async function translateBatch(
     }
   }
 
-  // Tier 2: Free keyless client-side translation (Android Phones, Projectors, Fire Sticks, Web)
-  // Chunk into ~1200-char URL-safe batches so requests stay lightning fast
   const chunks: string[][] = [];
   let curChunk: string[] = [];
   let curLen = 0;
@@ -533,10 +1308,8 @@ function shouldTranslatePhrase(raw: string): boolean {
   const trimmed = raw.trim();
   if (trimmed.length < 2 || trimmed.length > 340) return false;
   if (NEVER_TRANSLATE_EXACT.has(trimmed)) return false;
-  // Must contain at least 2 ASCII letters (skips pure emojis, numbers, clocks, symbols)
   const letters = trimmed.match(/[a-zA-Z]/g);
   if (!letters || letters.length < 2) return false;
-  // Skip URLs, emails, version strings (v2.6.9.0), S1 E2 badges, or hex/device IDs
   if (/^(https?:\/\/|www\.|v\d+\.\d+|S\d+\s*[•·-]?\s*E\d+|\d+:\d+|#[0-9a-f]{3,8}$)/i.test(trimmed)) {
     return false;
   }
@@ -584,7 +1357,7 @@ function restoreAllNodesToOriginalEnglish(): void {
 
 async function runDomTranslationPass(targetLang: string): Promise<void> {
   if (typeof document === "undefined" || !document.body) return;
-  if (targetLang === "en") {
+  if (isEnglishVariant(targetLang)) {
     restoreAllNodesToOriginalEnglish();
     return;
   }
@@ -599,7 +1372,6 @@ async function runDomTranslationPass(targetLang: string): Promise<void> {
     const placeholderTargets: Array<{ el: HTMLElement; core: string }> = [];
     const neededPhrases = new Set<string>();
 
-    // 1. Walk visible text nodes safely
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let current = walker.nextNode() as Text | null;
     while (current) {
@@ -611,7 +1383,6 @@ async function runDomTranslationPass(targetLang: string): Promise<void> {
           rec = { original: curVal, applied: curVal };
           trackedTextNodes.set(current, rec);
         } else if (curVal !== rec.applied) {
-          // React updated this node dynamically -> refresh original English source!
           rec.original = curVal;
           rec.applied = curVal;
         }
@@ -626,7 +1397,6 @@ async function runDomTranslationPass(targetLang: string): Promise<void> {
       current = walker.nextNode() as Text | null;
     }
 
-    // 2. Also translate input placeholders cleanly
     const inputs = document.body.querySelectorAll<HTMLElement>(
       "input[placeholder], textarea[placeholder]"
     );
@@ -649,7 +1419,6 @@ async function runDomTranslationPass(targetLang: string): Promise<void> {
       }
     });
 
-    // Apply already-cached phrases IMMEDIATELY (0ms flash!)
     for (const item of textTargets) {
       const tr = cache[item.core];
       if (tr) {
@@ -670,12 +1439,10 @@ async function runDomTranslationPass(targetLang: string): Promise<void> {
       }
     }
 
-    // Fetch only uncached phrases (capped at 60 per pass so pages stay responsive)
     if (neededPhrases.size > 0 && activeTargetLang === targetLang) {
       const batch = Array.from(neededPhrases).slice(0, 60);
       await translateBatch(batch, targetLang);
 
-      // Verify user didn't revert to English while network was in flight!
       if (activeTargetLang !== targetLang) return;
 
       const updatedCache = getLangCacheSync(targetLang);
@@ -708,7 +1475,7 @@ async function runDomTranslationPass(targetLang: string): Promise<void> {
 
 function scheduleDomTranslationSweep(): void {
   if (typeof window === "undefined") return;
-  if (activeTargetLang === "en") return;
+  if (isEnglishVariant(activeTargetLang)) return;
   if (sweepDebounceTimer) window.clearTimeout(sweepDebounceTimer);
   sweepDebounceTimer = window.setTimeout(() => {
     sweepDebounceTimer = null;
@@ -725,7 +1492,7 @@ export function applyLanguageToDocumentAndDom(): void {
   document.documentElement.dir = isLanguageRtl(effLang) ? "rtl" : "ltr";
   document.documentElement.setAttribute("data-app-lang", effLang);
 
-  if (effLang === "en") {
+  if (isEnglishVariant(effLang)) {
     restoreAllNodesToOriginalEnglish();
   } else {
     void runDomTranslationPass(effLang);
@@ -733,7 +1500,7 @@ export function applyLanguageToDocumentAndDom(): void {
 }
 
 /**
- * Starts the automatic device-language watcher & React-safe live DOM translator.
+ * Starts the automatic device-language watcher, regional sync detector & React-safe live DOM translator.
  * Call once inside `__root.tsx` `useEffect`. Returns a clean teardown function.
  */
 export function initDeviceAutoTranslator(): () => void {
@@ -741,7 +1508,7 @@ export function initDeviceAutoTranslator(): () => void {
     return () => {};
   }
 
-  // Hydrate persistent preference from device vault if localStorage was wiped
+  // Hydrate persistent language & region preferences from device vault if localStorage was wiped
   if (!localStorage.getItem(PREF_STORAGE_KEY)) {
     void readDeviceVaultJson<{ pref?: string }>("settings", VAULT_PREF_FILE, {
       preferShared: true,
@@ -758,12 +1525,35 @@ export function initDeviceAutoTranslator(): () => void {
     });
   }
 
+  if (!localStorage.getItem(GLOBAL_FEED_STORAGE_KEY)) {
+    void readDeviceVaultJson<{ key?: string | null; globalFeedOption?: string }>(
+      "settings",
+      VAULT_REGION_FILE,
+      { preferShared: true }
+    ).then((savedReg) => {
+      if (savedReg?.globalFeedOption && savedReg.globalFeedOption !== "All (Default)") {
+        try {
+          localStorage.setItem(GLOBAL_FEED_STORAGE_KEY, savedReg.globalFeedOption);
+          if (savedReg.key) {
+            localStorage.setItem(REGION_PROFILE_STORAGE_KEY, JSON.stringify(savedReg));
+          }
+        } catch {
+          // ignore
+        }
+        window.dispatchEvent(
+          new CustomEvent("rabtv_global_feed_updated", {
+            detail: savedReg.globalFeedOption,
+          })
+        );
+      }
+    });
+  }
+
   applyLanguageToDocumentAndDom();
 
-  // Watch route transitions & dynamic modals to translate new text automatically
   if (!domObserver && document.body) {
     domObserver = new MutationObserver(() => {
-      if (activeTargetLang !== "en") {
+      if (!isEnglishVariant(activeTargetLang)) {
         scheduleDomTranslationSweep();
       }
     });
@@ -773,13 +1563,22 @@ export function initDeviceAutoTranslator(): () => void {
     });
   }
 
-  const onLangChange = () => applyLanguageToDocumentAndDom();
+  const onLangChange = () => {
+    applyLanguageToDocumentAndDom();
+    const pending = getPendingRegionalSyncPrompt({ source: "system_os" });
+    if (pending) {
+      window.dispatchEvent(
+        new CustomEvent(REGION_SYNC_PROMPT_EVENT, { detail: pending })
+      );
+    }
+  };
+
   window.addEventListener("languagechange", onLangChange);
-  window.addEventListener(APP_LANGUAGE_UPDATED_EVENT, onLangChange);
+  window.addEventListener(APP_LANGUAGE_UPDATED_EVENT, applyLanguageToDocumentAndDom);
 
   return () => {
     window.removeEventListener("languagechange", onLangChange);
-    window.removeEventListener(APP_LANGUAGE_UPDATED_EVENT, onLangChange);
+    window.removeEventListener(APP_LANGUAGE_UPDATED_EVENT, applyLanguageToDocumentAndDom);
     if (sweepDebounceTimer) {
       window.clearTimeout(sweepDebounceTimer);
       sweepDebounceTimer = null;
