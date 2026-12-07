@@ -36,6 +36,7 @@ import {
   buildSignedDeviceProof,
   computeHardwareAttestationHash,
 } from "./web-device-crypto";
+import { collectFullDeviceHardwareProfile } from "./trial-monitor";
 
 export const WEB_AUTH_UPDATED_EVENT = "rabtv_web_auth_updated";
 
@@ -1099,13 +1100,26 @@ export async function startWebTrialAndRegister(input: {
     };
   }
 
+  const fullHwProfile = await collectFullDeviceHardwareProfile();
+  const profileSigHash = await sha256B64u(
+    `web-sig:${fullHwProfile.gpu}|${fullHwProfile.screen}|${fullHwProfile.cpuCores}|${fullHwProfile.ramGB}|${fullHwProfile.platform}`
+  );
+  const shortSigHash = profileSigHash.slice(0, 24);
+
   // Anti-Bypass Check 2: Did this physical hardware already claim a trial in `trial_devices.json`?
   const existingTrials = await readTrialsArrayFromGist(vaultRes.gist);
   const existingGistTrial = existingTrials.find((entry: any) => {
     if (!entry || typeof entry !== "object") return false;
     const eDev = String(entry.deviceId || entry.device_id || "").trim();
     const eFp = String(entry.hwFingerprint || entry.fingerprint || entry.fpHash || "").trim();
-    return (eDev && eDev === webDeviceId) || (eFp && eFp === shortHwFp);
+    const eAid = String(entry.androidIdHash || entry.deviceProfile?.androidIdHash || "").trim();
+    const eSigH = String(entry.webHwSigHash || "").trim();
+    return (
+      (eDev && eDev === webDeviceId) ||
+      (eFp && eFp === shortHwFp) ||
+      (fullHwProfile.androidIdHash && eAid && eAid === fullHwProfile.androidIdHash) ||
+      (eSigH && eSigH === shortSigHash)
+    );
   });
   if (existingGistTrial) {
     return {
@@ -1164,15 +1178,18 @@ export async function startWebTrialAndRegister(input: {
   vault.accounts[usernameLower] = newAcct;
   vault.keyOwners[keyHash] = usernameLower;
 
-  // Record in `trial_devices.json` in the SAME atomic PATCH so Admin sees it immediately!
+  // Record FULL device hardware telemetry in `trial_devices.json` in the SAME atomic PATCH!
   const newTrialRecord = {
     recordId: `trl_${now.toString(36)}_${trialCode.slice(-4).toLowerCase()}`,
     trialCode,
     name: username,
     age: cleanAge,
     deviceId: webDeviceId,
+    androidIdHash: fullHwProfile.androidIdHash || undefined,
     hwFingerprint: shortHwFp,
-    deviceSignature: proof.platformLabel,
+    webHwSigHash: shortSigHash,
+    deviceSignature: fullHwProfile.signature || proof.platformLabel,
+    deviceProfile: fullHwProfile,
     appVersion: "Web",
     claimedAt: new Date(now).toISOString(),
     expiresAt: new Date(expiresAt).toISOString(),
@@ -1264,7 +1281,38 @@ export async function upgradeWebTrialWithKey(input: {
   acct.updatedAt = now;
   vault.keyOwners[newKeyHash] = usernameLower;
 
-  const saveRes = await writeVaultToGist(vault);
+  // Also mark their trial_devices.json record as upgraded to Lifetime in the same atomic PATCH
+  const extraFiles: Record<string, { content: string }> = {};
+  try {
+    const trialsList = await readTrialsArrayFromGist(vaultRes.gist);
+    let trialChanged = false;
+    const updatedTrials = trialsList.map((t: any) => {
+      if (!t || typeof t !== "object") return t;
+      const tName = String(t.name || "").trim().toLowerCase();
+      const tCode = String(t.trialCode || "").trim().toUpperCase();
+      if (
+        (acct.trialCode && tCode === acct.trialCode.toUpperCase()) ||
+        (tName && tName === usernameLower)
+      ) {
+        trialChanged = true;
+        return {
+          ...t,
+          upgradedKey: input.activationKey.trim(),
+          upgradedAt: new Date(now).toISOString(),
+        };
+      }
+      return t;
+    });
+    if (trialChanged) {
+      extraFiles[TRIAL_DEVICES_FILENAME] = {
+        content: JSON.stringify(updatedTrials, null, 2),
+      };
+    }
+  } catch {
+    // non-fatal
+  }
+
+  const saveRes = await writeVaultToGist(vault, extraFiles);
   if (!saveRes.ok) {
     return { ok: false, code: "SAVE_ERROR", error: saveRes.error };
   }
@@ -1289,6 +1337,70 @@ export async function upgradeWebTrialWithKey(input: {
   }
 
   return { ok: true, username: acct.username, accessType: "lifetime" };
+}
+
+/**
+ * Called right after `redeemPushedLifetimeKey()` consumes an Admin-pushed key:
+ * Promotes the currently signed-in Web Trial user to permanent Lifetime Access
+ * inside BOTH `web_users_vault.json` AND the live signed `WebSessionState`,
+ * so the bottom-left Web Dock pill immediately drops "7d left" and switches to
+ * "★ Lifetime" (and stays Lifetime across every future sign-in!).
+ */
+export async function promoteCurrentWebSessionToLifetime(input: {
+  activationKey: string;
+  usernameHint?: string;
+}): Promise<WebAuthActionResult> {
+  const cfg = getGitHubAuthConfig();
+  const cur = loadStoredSession();
+  const targetName = sanitizeUsername(cur?.username || input.usernameHint || "");
+  const usernameLower = targetName.toLowerCase();
+  const cleanKey = String(input.activationKey || "").trim();
+  const now = Date.now();
+
+  if (!usernameLower) {
+    return { ok: false, code: "NO_SESSION", error: "No active web session." };
+  }
+
+  // 1. Update encrypted `web_users_vault.json` on GitHub Gist so future logins stay Lifetime!
+  try {
+    const vaultRes = await readVaultFromGist(true);
+    if (vaultRes.ok && vaultRes.vault) {
+      const vault = vaultRes.vault;
+      const acct = vault.accounts[usernameLower];
+      if (acct) {
+        const newKeyHash = await sha256B64u(cleanKey.toUpperCase());
+        acct.accessType = "lifetime";
+        acct.keyHash = newKeyHash;
+        acct.keyHint = cleanKey.slice(-4).toUpperCase();
+        acct.trialExpiresAt = undefined;
+        acct.updatedAt = now;
+        vault.keyOwners[newKeyHash] = usernameLower;
+        await writeVaultToGist(vault);
+      }
+    }
+  } catch {
+    // Even if vault sync hiccups transiently, update live local session below
+  }
+
+  // 2. Immediately re-sign & persist the live WebSessionState so bottom-left pill updates NOW!
+  if (cur) {
+    const baseSess = {
+      authenticated: true,
+      username: cur.username,
+      age: cur.age,
+      accessType: "lifetime" as WebAccessType,
+      platformLabel: cur.platformLabel,
+      sessionEpoch: cur.sessionEpoch,
+      deviceKeyThumbprint: cur.deviceKeyThumbprint,
+      deviceTokenHash: cur.deviceTokenHash,
+      issuedAt: now,
+      expiresAtMs: now + SESSION_TTL_MS,
+    };
+    const signature = await signSessionEnvelope(baseSess, cfg.vaultSecret);
+    persistSession({ ...baseSess, signature });
+  }
+
+  return { ok: true, username: targetName, accessType: "lifetime" };
 }
 
 export async function loginWebAccount(input: {
@@ -1531,6 +1643,25 @@ export async function verifyWebSessionLive(forceGist = false): Promise<boolean> 
       persistSession(null);
       return false;
     }
+  }
+
+  // Auto-sync if account was promoted from trial -> lifetime on the vault
+  if (cur.accessType === "trial" && acct.accessType === "lifetime") {
+    const now = Date.now();
+    const upgradedSess = {
+      authenticated: true,
+      username: acct.username,
+      age: acct.age ?? cur.age,
+      accessType: "lifetime" as WebAccessType,
+      platformLabel: cur.platformLabel,
+      sessionEpoch: acct.sessionEpoch,
+      deviceKeyThumbprint: cur.deviceKeyThumbprint,
+      deviceTokenHash: cur.deviceTokenHash,
+      issuedAt: now,
+      expiresAtMs: now + SESSION_TTL_MS,
+    };
+    const nextSig = await signSessionEnvelope(upgradedSess, cfg.vaultSecret);
+    persistSession({ ...upgradedSess, signature: nextSig });
   }
 
   return true;
