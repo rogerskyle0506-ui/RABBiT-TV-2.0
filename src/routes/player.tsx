@@ -1567,6 +1567,7 @@ export function PlayerPage() {
   const triedStreamsRef = useRef<Set<CinemaStreamId>>(new Set());
   const iframeLoadedRef = useRef<boolean>(false);
   const settleTimerRef = useRef<number | null>(null);
+  const streamLoadGenRef = useRef<number>(0);
   const loadingVideoRef = useRef<HTMLVideoElement>(null);
   const [loadingVideoReady, setLoadingVideoReady] = useState<boolean>(false);
   const [loadingVideoFailed, setLoadingVideoFailed] = useState<boolean>(false);
@@ -1610,8 +1611,14 @@ export function PlayerPage() {
     window.addEventListener(CAST_STATE_UPDATED_EVENT, syncCast);
     return () => {
       window.removeEventListener(CAST_STATE_UPDATED_EVENT, syncCast);
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-      if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      if (settleTimerRef.current) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -1679,6 +1686,11 @@ export function PlayerPage() {
 
   // Reset finish-time anchor & silent tuning state whenever media/episode switches
   useEffect(() => {
+    streamLoadGenRef.current += 1;
+    if (settleTimerRef.current) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
     setPlayerLoadTime(Date.now());
     triedStreamsRef.current = new Set([activeStream]);
     iframeLoadedRef.current = false;
@@ -2235,6 +2247,11 @@ export function PlayerPage() {
   useEffect(() => {
     if (!mediaId || loading) return;
     let cancelled = false;
+    streamLoadGenRef.current += 1;
+    if (settleTimerRef.current) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
     iframeLoadedRef.current = false;
     setStreamPhase("tuning");
     triedStreamsRef.current.add(activeStream);
@@ -2273,6 +2290,10 @@ export function PlayerPage() {
       cancelled = true;
       window.clearTimeout(probeTimer);
       window.clearTimeout(iframeWatchdog);
+      if (settleTimerRef.current) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
       probeController.abort();
     };
   }, [embedUrl, activeStream, mediaId, loading, playerReloadNonce, silentHealStream]);
@@ -3273,6 +3294,7 @@ export function PlayerPage() {
                 }
               : {})}
             onLoad={() => {
+              const loadGen = streamLoadGenRef.current;
               iframeLoadedRef.current = true;
               sessionFailedStreams.delete(activeStream);
               if (settleTimerRef.current) {
@@ -3280,8 +3302,10 @@ export function PlayerPage() {
               }
               // Brief 350ms settle hides any initial frame paint flash before lifting the loading icon
               settleTimerRef.current = window.setTimeout(() => {
-                setStreamPhase("ready");
                 settleTimerRef.current = null;
+                if (streamLoadGenRef.current === loadGen) {
+                  setStreamPhase("ready");
+                }
               }, CURTAIN_SETTLE_MS);
             }}
             onError={() => {
