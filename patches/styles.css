@@ -444,3 +444,81 @@ html.fire-os .player-view-wrapper {
   height: 100% !important;
   box-sizing: border-box !important;
 }
+
+/* ============================================================================
+ * 7. UNIVERSAL CAST MODE: WIDESCREEN LANDSCAPE BROWSING & EDGE-TO-EDGE FULLSCREEN
+ *    - When casting (`data-cast-mode="true"`), browsing switches to clean
+ *      widescreen desktop/website layout instead of cramped mobile stacking.
+ *    - Entering fullscreen on ANY video fills 100% of the cast TV screen
+ *      with zero bezel padding, zero rounded-corner clipping, and zero crop!
+ * ========================================================================== */
+html[data-cast-mode="true"] main {
+  max-width: 100% !important;
+  padding-inline: clamp(12px, 2.2vw, 32px) !important;
+}
+
+html[data-cast-mode="true"] .rabtv-hdr-bar {
+  min-height: clamp(64px, 7.5vw, 96px) !important;
+}
+
+html[data-cast-mode="true"] .rabtv-hdr-inner {
+  max-width: 100% !important;
+  grid-template-columns: auto minmax(0, 1fr) auto !important;
+  grid-template-areas: "profile search logo" !important;
+  row-gap: 0 !important;
+  column-gap: clamp(10px, 1.5vw, 22px) !important;
+}
+
+html[data-cast-mode="true"] .rabtv-hdr-profile-btn {
+  width: clamp(170px, 18vw, 240px) !important;
+  max-width: none !important;
+  height: clamp(46px, 5.4vw, 66px) !important;
+}
+
+html[data-cast-mode="true"] .rabtv-hdr-search-shell {
+  height: clamp(40px, 4.6vw, 56px) !important;
+  max-width: 640px !important;
+}
+
+html[data-cast-mode="true"] .rabtv-hdr-logo {
+  width: clamp(172px, 18.5vw, 250px) !important;
+  max-width: none !important;
+  height: clamp(48px, 5.6vw, 70px) !important;
+}
+
+/* True Edge-to-Edge Fullscreen Video — Zero Truncation, Zero Bezel Crop on Cast TVs */
+.video-player-container:fullscreen,
+.video-player-container:-webkit-full-screen,
+.video-player-container:has(:fullscreen),
+.video-player-container:has(:-webkit-full-screen) {
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  aspect-ratio: auto !important;
+  background: #000000 !important;
+}
+
+.video-player-container:fullscreen iframe,
+.video-player-container:-webkit-full-screen iframe,
+.video-player-container:fullscreen video,
+.video-player-container:-webkit-full-screen video,
+iframe:fullscreen,
+iframe:-webkit-full-screen,
+video:fullscreen,
+video:-webkit-full-screen {
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  object-fit: contain !important;
+  background: #000000 !important;
+}
