@@ -75,6 +75,12 @@ import {
 import { checkForAppUpdates } from "@/lib/updater";
 import { getPlatformCapabilities } from "@/lib/platform-runtime";
 import {
+  triggerDeviceCastPicker,
+  stopCastMode,
+  getCastState,
+  CAST_STATE_UPDATED_EVENT,
+} from "@/lib/device-cast";
+import {
   getDeviceVaultStats,
   requestDeviceStoragePermission,
   DEVICE_VAULT_UPDATED_EVENT,
@@ -776,6 +782,7 @@ export function Sidebar({
   }>({ nativeAvailable: false, storageGranted: true, fileCount: 0, totalKB: 0 });
   const [tmdbSyncInfo, setTmdbSyncInfo] = useState(() => getTmdbCatalogSyncStatus());
   const [tmdbSyncBusy, setTmdbSyncBusy] = useState(false);
+  const [castState, setCastState] = useState(() => getCastState());
 
   // Radio & Feed States (Default: Heart Dance in 2000s at 25% volume)
   const [bgMusicVolume, setBgMusicVolume] = useState<number>(() => {
@@ -913,6 +920,7 @@ export function Sidebar({
     setStorageHealth(getStorageHealth());
     setRemoteBranding(getCachedBrandingConfig());
     setTmdbSyncInfo(getTmdbCatalogSyncStatus());
+    setCastState(getCastState());
     void getDeviceVaultStats().then(setVaultStats);
   }, []);
 
@@ -976,6 +984,7 @@ export function Sidebar({
     window.addEventListener(APP_LANGUAGE_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(DEVICE_VAULT_UPDATED_EVENT, syncLocalControls);
     window.addEventListener(TMDB_CATALOG_SYNCED_EVENT, syncLocalControls);
+    window.addEventListener(CAST_STATE_UPDATED_EVENT, syncLocalControls);
     return () => {
       controller.abort();
       window.removeEventListener("rabtv_settings_updated", syncLocalControls);
@@ -987,6 +996,7 @@ export function Sidebar({
       window.removeEventListener(APP_LANGUAGE_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(DEVICE_VAULT_UPDATED_EVENT, syncLocalControls);
       window.removeEventListener(TMDB_CATALOG_SYNCED_EVENT, syncLocalControls);
+      window.removeEventListener(CAST_STATE_UPDATED_EVENT, syncLocalControls);
     };
   }, [isOpen, syncLocalControls]);
 
@@ -1732,6 +1742,36 @@ export function Sidebar({
                 >
                   ✕ Close
                 </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 w-full">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCloseSidebar();
+                    void triggerDeviceCastPicker();
+                  }}
+                  className={`flex-1 px-2.5 py-2 rounded-xl border text-[11px] font-black whitespace-nowrap transition active:scale-95 cursor-pointer ${
+                    castState.active
+                      ? "bg-emerald-600/85 border-emerald-300/75 text-white shadow-lg"
+                      : tokens.subtlePill
+                  }`}
+                  title="Cast to TV (Samsung Smart View, AirPlay, Chromecast) in Landscape Mode"
+                >
+                  {castState.active
+                    ? `📺 Casting${castState.displayName ? ` (${castState.displayName})` : " • Landscape"}`
+                    : "📺 Cast to TV"}
+                </button>
+                {castState.active && (
+                  <button
+                    type="button"
+                    onClick={() => void stopCastMode()}
+                    className="shrink-0 px-2.5 py-2 rounded-xl border border-red-400/55 bg-red-950/80 hover:bg-red-800 text-[10.5px] font-black text-red-100 cursor-pointer"
+                    title="Exit Cast Landscape Mode"
+                  >
+                    Stop
+                  </button>
+                )}
               </div>
             </div>
 
