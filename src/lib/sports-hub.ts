@@ -1,32 +1,31 @@
 // src/lib/sports-hub.ts
 /**
  * ============================================================================
- * RABBiT TV — REAL-TIME SPORTS SCOREBOARD, DEEP STATS & STREAM FINDER v2
+ * RABBiT TV — REAL-TIME SPORTS SCOREBOARD, DEEP STATS, STREAM FINDER &
+ * TRUE ARCHIVED GAMES ON DEMAND v3
  * ============================================================================
- * 100% Client-Side, Zero Paid Servers, Zero Empty-Schedule Failures:
+ * 100% Client-Side, Zero Paid Servers, Zero Anime / Scripted TV Shows in Sports:
  *  1. Official Real-Time Schedules & Live Scores via ESPN Public v2 Scoreboards
  *     (NHL, NBA, NCAAB, WNBA, NFL, CFB, MLB, EPL, UCL, MLS, La Liga, Bundesliga,
- *     Serie A, UFC/MMA, F1, IndyCar, Rugby, ATP/WTA) — ALWAYS shows every live,
- *     upcoming (today/tonight), and finished game even when 0 streams are found!
+ *     Serie A, UFC/MMA, F1, IndyCar, Rugby, ATP/WTA).
  *  2. Deep Live Game Center (`fetchMatchLiveStats`):
- *     - Full period/quarter linescores
- *     - Team stat comparisons (Shots on Goal, Hits, Faceoffs, Power Play, FG%, etc.)
- *     - Full individual player box scores (Skaters, Goalies, Starters, Bench)
- *     - Timestamped Play-by-Play, Goal Log & Shot Log down to exact game clock!
+ *     - Full period/quarter linescores, team stat comparisons, individual player
+ *       box scores, and timestamped Play-by-Play / Goal & Shot Logs.
  *  3. Independent Multi-Source Stream Discovery (`fetchMatchStreamBundle`):
- *     - Multi-mirror Streamed API fan-out (streamed.pk / streamed.su / streamed.st)
- *     - Fuzzy network & team cross-matching against RABBiT TV's own verified Live TV
- *       catalog + 24/7 public sports M3U8 feeds (TSN, Sportsnet, ESPN, TNT, CBC, etc.)
- *     - Live Reddit public JSON game-thread & community stream mention search
- *     - Safe 1-tap Social/Web Live Check links (Reddit, YouTube Live, X, Facebook Live)
- *  4. Full backwards compatibility for Sports On Demand & Personalized Affinity.
+ *     - Streamed API mirrors, verified Live TV / M3U8 cross-matching, Reddit
+ *       game threads, and safe 1-tap Social/Web Live Check links.
+ *  4. TRUE SPORTS ON DEMAND (ZERO TMDB, ZERO ANIME, ZERO SCRIPTED SHOWS):
+ *     - Internet Archive Classic Sports Broadcast Vault (`archive.org`) — real
+ *       aired full classic Baseball, Basketball, Hockey, Football, Tennis,
+ *       Boxing/MMA, Soccer & Racing broadcasts playable straight in-app!
+ *     - TheSportsDB Past Aired Games (`thesportsdb.com`) — recently aired pro
+ *       league games with official scores & playable league replay videos!
+ *     - Strict real-broadcast verification filter that blocks anime, cartoons,
+ *       video game gameplay (NBA2K/Madden/FIFA/NHL), movies, trailers & podcasts.
  */
 
 import {
   getHardwareLimits,
-  getKidsModeLocked,
-  getSavedUserAge,
-  getDataSaverMode,
   getClockFormat,
   formatAppTime,
   purgeOldTmdbCaches,
@@ -232,19 +231,22 @@ export interface MatchLiveStatsDetail {
 }
 
 // ----------------------------------------------------------------------------
-// TYPES: SPORTS ON DEMAND (TMDB)
+// TYPES: TRUE ARCHIVED SPORTS ON DEMAND (ZERO TMDB / ZERO ANIME / REAL GAMES)
 // ----------------------------------------------------------------------------
 
 export type SportsOnDemandGenreId =
   | "all"
-  | "football"
-  | "hockey"
-  | "basketball"
-  | "combat"
-  | "racing"
-  | "soccer"
   | "baseball"
+  | "basketball"
+  | "hockey"
+  | "football"
+  | "tennis"
+  | "combat"
+  | "soccer"
+  | "racing"
   | "docs";
+
+export type SportsOnDemandSourceFilter = "all" | "full_games" | "recent_replays";
 
 export interface SportsOnDemandGenreMeta {
   id: SportsOnDemandGenreId;
@@ -252,104 +254,160 @@ export interface SportsOnDemandGenreMeta {
   shortLabel: string;
   icon: string;
   description: string;
-  keywordQueries: string[];
-  fallbackSearchTerms: string[];
-  requireDocGenre?: boolean;
+  liveSportId: LiveSportCategoryId;
+  archiveQuery: string;
+  sportsDbLeagueIds: Array<{ id: string; label: string }>;
+  requiredSportRegex: RegExp;
 }
 
 export const SPORTS_ON_DEMAND_GENRES: SportsOnDemandGenreMeta[] = [
   {
     id: "all",
-    label: "All Sports",
-    shortLabel: "All Sports",
+    label: "All Classic Games",
+    shortLabel: "All Games",
     icon: "🏆",
-    description: "Top movies, series, rivalries & documentaries across every sport",
-    keywordQueries: ["sports", "athlete", "championship", "coach"],
-    fallbackSearchTerms: ["sports", "championship"],
+    description: "Real aired full classic games & league replays across every major sport",
+    liveSportId: "all",
+    archiveQuery:
+      '(title:("World Series" OR "NBA Finals" OR "Stanley Cup" OR "Super Bowl" OR "Wimbledon" OR "US Open" OR "Full Game" OR "World Cup Final" OR "Championship Bout" OR "Indy 500"))',
+    sportsDbLeagueIds: [
+      { id: "4424", label: "MLB" },
+      { id: "4387", label: "NBA" },
+      { id: "4380", label: "NHL" },
+      { id: "4391", label: "NFL" },
+      { id: "4464", label: "ATP Tennis" },
+    ],
+    requiredSportRegex:
+      /\b(mlb|baseball|world\s*series|nba|basketball|nhl|hockey|stanley\s*cup|nfl|super\s*bowl|football|tennis|wimbledon|us\s*open|french\s*open|australian\s*open|atp|wta|boxing|ufc|mma|heavyweight|soccer|world\s*cup|champions\s*league|premier\s*league|formula\s*1|f1|indy\s*500|nascar|daytona|grand\s*prix|full\s*game|game\s*[1-7])\b/i,
   },
   {
-    id: "football",
-    label: "Football",
-    shortLabel: "Football",
-    icon: "🏈",
-    description: "NFL classics, gridiron dramas, quarterbacks & football documentaries",
-    keywordQueries: ["american football", "nfl", "super bowl", "football player"],
-    fallbackSearchTerms: ["american football", "nfl", "quarterback"],
-  },
-  {
-    id: "hockey",
-    label: "Hockey",
-    shortLabel: "Hockey",
-    icon: "🏒",
-    description: "NHL legends, ice hockey classics, Miracle moments & rink stories",
-    keywordQueries: ["ice hockey", "hockey", "nhl", "hockey player"],
-    fallbackSearchTerms: ["ice hockey", "hockey", "nhl"],
+    id: "baseball",
+    label: "Baseball (MLB)",
+    shortLabel: "Baseball",
+    icon: "⚾",
+    description: "Classic aired MLB games, World Series broadcasts, no-hitters & playoff replays",
+    liveSportId: "baseball",
+    archiveQuery:
+      '(title:(MLB OR "World Series" OR "ALCS" OR "NLCS" OR "Baseball Game" OR "Blue Jays" OR "Yankees" OR "Dodgers" OR "Red Sox" OR "Cubs") AND (title:(vs OR "at" OR "Game" OR "Series" OR "Broadcast" OR "Classic" OR "Full") OR subject:(baseball OR mlb)))',
+    sportsDbLeagueIds: [{ id: "4424", label: "MLB" }],
+    requiredSportRegex:
+      /\b(mlb|baseball|world\s*series|alcs|nlcs|alds|nlds|no-hitter|perfect\s*game|all-star\s*game|blue\s*jays|yankees|dodgers|red\s*sox|cubs|mets|braves|astros|phillies|cardinals|giants|tigers|orioles|mariners|padres|rangers|twins|white\s*sox|pirates|reds|brewers|athletics|expos|inning)\b/i,
   },
   {
     id: "basketball",
-    label: "Basketball",
+    label: "Basketball (NBA / NCAA)",
     shortLabel: "Basketball",
     icon: "🏀",
-    description: "NBA dynasties, streetball, college hoops & basketball biopics",
-    keywordQueries: ["basketball", "nba", "basketball player", "basketball coach"],
-    fallbackSearchTerms: ["basketball", "nba"],
+    description: "Full aired NBA Finals, classic regular season games & March Madness broadcasts",
+    liveSportId: "basketball",
+    archiveQuery:
+      '(title:(NBA OR "NBA Finals" OR "NCAA Basketball" OR "March Madness" OR "ABA" OR "Raptors" OR "Bulls" OR "Lakers" OR "Celtics") AND (title:(vs OR "at" OR "Game" OR "Finals" OR "Playoffs" OR "Full") OR subject:(basketball OR nba)))',
+    sportsDbLeagueIds: [{ id: "4387", label: "NBA" }],
+    requiredSportRegex:
+      /\b(nba|wnba|ncaa\s*basketball|march\s*madness|final\s*four|aba|raptors|bulls|lakers|celtics|warriors|knicks|pistons|spurs|heat|mavericks|bucks|sixers|76ers|suns|jazz|rockets|pacers|nuggets|thunder|supersonics|nets|hawks|cavaliers|basketball\s*(game|finals|playoff|championship|classic))\b/i,
+  },
+  {
+    id: "hockey",
+    label: "Hockey (NHL / Classic)",
+    shortLabel: "Hockey",
+    icon: "🏒",
+    description: "Aired NHL games, Stanley Cup Finals, Hockey Night in Canada & Summit Series",
+    liveSportId: "hockey",
+    archiveQuery:
+      '(title:(NHL OR "Stanley Cup" OR "Hockey Night in Canada" OR "Canada Cup" OR "Maple Leafs" OR "Canadiens" OR "Oilers" OR "Bruins" OR "Red Wings") AND (title:(vs OR "at" OR "Game" OR "Finals" OR "Playoffs" OR "Series" OR "Full") OR subject:(hockey OR nhl)))',
+    sportsDbLeagueIds: [{ id: "4380", label: "NHL" }],
+    requiredSportRegex:
+      /\b(nhl|stanley\s*cup|hockey\s*night|canada\s*cup|summit\s*series|world\s*juniors|maple\s*leafs|canadiens|oilers|bruins|canucks|flames|senators|jets|blackhawks|penguins|rangers|red\s*wings|avalanche|lightning|panthers|flyers|islanders|devils|capitals|nordiques|whalers|ice\s*hockey|hockey\s*(game|final|playoff|match))\b/i,
+  },
+  {
+    id: "football",
+    label: "Football (NFL / CFL)",
+    shortLabel: "Football",
+    icon: "🏈",
+    description: "Classic aired NFL broadcasts, Super Bowls, Grey Cups & Monday Night Football",
+    liveSportId: "american-football",
+    archiveQuery:
+      '(title:(NFL OR "Super Bowl" OR "Monday Night Football" OR "Grey Cup" OR "CFL" OR "AFC Championship" OR "NFC Championship" OR "Rose Bowl") AND (title:(vs OR "at" OR "Bowl" OR "Game" OR "Week" OR "Playoffs" OR "Full") OR subject:(football OR nfl)))',
+    sportsDbLeagueIds: [{ id: "4391", label: "NFL" }],
+    requiredSportRegex:
+      /\b(nfl|cfl|super\s*bowl|grey\s*cup|monday\s*night\s*football|afc\s*championship|nfc\s*championship|rose\s*bowl|orange\s*bowl|sugar\s*bowl|college\s*football|cowboys|49ers|packers|steelers|patriots|chiefs|bills|eagles|bears|giants|dolphins|raiders|broncos|ravens|bengals|lions|vikings|seahawks|argonauts|tiger-cats|stampeders|football\s*(game|broadcast|classic))\b/i,
+  },
+  {
+    id: "tennis",
+    label: "Tennis (Grand Slams)",
+    shortLabel: "Tennis",
+    icon: "🎾",
+    description: "Full classic Wimbledon, US Open, French Open, Australian Open & ATP/WTA matches",
+    liveSportId: "tennis",
+    archiveQuery:
+      '(title:(Wimbledon OR "US Open Tennis" OR "French Open" OR "Roland Garros" OR "Australian Open" OR "Davis Cup" OR "ATP" OR "WTA" OR "Tennis") AND (title:(vs OR Final OR Semifinal OR Match OR Championship OR Open) OR subject:(tennis)))',
+    sportsDbLeagueIds: [{ id: "4464", label: "ATP Tennis" }],
+    requiredSportRegex:
+      /\b(tennis|wimbledon|us\s*open|french\s*open|roland\s*garros|australian\s*open|davis\s*cup|atp|wta|federer|nadal|djokovic|sampras|agassi|mcenroe|borg|connors|serena\s*williams|venus\s*williams|graf|navratilova|sharapova|murray|alcaraz|sinner)\b/i,
   },
   {
     id: "combat",
     label: "Boxing & MMA",
     shortLabel: "Boxing & MMA",
     icon: "🥊",
-    description: "Heavyweight bouts, UFC fighters, martial arts & ring legends",
-    keywordQueries: ["boxing", "mixed martial arts", "ufc", "boxer"],
-    fallbackSearchTerms: ["boxing", "mma", "ufc"],
-  },
-  {
-    id: "racing",
-    label: "Motorsport",
-    shortLabel: "Motorsport",
-    icon: "🏎️",
-    description: "Formula 1, NASCAR, rally racing, Le Mans & speed documentaries",
-    keywordQueries: ["auto racing", "formula one", "nascar", "car race"],
-    fallbackSearchTerms: ["formula 1", "racing", "nascar"],
+    description: "Classic aired championship boxing bouts, heavyweight title fights & UFC events",
+    liveSportId: "fight",
+    archiveQuery:
+      '(title:(Boxing OR "Heavyweight Championship" OR "Title Fight" OR UFC OR Pride OR "Muhammad Ali" OR "Mike Tyson" OR "Sugar Ray" OR "George Foreman") AND (title:(vs OR Fight OR Bout OR Round OR Championship OR Full) OR subject:(boxing OR mma OR ufc)))',
+    sportsDbLeagueIds: [{ id: "4443", label: "UFC" }],
+    requiredSportRegex:
+      /\b(boxing|ufc|mma|heavyweight|welterweight|middleweight|lightweight|title\s*fight|championship\s*bout|fight\s*night|muhammad\s*ali|tyson|foreman|frazier|holyfield|hagler|hearns|duran|leonard|pacquiao|mayweather|lennox\s*lewis|klitschko|canelo|bellator|pride\s*fc)\b/i,
   },
   {
     id: "soccer",
-    label: "Soccer",
+    label: "Soccer / World Cup",
     shortLabel: "Soccer",
     icon: "⚽",
-    description: "World Cup stories, Premier League docs & world football classics",
-    keywordQueries: ["soccer", "world cup", "football club", "soccer player"],
-    fallbackSearchTerms: ["soccer", "world cup"],
+    description: "Full aired World Cup matches, Champions League finals & Premier League classics",
+    liveSportId: "football",
+    archiveQuery:
+      '(title:("World Cup" OR "Champions League" OR "Premier League" OR "FA Cup" OR "UEFA" OR "Copa America" OR "Euro Final" OR "Soccer") AND (title:(vs OR Final OR Match OR "Full Match" OR Highlights) OR subject:(soccer OR football OR fifa)))',
+    sportsDbLeagueIds: [
+      { id: "4328", label: "Premier League" },
+      { id: "4480", label: "Champions League" },
+    ],
+    requiredSportRegex:
+      /\b(world\s*cup|fifa|uefa|champions\s*league|premier\s*league|fa\s*cup|la\s*liga|serie\s*a|bundesliga|copa\s*america|euro\s*\d{2,4}|mls|soccer\s*(match|game|final)|manchester|liverpool|arsenal|chelsea|real\s*madrid|barcelona|bayern|juventus|milan|argentina|brazil|england|france|germany|italy|spain)\b/i,
   },
   {
-    id: "baseball",
-    label: "Baseball",
-    shortLabel: "Baseball",
-    icon: "⚾",
-    description: "MLB greats, World Series sagas, ballparks & diamond classics",
-    keywordQueries: ["baseball", "major league baseball", "baseball player"],
-    fallbackSearchTerms: ["baseball", "world series"],
-  },
-  {
-    id: "docs",
-    label: "Sports Docs",
-    shortLabel: "Sports Docs",
-    icon: "🎬",
-    description: "True sports stories, behind-the-scenes series & 30-for-30 style films",
-    keywordQueries: ["sports", "athlete", "olympics", "championship"],
-    fallbackSearchTerms: ["sports documentary", "olympics"],
-    requireDocGenre: true,
+    id: "racing",
+    label: "Motorsport (F1 / Indy / NASCAR)",
+    shortLabel: "Racing",
+    icon: "🏎️",
+    description: "Aired Formula 1 Grand Prix races, Indy 500s, Daytona 500s & Le Mans classics",
+    liveSportId: "motor-sports",
+    archiveQuery:
+      '(title:("Formula 1" OR "Grand Prix" OR "Indy 500" OR "Indianapolis 500" OR "Daytona 500" OR NASCAR OR "Le Mans" OR MotoGP) AND (title:(Race OR GP OR 500 OR Full OR Broadcast OR Classic) OR subject:(racing OR nascar OR "formula one" OR motorsport)))',
+    sportsDbLeagueIds: [{ id: "4370", label: "Formula 1" }],
+    requiredSportRegex:
+      /\b(formula\s*1|f1|grand\s*prix|indy\s*500|indianapolis\s*500|indycar|daytona\s*500|nascar|le\s*mans|motogp|rally|wrc|sprint\s*cup|winston\s*cup|monaco\s*gp|silverstone|monza|spa-francorchamps|senna|prost|schumacher|earnhardt|hamilton|verstappen)\b/i,
   },
 ];
 
 export interface SportsOnDemandItem {
   id: number;
+  uid: string;
   media_type: "movie" | "tv";
+  source: "archive_full_game" | "league_replay";
   title: string;
   overview: string;
   poster_path: string | null;
   backdrop_path: string | null;
   posterUrl: string | null;
+  embedUrl: string;
+  watchUrl: string;
+  sportId: LiveSportCategoryId;
+  sportGenre: SportsOnDemandGenreId;
+  leagueLabel: string;
+  runtime?: string;
+  scoreLabel?: string;
+  downloads?: number;
+  isFullGame: boolean;
   vote_average: number;
   release_date: string;
   year: string;
@@ -409,15 +467,13 @@ const STREAMED_API_BASES = [
 const PUBLIC_SPORTS_M3U_URL =
   "https://iptv-org.github.io/iptv/categories/sports.m3u";
 
-const MATCHES_CACHE_TTL_MS = 45 * 1000; // 45s live scoreboard freshness
-const MATCH_STATS_CACHE_TTL_MS = 25 * 1000; // 25s live box-score & play-by-play freshness
-const STREAMS_CACHE_TTL_MS = 60 * 1000; // 60s per-match stream freshness
+const MATCHES_CACHE_TTL_MS = 45 * 1000;
+const MATCH_STATS_CACHE_TTL_MS = 25 * 1000;
+const STREAMS_CACHE_TTL_MS = 60 * 1000;
 const STREAM_BUNDLE_CACHE_TTL_MS = 60 * 1000;
 const PUBLIC_M3U_CACHE_KEY = "rabtv_cache_public_sports_m3u_v1";
-const PUBLIC_M3U_TTL_MS = 2 * 60 * 60 * 1000; // 2h
-const TMDB_KW_CACHE_KEY = "rabtv_cache_sports_tmdb_kw_v1";
-const TMDB_KW_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-const SOD_CATALOG_CACHE_TTL_MS = 10 * 60 * 1000; // 10m in-memory
+const PUBLIC_M3U_TTL_MS = 2 * 60 * 60 * 1000;
+const SOD_CATALOG_CACHE_TTL_MS = 12 * 60 * 1000;
 
 const BLOCKED_HOSTS = [
   "doubleclick.net",
@@ -653,7 +709,6 @@ function parseEspnScoreboardEvents(
         ? `${awayTeam.name} vs ${homeTeam.name}`
         : String(ev.name || ev.shortName || `${feed.label} Match`).trim();
 
-    // TV Broadcasts (e.g. Sportsnet, TSN, CBC, ESPN, TNT)
     const broadcastSet = new Set<string>();
     if (Array.isArray(comp.broadcasts)) {
       for (const b of comp.broadcasts) {
@@ -671,7 +726,6 @@ function parseEspnScoreboardEvents(
       }
     }
 
-    // Quick Game Leaders (Goals/Points/Yards leaders right on the card)
     const leaders: MatchLeaderItem[] = [];
     const compLeaders = Array.isArray(comp.leaders) ? comp.leaders : [];
     for (const grp of compLeaders.slice(0, 3)) {
@@ -799,7 +853,6 @@ function parseTeamBoxScore(
     const athletes: any[] = Array.isArray(grp?.athletes) ? grp.athletes : [];
     if (athletes.length === 0) continue;
 
-    // Limit columns to 8 most informative stats so tables remain super readable on phones & TVs
     const colLimit = Math.min(rawCols.length, 8);
     const columns = rawCols.slice(0, colLimit);
 
@@ -841,13 +894,6 @@ function parseTeamBoxScore(
   };
 }
 
-/**
- * Fetches complete live & post-game telemetry for any ESPN-backed matchup:
- *  - Period/quarter scoreline
- *  - Team stat comparisons (Shots, Hits, Faceoffs, Power Play, FG%, etc.)
- *  - Full individual player stats (Skaters, Goalies, Starters, Bench)
- *  - Timestamped Scoring Plays & full Play-by-Play (every goal, shot & penalty!)
- */
 export async function fetchMatchLiveStats(
   match: LiveSportMatch,
   options?: { force?: boolean; signal?: AbortSignal }
@@ -913,7 +959,6 @@ export async function fetchMatchLiveStats(
     }
   }
 
-  // 1. Box Score: Players per Team
   const boxPlayers: any[] = Array.isArray(data.boxscore?.players)
     ? data.boxscore.players
     : [];
@@ -927,7 +972,6 @@ export async function fetchMatchLiveStats(
   const awayTeam = awayComp ? parseTeamBoxScore(awayBoxRaw, awayComp) : undefined;
   const homeTeam = homeComp ? parseTeamBoxScore(homeBoxRaw, homeComp) : undefined;
 
-  // Build period headers cleanly
   const maxPeriods = Math.max(
     awayTeam?.linescores.length || 0,
     homeTeam?.linescores.length || 0
@@ -945,7 +989,6 @@ export async function fetchMatchLiveStats(
     }
   }
 
-  // 2. Team Stat Comparisons
   const teamStats: TeamStatComparison[] = [];
   const boxTeams: any[] = Array.isArray(data.boxscore?.teams)
     ? data.boxscore.teams
@@ -990,7 +1033,6 @@ export async function fetchMatchLiveStats(
     }
   }
 
-  // 3. Extract ALL Plays (handles NHL/NBA `plays`, NFL `drives.previous[].plays`, Soccer `keyEvents`)
   const rawPlaysList: any[] = [];
   if (Array.isArray(data.plays) && data.plays.length > 0) {
     rawPlaysList.push(...data.plays);
@@ -1065,7 +1107,6 @@ export async function fetchMatchLiveStats(
     }
   }
 
-  // Leaders
   const leaders: MatchLeaderItem[] = [];
   const rawLeaders = Array.isArray(data.leaders) ? data.leaders : [];
   for (const teamGrp of rawLeaders) {
@@ -1087,7 +1128,6 @@ export async function fetchMatchLiveStats(
     }
   }
 
-  // Broadcasts & Venue
   const bSet = new Set<string>(match.broadcasts || []);
   if (Array.isArray(headerComp?.broadcasts)) {
     for (const b of headerComp.broadcasts) {
@@ -1114,7 +1154,7 @@ export async function fetchMatchLiveStats(
     teamStats: teamStats.slice(0, 14),
     leaders: leaders.length > 0 ? leaders.slice(0, 6) : match.leaders || [],
     scoringPlays,
-    plays: plays.slice(-300), // Cap at 300 most recent plays for 1–2GB RAM safety
+    plays: plays.slice(-300),
     fetchedAt: Date.now(),
   };
 
@@ -1236,13 +1276,6 @@ function normalizeStreamedMatch(
   };
 }
 
-/**
- * UNIFIED LIVE & TODAY'S SPORTS MATCH ENGINE (NEVER EMPTY!):
- * 1. Fetches official real-time schedules, scores & broadcasts from ESPN Public v2
- * 2. Concurrently fetches live stream sources from Streamed APIs (never blocks!)
- * 3. Fuzzy-merges stream mirrors onto the official matchups AND preserves extra
- *    Streamed-only events so users ALWAYS see today's complete sports slate + stats!
- */
 export async function fetchLiveSportsMatches(
   category: LiveSportCategoryId = "all",
   options?: { force?: boolean; liveOnly?: boolean; signal?: AbortSignal }
@@ -1266,7 +1299,6 @@ export async function fetchLiveSportsMatches(
       ? "/api/matches/all-today"
       : `/api/matches/${encodeURIComponent(meta.apiSlug)}`;
 
-  // Fire Official Scoreboards + Streamed Mirrors concurrently in parallel!
   const [espnMatches, primaryStreamedRes, liveStreamedRes] = await Promise.all([
     fetchEspnScoreboardsForCategory(category, options?.signal),
     fetchStreamedEndpoint<any[]>(primaryStreamedPath, 5500, options?.signal),
@@ -1301,7 +1333,6 @@ export async function fetchLiveSportsMatches(
     }
   }
 
-  // Merge Streamed sources into Official ESPN games via fuzzy team matching!
   const mergedList: LiveSportMatch[] = espnMatches.map((e) => ({
     ...e,
     sources: [...e.sources],
@@ -1328,7 +1359,6 @@ export async function fetchLiveSportsMatches(
         matchedOfficial.posterUrl = sm.posterUrl;
       }
     } else if (sm.sources.length > 0) {
-      // Keep standalone Streamed matchups (boxing, lower-tier leagues, etc.)
       mergedList.push(sm);
     }
   }
@@ -1346,7 +1376,6 @@ export async function fetchLiveSportsMatches(
       if (stateRank[a.state] !== stateRank[b.state]) {
         return stateRank[a.state] - stateRank[b.state];
       }
-      // Within live/upcoming, surface games with active streams slightly higher
       const aHasStr = a.sources.length > 0 ? 0 : 1;
       const bHasStr = b.sources.length > 0 ? 0 : 1;
       if (aHasStr !== bHasStr && a.state === "live") return aHasStr - bHasStr;
@@ -1359,9 +1388,6 @@ export async function fetchLiveSportsMatches(
   return finalMatches;
 }
 
-/**
- * Resolves ALL available mirror embed servers (5 to 30+ sources) for a live match.
- */
 export async function fetchStreamsForMatch(
   match: LiveSportMatch,
   options?: { force?: boolean; signal?: AbortSignal }
@@ -1432,11 +1458,6 @@ export async function fetchStreamsForMatch(
   return capped;
 }
 
-/**
- * Matches a game's TV broadcast networks (TSN, Sportsnet, CBC, ESPN, TNT, ABC,
- * CBS, FOX, Sky Sports, etc.) AND sport/league keywords against BOTH RABBiT TV's
- * verified Live TV channels AND the 24/7 public sports M3U8 feeds.
- */
 async function findMatchedDirectHlsChannels(
   match: LiveSportMatch,
   signal?: AbortSignal
@@ -1515,12 +1536,6 @@ async function findMatchedDirectHlsChannels(
     .map((x) => x.ch);
 }
 
-/**
- * Checks public Reddit JSON search for today's live game threads & community
- * stream mentions (gracefully returns [] if rate-limited or blocked by CORS),
- * plus constructs safe 1-tap Social/Web Live Check links for Reddit, YouTube Live,
- * X (Twitter), and Facebook Live!
- */
 async function discoverSocialStreamMentions(
   match: LiveSportMatch,
   signal?: AbortSignal
@@ -1570,7 +1585,6 @@ async function discoverSocialStreamMentions(
     },
   ];
 
-  // Attempt live public Reddit JSON search for today's matching game threads & mentions
   const mentions: SocialStreamMention[] = [];
   try {
     const redditUrl = `https://www.reddit.com/search.json?q=${encodeURIComponent(
@@ -1608,13 +1622,6 @@ async function discoverSocialStreamMentions(
   return { mentions, searchLinks };
 }
 
-/**
- * Full 4-Layer Stream Discovery Bundle for any selected game:
- *  1. Multi-server embed mirrors (Streamed APIs)
- *  2. Matched 24/7 Direct HLS (.m3u8) channels (RABBiT Live TV + iptv-org Sports)
- *  3. Public Reddit live game threads / mentions
- *  4. 1-tap safe Social & Web Live Check links (YouTube Live, Reddit, X, Facebook Live)
- */
 export async function fetchMatchStreamBundle(
   match: LiveSportMatch,
   options?: { force?: boolean; signal?: AbortSignal }
@@ -1760,155 +1767,417 @@ export async function fetchPublicSportsChannels(
 }
 
 // ----------------------------------------------------------------------------
-// SPORTS ON DEMAND (TMDB DYNAMIC KEYWORD DISCOVERY)
+// TRUE SPORTS ON DEMAND ENGINE (INTERNET ARCHIVE FULL GAMES + THESPORTSDB REPLAYS)
+// ZERO TMDB, ZERO ANIME, ZERO SCRIPTED SHOWS, ZERO VIDEO GAME GAMEPLAY!
 // ----------------------------------------------------------------------------
 
-function getTmdbAuth(): { apiKey: string; readToken: string } {
-  const env = (import.meta as any).env || {};
-  return {
-    apiKey: String(env.VITE_TMDB_API_KEY || "").trim(),
-    readToken: String(env.VITE_TMDB_READ_TOKEN || env.TMDB_ACCESS_TOKEN || "").trim(),
-  };
+const ARCHIVE_EXCLUDE_CLAUSE =
+  '-anime -manga -cartoon -hentai -ecchi -gameplay -playthrough -walkthrough -longplay -speedrun -emulator -snes -nes -genesis -ps2 -ps3 -ps4 -ps5 -xbox -nba2k -2k20 -2k21 -2k22 -2k23 -2k24 -2k25 -madden -fifa22 -fifa23 -fifa24 -ea_sports -trailer -sitcom -comedy -podcast -reaction -commercial -ad -promo -unboxing';
+
+const NON_REAL_SPORTS_BLOCK_REGEX =
+  /\b(anime|manga|cartoon|hentai|kuroko|slam\s*dunk\s*(ep|episode|ova|sub|dub)|haikyuu|blue\s*lock|captain\s*tsubasa|eyeshield|prince\s*of\s*tennis|hajime\s*no\s*ippo|gameplay|playthrough|walkthrough|longplay|speedrun|let's\s*play|nba\s*2k\d*|madden\s*\d*|ea\s*sports\s*fc|fifa\s*\d{2}\s*(career|gameplay|pack)|nhl\s*\d{2}\s*(gameplay|franchise)|mlb\s*the\s*show|wii\s*sports|tecmo|nes\s*game|snes\s*game|ps1|ps2|ps3|ps4|ps5|xbox\s*360|nintendo|emulator|trailer|teaser|commercial|tv\s*spot|podcast|reaction|unboxing|tier\s*list|movie\s*review|parody|spoof|sitcom|season\s*\d+\s*episode\s*\d+)\b/i;
+
+const REAL_BROADCAST_MATCH_HINT_REGEX =
+  /\b(vs\.?|v\.|at\s+[A-Z]|game\s*[1-7]|full\s*game|full\s*match|full\s*fight|full\s*race|world\s*series|nba\s*finals|stanley\s*cup|super\s*bowl|grey\s*cup|wimbledon|us\s*open|french\s*open|roland\s*garros|australian\s*open|davis\s*cup|playoffs?|championship|world\s*cup|champions\s*league|premier\s*league|fa\s*cup|grand\s*prix|indy\s*500|daytona\s*500|le\s*mans|all-star\s*game|no-hitter|opening\s*day|monday\s*night|hockey\s*night|bout|heavyweight|round\s*\d|broadcast|telecast|classic|replay|highlights|extended|condensed)\b/i;
+
+function hashStringToPositiveInt(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h >>> 0) || 1;
 }
 
-async function fetchTmdbJson<T>(
-  endpointPath: string,
-  params: Record<string, string | number | boolean> = {},
-  signal?: AbortSignal
-): Promise<T | null> {
-  const { apiKey, readToken } = getTmdbAuth();
-  if (!apiKey && !readToken) return null;
+function stripHtmlTags(raw: string): string {
+  return String(raw || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
-  const url = new URL(`https://api.themoviedb.org/3${endpointPath}`);
-  if (apiKey) url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("language", "en-US");
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null && v !== "") {
-      url.searchParams.set(k, String(v));
+function parseRuntimeToMinutes(raw: unknown): { minutes: number; label?: string } {
+  if (raw == null) return { minutes: 0 };
+  const s = String(raw).trim();
+  if (!s) return { minutes: 0 };
+
+  // Format HH:MM:SS or MM:SS
+  if (s.includes(":")) {
+    const parts = s.split(":").map((p) => parseInt(p, 10));
+    if (parts.every((n) => Number.isFinite(n))) {
+      let totalSec = 0;
+      if (parts.length === 3) totalSec = parts[0] * 3600 + parts[1] * 60 + parts[2];
+      else if (parts.length === 2) totalSec = parts[0] * 60 + parts[1];
+      const mins = Math.round(totalSec / 60);
+      if (mins >= 60) {
+        return { minutes: mins, label: `${Math.floor(mins / 60)}h ${mins % 60}m` };
+      }
+      if (mins > 0) return { minutes: mins, label: `${mins}m` };
     }
   }
 
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (readToken) {
-    headers.Authorization = `Bearer ${readToken}`;
+  const num = parseFloat(s);
+  if (Number.isFinite(num) && num > 0) {
+    // Archive.org sometimes stores runtime in seconds (> 300) or minutes
+    const mins = num > 420 ? Math.round(num / 60) : Math.round(num);
+    if (mins >= 60) {
+      return { minutes: mins, label: `${Math.floor(mins / 60)}h ${mins % 60}m` };
+    }
+    if (mins > 0) return { minutes: mins, label: `${mins}m` };
   }
-
-  return fetchJsonWithTimeout<T>(url.toString(), 7500, headers, signal);
+  return { minutes: 0 };
 }
 
-function loadKeywordCache(): Record<string, { id: number; ts: number }> {
-  if (typeof window === "undefined") return {};
+function extractYouTubeVideoId(rawUrl: string): string | null {
+  if (!rawUrl) return null;
   try {
-    const raw = localStorage.getItem(TMDB_KW_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-async function resolveTmdbKeywordIds(
-  queries: string[],
-  signal?: AbortSignal
-): Promise<number[]> {
-  const cache = loadKeywordCache();
-  const now = Date.now();
-  const ids: number[] = [];
-  let dirty = false;
-
-  const missing: string[] = [];
-  for (const q of queries) {
-    const key = q.toLowerCase().trim();
-    const hit = cache[key];
-    if (hit && now - hit.ts < TMDB_KW_TTL_MS && hit.id > 0) {
-      ids.push(hit.id);
-    } else {
-      missing.push(key);
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase();
+    if (host.includes("youtu.be")) {
+      const id = u.pathname.replace(/^\/+/, "").split("/")[0];
+      return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
     }
-  }
-
-  if (missing.length > 0) {
-    const responses = await Promise.allSettled(
-      missing.map((q) =>
-        fetchTmdbJson<{ results?: { id: number; name: string }[] }>(
-          "/search/keyword",
-          { query: q, page: 1 },
-          signal
-        )
-      )
-    );
-    for (let i = 0; i < responses.length; i++) {
-      const r = responses[i];
-      const q = missing[i];
-      if (r.status !== "fulfilled" || !Array.isArray(r.value?.results)) continue;
-      const exact =
-        r.value.results.find((item) => item.name.toLowerCase() === q) ||
-        r.value.results[0];
-      if (exact && exact.id > 0) {
-        ids.push(exact.id);
-        cache[q] = { id: exact.id, ts: now };
-        dirty = true;
+    if (host.includes("youtube.com")) {
+      const v = u.searchParams.get("v");
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const parts = u.pathname.split("/").filter(Boolean);
+      const embedIdx = parts.findIndex((p) => p === "embed" || p === "shorts" || p === "live");
+      if (embedIdx >= 0 && parts[embedIdx + 1] && /^[a-zA-Z0-9_-]{11}$/.test(parts[embedIdx + 1])) {
+        return parts[embedIdx + 1];
       }
     }
-    if (dirty) safeLocalSet(TMDB_KW_CACHE_KEY, cache);
+  } catch {
+    // ignore
   }
-
-  return Array.from(new Set(ids));
+  return null;
 }
 
-function normalizeTmdbSportsItem(
-  raw: any,
-  mediaType: "movie" | "tv",
-  posterSize: string
-): SportsOnDemandItem | null {
-  if (!raw || typeof raw !== "object" || !raw.id) return null;
-  if (raw.adult === true) return null;
-  const title = String(raw.title || raw.name || "").trim();
-  if (!title) return null;
-  const posterPath =
-    typeof raw.poster_path === "string" && raw.poster_path
-      ? raw.poster_path
-      : null;
-  const releaseDate = String(raw.release_date || raw.first_air_date || "");
+function inferLeagueLabelFromText(text: string, fallback: string): string {
+  const t = text.toLowerCase();
+  if (/\b(world\s*series|mlb|alcs|nlcs|blue\s*jays|yankees|dodgers|red\s*sox)\b/.test(t)) return "MLB";
+  if (/\b(nba|raptors|lakers|bulls|celtics|warriors)\b/.test(t)) return "NBA";
+  if (/\b(ncaa|march\s*madness|final\s*four)\b/.test(t)) return "NCAA";
+  if (/\b(nhl|stanley\s*cup|maple\s*leafs|canadiens|oilers|hockey\s*night)\b/.test(t)) return "NHL";
+  if (/\b(super\s*bowl|nfl|monday\s*night\s*football)\b/.test(t)) return "NFL";
+  if (/\b(cfl|grey\s*cup)\b/.test(t)) return "CFL";
+  if (/\b(wimbledon)\b/.test(t)) return "Wimbledon";
+  if (/\b(us\s*open)\b/.test(t)) return "US Open";
+  if (/\b(french\s*open|roland\s*garros)\b/.test(t)) return "French Open";
+  if (/\b(australian\s*open)\b/.test(t)) return "Australian Open";
+  if (/\b(atp|wta|davis\s*cup|tennis)\b/.test(t)) return "Tennis";
+  if (/\b(ufc)\b/.test(t)) return "UFC";
+  if (/\b(boxing|heavyweight|title\s*fight|bout)\b/.test(t)) return "Boxing";
+  if (/\b(world\s*cup|fifa)\b/.test(t)) return "World Cup";
+  if (/\b(champions\s*league|uefa)\b/.test(t)) return "Champions League";
+  if (/\b(premier\s*league|fa\s*cup)\b/.test(t)) return "Premier League";
+  if (/\b(formula\s*1|f1|grand\s*prix)\b/.test(t)) return "Formula 1";
+  if (/\b(indy\s*500|indianapolis\s*500|indycar)\b/.test(t)) return "IndyCar";
+  if (/\b(nascar|daytona\s*500)\b/.test(t)) return "NASCAR";
+  return fallback;
+}
 
-  return {
-    id: Number(raw.id),
-    media_type: mediaType,
-    title,
-    overview: String(raw.overview || "").trim(),
-    poster_path: posterPath,
-    backdrop_path:
-      typeof raw.backdrop_path === "string" ? raw.backdrop_path : null,
-    posterUrl: posterPath
-      ? `https://image.tmdb.org/t/p/${posterSize}${posterPath}`
-      : null,
-    vote_average: Number(raw.vote_average) || 0,
-    release_date: releaseDate,
-    year: releaseDate ? releaseDate.slice(0, 4) : "",
-    popularity: Number(raw.popularity) || 0,
-    genre_ids: Array.isArray(raw.genre_ids) ? raw.genre_ids : [],
-  };
+function isGenuineAiredSportsBroadcast(params: {
+  title: string;
+  description: string;
+  meta: SportsOnDemandGenreMeta;
+  runtimeMinutes: number;
+  hasCustomQuery: boolean;
+}): boolean {
+  const combined = `${params.title} ${params.description}`;
+
+  // 1. Hard block anime, cartoons, scripted shows, video games, trailers & podcasts
+  if (NON_REAL_SPORTS_BLOCK_REGEX.test(combined)) {
+    return false;
+  }
+
+  // 2. Reject tiny promo/clip files when runtime metadata is available (< 3 mins)
+  if (params.runtimeMinutes > 0 && params.runtimeMinutes < 3) {
+    return false;
+  }
+
+  // 3. Must match real aired game/broadcast indicators (matchup, game #, finals, league, etc.)
+  const hasBroadcastHint = REAL_BROADCAST_MATCH_HINT_REGEX.test(params.title) ||
+    REAL_BROADCAST_MATCH_HINT_REGEX.test(combined);
+  if (!hasBroadcastHint && !params.hasCustomQuery) {
+    return false;
+  }
+
+  // 4. Must genuinely belong to the selected sport
+  if (!params.hasCustomQuery && !params.meta.requiredSportRegex.test(combined)) {
+    return false;
+  }
+
+  return true;
+}
+
+async function fetchArchiveFullGames(params: {
+  meta: SportsOnDemandGenreMeta;
+  customQuery?: string;
+  sortBy: "popularity.desc" | "vote_average.desc" | "primary_release_date.desc" | "oldest";
+  page: number;
+  signal?: AbortSignal;
+}): Promise<{ items: SportsOnDemandItem[]; totalPages: number }> {
+  const cleanSearch = String(params.customQuery || "")
+    .replace(/["'<>\\()[\]{}:]/g, " ")
+    .trim()
+    .slice(0, 80);
+
+  const sportClause = cleanSearch
+    ? `(title:(${cleanSearch}) OR subject:(${cleanSearch})) AND (title:(vs OR game OR match OR finals OR series OR bowl OR open OR fight OR race OR classic OR broadcast OR full) OR subject:(sports OR baseball OR basketball OR hockey OR football OR tennis OR boxing OR soccer OR racing))`
+    : params.meta.archiveQuery;
+
+  const fullQuery = `mediatype:(movies) AND ${sportClause} AND ${ARCHIVE_EXCLUDE_CLAUSE}`;
+
+  const sortParam =
+    params.sortBy === "primary_release_date.desc"
+      ? "date desc"
+      : params.sortBy === "oldest"
+        ? "year asc"
+        : "downloads desc";
+
+  const rows = getHardwareLimits().effectiveMode === "low" ? 24 : 36;
+  const url = new URL("https://archive.org/advancedsearch.php");
+  url.searchParams.set("q", fullQuery);
+  url.searchParams.append("fl[]", "identifier");
+  url.searchParams.append("fl[]", "title");
+  url.searchParams.append("fl[]", "description");
+  url.searchParams.append("fl[]", "year");
+  url.searchParams.append("fl[]", "date");
+  url.searchParams.append("fl[]", "downloads");
+  url.searchParams.append("fl[]", "runtime");
+  url.searchParams.append("fl[]", "subject");
+  url.searchParams.append("sort[]", sortParam);
+  url.searchParams.set("rows", String(rows));
+  url.searchParams.set("page", String(Math.max(1, params.page)));
+  url.searchParams.set("output", "json");
+
+  const data = await fetchJsonWithTimeout<any>(
+    url.toString(),
+    9500,
+    { Accept: "application/json" },
+    params.signal
+  );
+
+  const docs: any[] = Array.isArray(data?.response?.docs) ? data.response.docs : [];
+  const numFound = Number(data?.response?.numFound) || 0;
+  const totalPages = Math.max(1, Math.min(25, Math.ceil(numFound / rows)));
+  const items: SportsOnDemandItem[] = [];
+
+  for (const doc of docs) {
+    const identifier = String(doc?.identifier || "").trim();
+    const rawTitle = Array.isArray(doc?.title) ? doc.title[0] : doc?.title;
+    const title = stripHtmlTags(String(rawTitle || "")).slice(0, 120);
+    if (!identifier || !title) continue;
+
+    const rawDesc = Array.isArray(doc?.description)
+      ? doc.description.join(" ")
+      : String(doc?.description || "");
+    const rawSubj = Array.isArray(doc?.subject)
+      ? doc.subject.join(" ")
+      : String(doc?.subject || "");
+    const overview = stripHtmlTags(rawDesc).slice(0, 260);
+    const rt = parseRuntimeToMinutes(doc?.runtime);
+
+    if (
+      !isGenuineAiredSportsBroadcast({
+        title,
+        description: `${overview} ${rawSubj}`,
+        meta: params.meta,
+        runtimeMinutes: rt.minutes,
+        hasCustomQuery: Boolean(cleanSearch),
+      })
+    ) {
+      continue;
+    }
+
+    const rawYear = String(doc?.year || "").trim();
+    const rawDate = String(doc?.date || "").trim();
+    const yearMatch =
+      rawYear.match(/\b(19\d{2}|20\d{2})\b/) ||
+      rawDate.match(/\b(19\d{2}|20\d{2})\b/) ||
+      title.match(/\b(19\d{2}|20\d{2})\b/);
+    const year = yearMatch ? yearMatch[1] : "";
+    const releaseDate = rawDate ? rawDate.slice(0, 10) : year ? `${year}-01-01` : "";
+    const downloads = Number(doc?.downloads) || 0;
+
+    const detectedSports = inferSportsFromText(`${title} ${rawSubj}`);
+    const resolvedSportId: LiveSportCategoryId =
+      params.meta.liveSportId !== "all"
+        ? params.meta.liveSportId
+        : detectedSports[0] || "all";
+    const resolvedGenre: SportsOnDemandGenreId =
+      params.meta.id !== "all"
+        ? params.meta.id
+        : liveSportToOnDemandGenre(resolvedSportId);
+    const leagueLabel = inferLeagueLabelFromText(
+      `${title} ${rawSubj}`,
+      params.meta.shortLabel
+    );
+    const isFullGame =
+      rt.minutes >= 25 ||
+      /\b(full\s*game|full\s*match|full\s*fight|full\s*race|game\s*[1-7]|super\s*bowl|world\s*series|stanley\s*cup|nba\s*finals|wimbledon|us\s*open|broadcast|telecast)\b/i.test(
+        title
+      );
+
+    const thumbUrl = `https://archive.org/services/img/${encodeURIComponent(identifier)}`;
+    const embedUrl = `https://archive.org/embed/${encodeURIComponent(identifier)}?autoplay=1`;
+    const watchUrl = `https://archive.org/details/${encodeURIComponent(identifier)}`;
+
+    items.push({
+      id: hashStringToPositiveInt(`ia:${identifier}`),
+      uid: `ia:${identifier}`,
+      media_type: "movie",
+      source: "archive_full_game",
+      title,
+      overview:
+        overview ||
+        `Archived ${leagueLabel} broadcast${year ? ` (${year})` : ""} — watch full game replay on RABBiT TV.`,
+      poster_path: null,
+      backdrop_path: null,
+      posterUrl: thumbUrl,
+      embedUrl,
+      watchUrl,
+      sportId: resolvedSportId,
+      sportGenre: resolvedGenre,
+      leagueLabel,
+      runtime: rt.label || (isFullGame ? "Full Broadcast" : "Classic Replay"),
+      downloads,
+      isFullGame,
+      vote_average: downloads > 5000 ? 9.2 : downloads > 1000 ? 8.6 : 8.1,
+      release_date: releaseDate,
+      year,
+      popularity: downloads + (isFullGame ? 1500 : 0),
+      genre_ids: [],
+    });
+  }
+
+  return { items, totalPages };
+}
+
+async function fetchSportsDbPastLeagueReplays(params: {
+  meta: SportsOnDemandGenreMeta;
+  customQuery?: string;
+  signal?: AbortSignal;
+}): Promise<SportsOnDemandItem[]> {
+  const leagues = params.meta.sportsDbLeagueIds;
+  if (!leagues || leagues.length === 0) return [];
+
+  const qLower = String(params.customQuery || "").trim().toLowerCase();
+
+  const settled = await Promise.allSettled(
+    leagues.map(async (lg) => {
+      const url = `https://www.thesportsdb.com/api/v1/json/3/eventspastleague.php?id=${encodeURIComponent(
+        lg.id
+      )}`;
+      const json = await fetchJsonWithTimeout<any>(
+        url,
+        6500,
+        { Accept: "application/json" },
+        params.signal
+      );
+      return { lg, events: Array.isArray(json?.events) ? json.events : [] };
+    })
+  );
+
+  const items: SportsOnDemandItem[] = [];
+  const seenYt = new Set<string>();
+
+  for (const res of settled) {
+    if (res.status !== "fulfilled") continue;
+    const { lg, events } = res.value;
+
+    for (const ev of events) {
+      if (!ev || typeof ev !== "object") continue;
+      const rawVideo = String(ev.strVideo || "").trim();
+      const ytId = extractYouTubeVideoId(rawVideo);
+      if (!ytId || seenYt.has(ytId)) continue;
+      seenYt.add(ytId);
+
+      const title = String(ev.strEvent || `${ev.strAwayTeam || ""} vs ${ev.strHomeTeam || ""}`).trim();
+      if (!title) continue;
+      if (qLower && !`${title} ${lg.label} ${ev.dateEvent || ""}`.toLowerCase().includes(qLower)) {
+        continue;
+      }
+
+      const dateStr = String(ev.dateEvent || "").trim();
+      const year = dateStr.slice(0, 4);
+      const hasScore =
+        ev.intHomeScore !== null &&
+        ev.intHomeScore !== undefined &&
+        ev.intAwayScore !== null &&
+        ev.intAwayScore !== undefined &&
+        String(ev.intHomeScore).trim() !== "" &&
+        String(ev.intAwayScore).trim() !== "";
+      const scoreLabel = hasScore
+        ? `${ev.strAwayTeam || "Away"} ${ev.intAwayScore} - ${ev.intHomeScore} ${ev.strHomeTeam || "Home"}`
+        : undefined;
+
+      const thumb =
+        (typeof ev.strThumb === "string" && isSafeHttpUrl(ev.strThumb) ? ev.strThumb : null) ||
+        `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+
+      const detectedSports = inferSportsFromText(`${title} ${lg.label}`);
+      const resolvedSportId: LiveSportCategoryId =
+        params.meta.liveSportId !== "all"
+          ? params.meta.liveSportId
+          : detectedSports[0] || "all";
+
+      items.push({
+        id: hashStringToPositiveInt(`tsdb:${ev.idEvent || ytId}`),
+        uid: `tsdb:${ev.idEvent || ytId}`,
+        media_type: "movie",
+        source: "league_replay",
+        title,
+        overview:
+          stripHtmlTags(String(ev.strDescriptionEN || "")).slice(0, 220) ||
+          `${lg.label} official aired game replay${dateStr ? ` (${dateStr})` : ""}${scoreLabel ? ` • Final: ${scoreLabel}` : ""}.`,
+        poster_path: null,
+        backdrop_path: null,
+        posterUrl: thumb,
+        embedUrl: `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&rel=0`,
+        watchUrl: `https://www.youtube.com/watch?v=${ytId}`,
+        sportId: resolvedSportId,
+        sportGenre: params.meta.id !== "all" ? params.meta.id : liveSportToOnDemandGenre(resolvedSportId),
+        leagueLabel: lg.label,
+        runtime: "Aired Replay",
+        scoreLabel,
+        isFullGame: false,
+        vote_average: 8.5,
+        release_date: dateStr,
+        year,
+        popularity: 5000 + (Date.parse(dateStr) ? Math.floor(Date.parse(dateStr) / 1e8) : 0),
+        genre_ids: [],
+      });
+    }
+  }
+
+  return items;
 }
 
 export async function fetchSportsOnDemandCatalog(params: {
   sportGenre: SportsOnDemandGenreId;
   mediaFilter?: "all" | "movie" | "tv";
-  sortBy?: "popularity.desc" | "vote_average.desc" | "primary_release_date.desc";
+  sourceFilter?: SportsOnDemandSourceFilter;
+  sortBy?: "popularity.desc" | "vote_average.desc" | "primary_release_date.desc" | "oldest";
+  query?: string;
   page?: number;
   force?: boolean;
   signal?: AbortSignal;
 }): Promise<{ items: SportsOnDemandItem[]; totalPages: number }> {
-  const mediaFilter = params.mediaFilter || "all";
+  const normalizedGenre: SportsOnDemandGenreId =
+    params.sportGenre === "docs" ? "all" : params.sportGenre || "all";
+  const sourceFilter: SportsOnDemandSourceFilter =
+    params.sourceFilter ||
+    (params.mediaFilter === "movie"
+      ? "full_games"
+      : params.mediaFilter === "tv"
+        ? "recent_replays"
+        : "all");
   const sortBy = params.sortBy || "popularity.desc";
   const page = Math.max(1, params.page || 1);
-  const kidsSafe = getKidsModeLocked() || getSavedUserAge() < 13;
-  const posterSize =
-    getDataSaverMode() || getHardwareLimits().effectiveMode === "low"
-      ? "w342"
-      : "w500";
+  const query = String(params.query || "").trim();
 
-  const cacheKey = `${params.sportGenre}::${mediaFilter}::${sortBy}::${page}::${kidsSafe ? "kids" : "std"}`;
+  const cacheKey = `${normalizedGenre}::${sourceFilter}::${sortBy}::${query.toLowerCase()}::${page}`;
   const cached = sodMemoryCache.get(cacheKey);
   if (
     !params.force &&
@@ -1919,116 +2188,62 @@ export async function fetchSportsOnDemandCatalog(params: {
   }
 
   const meta =
-    SPORTS_ON_DEMAND_GENRES.find((g) => g.id === params.sportGenre) ||
+    SPORTS_ON_DEMAND_GENRES.find((g) => g.id === normalizedGenre) ||
     SPORTS_ON_DEMAND_GENRES[0];
 
-  const kwIds = await resolveTmdbKeywordIds(meta.keywordQueries, params.signal);
-  const kwParam = kwIds.join("|"); // OR across related keywords for rich catalog depth
+  const [archiveRes, leagueReplays] = await Promise.all([
+    sourceFilter === "recent_replays"
+      ? Promise.resolve({ items: [] as SportsOnDemandItem[], totalPages: 1 })
+      : fetchArchiveFullGames({
+          meta,
+          customQuery: query || undefined,
+          sortBy,
+          page,
+          signal: params.signal,
+        }),
+    sourceFilter === "full_games" || page > 1
+      ? Promise.resolve([] as SportsOnDemandItem[])
+      : fetchSportsDbPastLeagueReplays({
+          meta,
+          customQuery: query || undefined,
+          signal: params.signal,
+        }),
+  ]);
 
-  const commonParams: Record<string, string | number | boolean> = {
-    include_adult: false,
-    page,
-    sort_by: sortBy,
-  };
-  if (kwParam) commonParams.with_keywords = kwParam;
-  if (meta.requireDocGenre) commonParams.with_genres = "99";
-  if (sortBy === "vote_average.desc") commonParams["vote_count.gte"] = 40;
-  if (kidsSafe) {
-    commonParams.certification_country = "US";
-    commonParams["certification.lte"] = "PG";
-  }
-
-  const tasks: Promise<{ type: "movie" | "tv"; data: any }>[] = [];
-
-  if (mediaFilter === "all" || mediaFilter === "movie") {
-    tasks.push(
-      fetchTmdbJson<any>("/discover/movie", commonParams, params.signal).then(
-        (data) => ({ type: "movie" as const, data })
-      )
-    );
-  }
-  if (mediaFilter === "all" || mediaFilter === "tv") {
-    const tvParams = { ...commonParams };
-    if (sortBy === "primary_release_date.desc") {
-      tvParams.sort_by = "first_air_date.desc";
-    }
-    delete tvParams.certification_country;
-    delete tvParams["certification.lte"];
-    tasks.push(
-      fetchTmdbJson<any>("/discover/tv", tvParams, params.signal).then(
-        (data) => ({ type: "tv" as const, data })
-      )
-    );
-  }
-
-  const responses = await Promise.all(tasks);
   const seen = new Set<string>();
-  const collected: SportsOnDemandItem[] = [];
-  let maxPages = 1;
+  const combined: SportsOnDemandItem[] = [];
 
-  for (const res of responses) {
-    if (!res.data || !Array.isArray(res.data.results)) continue;
-    maxPages = Math.max(maxPages, Math.min(20, Number(res.data.total_pages) || 1));
-    for (const raw of res.data.results) {
-      const item = normalizeTmdbSportsItem(raw, res.type, posterSize);
-      if (!item || !item.poster_path) continue;
-      const key = `${item.media_type}:${item.id}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        collected.push(item);
-      }
+  const pushUnique = (item: SportsOnDemandItem) => {
+    const key = `${item.uid}::${item.title.toLowerCase().slice(0, 40)}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      combined.push(item);
     }
+  };
+
+  if (sortBy === "primary_release_date.desc") {
+    // Newest aired first -> put recent league replays right up top, followed by newest archive broadcasts
+    for (const r of leagueReplays) pushUnique(r);
+    for (const a of archiveRes.items) pushUnique(a);
+    combined.sort((a, b) => (b.release_date || b.year || "").localeCompare(a.release_date || a.year || ""));
+  } else if (sortBy === "oldest") {
+    for (const a of archiveRes.items) pushUnique(a);
+    combined.sort((a, b) => (a.year || "9999").localeCompare(b.year || "9999"));
+  } else {
+    // Most watched / classic full games first, with recent league replays mixed cleanly in
+    const fullFirst = [...archiveRes.items].sort((a, b) => {
+      if (a.isFullGame !== b.isFullGame) return a.isFullGame ? -1 : 1;
+      return (b.downloads || 0) - (a.downloads || 0);
+    });
+    for (const a of fullFirst) pushUnique(a);
+    for (const r of leagueReplays) pushUnique(r);
   }
 
-  // Fallback search if TMDB keyword discovery returned too few items
-  if (collected.length < 6 && meta.fallbackSearchTerms.length > 0) {
-    const term = meta.fallbackSearchTerms[0];
-    const fbMovie =
-      mediaFilter !== "tv"
-        ? await fetchTmdbJson<any>(
-            "/search/movie",
-            { query: term, page, include_adult: false },
-            params.signal
-          )
-        : null;
-    const fbTv =
-      mediaFilter !== "movie"
-        ? await fetchTmdbJson<any>(
-            "/search/tv",
-            { query: term, page, include_adult: false },
-            params.signal
-          )
-        : null;
-
-    for (const [type, data] of [
-      ["movie", fbMovie],
-      ["tv", fbTv],
-    ] as const) {
-      if (!data || !Array.isArray(data.results)) continue;
-      for (const raw of data.results) {
-        const item = normalizeTmdbSportsItem(raw, type, posterSize);
-        if (!item || !item.poster_path) continue;
-        const key = `${item.media_type}:${item.id}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          collected.push(item);
-        }
-      }
-    }
-  }
-
-  collected.sort((a, b) => {
-    if (sortBy === "vote_average.desc") return b.vote_average - a.vote_average;
-    if (sortBy === "primary_release_date.desc") {
-      return (b.release_date || "").localeCompare(a.release_date || "");
-    }
-    return b.popularity - a.popularity;
-  });
-
-  const out = { items: collected, totalPages: maxPages };
+  const out = { items: combined, totalPages: archiveRes.totalPages };
   sodMemoryCache.set(cacheKey, { fetchedAt: Date.now(), ...out });
   return out;
 }
+
 // ============================================================================
 // PERSONALIZED SPORTS AFFINITY, CAROUSEL SLOTS & LIVE GAME ALERTS ENGINE
 // ============================================================================
@@ -2082,39 +2297,39 @@ export interface PersonalizedSportsCarouselBundle {
 const SPORT_KEYWORD_PATTERNS: Array<{ sport: LiveSportCategoryId; regex: RegExp }> = [
   {
     sport: "hockey",
-    regex: /\b(hockey|nhl|stanley\s*cup|maple\s*leafs|canadiens|oilers|bruins|canucks|flames|jets|senators|blackhawks|penguins|rangers|red\s*wings|avalanche|lightning|panthers|golden\s*knights|kraken|ohl|ahl|whl|khl|miracle\s*on\s*ice|mighty\s*ducks|slap\s*shot|goon|ice\s*rink)\b/i,
+    regex: /\b(hockey|nhl|stanley\s*cup|maple\s*leafs|canadiens|oilers|bruins|canucks|flames|jets|senators|blackhawks|penguins|rangers|red\s*wings|avalanche|lightning|panthers|golden\s*knights|kraken|ohl|ahl|whl|khl|canada\s*cup|summit\s*series)\b/i,
   },
   {
     sport: "basketball",
-    regex: /\b(basketball|nba|wnba|wnbl|ncaa\s*basketball|march\s*madness|lakers|celtics|raptors|warriors|bulls|knicks|bucks|nuggets|mavericks|heat|sixers|clippers|suns|hoops|space\s*jam|hoosiers|coach\s*carter|last\s*dance|hustle|he\s*got\s*game|white\s*men\s*can't\s*jump)\b/i,
+    regex: /\b(basketball|nba|wnba|ncaa\s*basketball|march\s*madness|lakers|celtics|raptors|warriors|bulls|knicks|bucks|nuggets|mavericks|heat|sixers|clippers|suns|hoops)\b/i,
   },
   {
     sport: "american-football",
-    regex: /\b(nfl|super\s*bowl|redzone|cfl|grey\s*cup|quarterback|touchdown|gridiron|chiefs|bills|eagles|cowboys|49ers|packers|ravens|bengals|steelers|patriots|lions|dolphins|jets|giants|bears|broncos|raiders|seahawks|friday\s*night\s*lights|remember\s*the\s*titans|blind\s*side|any\s*given\s*sunday|longest\s*yard|rudy|draft\s*day|hard\s*knocks|american\s*football)\b/i,
+    regex: /\b(nfl|super\s*bowl|redzone|cfl|grey\s*cup|quarterback|touchdown|gridiron|chiefs|bills|eagles|cowboys|49ers|packers|ravens|bengals|steelers|patriots|lions|dolphins|jets|giants|bears|broncos|raiders|seahawks|american\s*football)\b/i,
   },
   {
     sport: "football",
-    regex: /\b(soccer|fifa|uefa|premier\s*league|champions\s*league|la\s*liga|bundesliga|serie\s*a|mls|world\s*cup|arsenal|chelsea|liverpool|manchester|real\s*madrid|barcelona|bayern|juventus|psg|messi|ronaldo|ted\s*lasso|welcome\s*to\s*wrexham|bend\s*it\s*like\s*beckham|sunderland|futbol)\b/i,
+    regex: /\b(soccer|fifa|uefa|premier\s*league|champions\s*league|la\s*liga|bundesliga|serie\s*a|mls|world\s*cup|arsenal|chelsea|liverpool|manchester|real\s*madrid|barcelona|bayern|juventus|psg|futbol)\b/i,
   },
   {
     sport: "fight",
-    regex: /\b(ufc|mma|boxing|heavyweight|fight\s*night|bellator|wwe|wrestling|rocky|creed|raging\s*bull|million\s*dollar\s*baby|warrior|southpaw|the\s*fighter|cinderella\s*man|ali|tyson|mcgregor)\b/i,
+    regex: /\b(ufc|mma|boxing|heavyweight|fight\s*night|bellator|tyson|foreman|muhammad\s*ali|pacquiao|mayweather|mcgregor)\b/i,
   },
   {
     sport: "motor-sports",
-    regex: /\b(formula\s*1|f1|nascar|motogp|indycar|le\s*mans|rally|motorsport|racing\.com|sky\s*racing|drive\s*to\s*survive|ford\s*v\s*ferrari|rush|talladega|days\s*of\s*thunder|gran\s*turismo|senna|top\s*gear)\b/i,
+    regex: /\b(formula\s*1|f1|nascar|motogp|indycar|indy\s*500|daytona\s*500|le\s*mans|rally|motorsport|grand\s*prix)\b/i,
   },
   {
     sport: "baseball",
-    regex: /\b(mlb|baseball|world\s*series|blue\s*jays|yankees|dodgers|red\s*sox|cubs|astros|braves|phillies|moneyball|sandlot|field\s*of\s*dreams|major\s*league|bull\s*durham|42|a\s*league\s*of\s*their\s*own)\b/i,
+    regex: /\b(mlb|baseball|world\s*series|blue\s*jays|yankees|dodgers|red\s*sox|cubs|astros|braves|phillies|alcs|nlcs)\b/i,
   },
   {
     sport: "rugby",
-    regex: /\b(rugby|7afl|afl|nrl|all\s*blacks|six\s*nations|invictus)\b/i,
+    regex: /\b(rugby|7afl|afl|nrl|all\s*blacks|six\s*nations)\b/i,
   },
   {
     sport: "tennis",
-    regex: /\b(tennis|wimbledon|us\s*open|french\s*open|australian\s*open|atp|wta|king\s*richard|challengers|break\s*point)\b/i,
+    regex: /\b(tennis|wimbledon|us\s*open|french\s*open|roland\s*garros|australian\s*open|atp|wta|davis\s*cup|federer|nadal|djokovic)\b/i,
   },
 ];
 
@@ -2155,6 +2370,8 @@ export function liveSportToOnDemandGenre(sport: LiveSportCategoryId): SportsOnDe
       return "racing";
     case "baseball":
       return "baseball";
+    case "tennis":
+      return "tennis";
     default:
       return "all";
   }
@@ -2176,6 +2393,8 @@ export function onDemandGenreToLiveSport(genre: SportsOnDemandGenreId): LiveSpor
       return "motor-sports";
     case "baseball":
       return "baseball";
+    case "tennis":
+      return "tennis";
     default:
       return "all";
   }
@@ -2205,10 +2424,6 @@ function loadSportsAffinityMap(): SportsAffinityMap {
   }
 }
 
-/**
- * Records a user's watch interaction with a specific sport so their Hero Carousel
- * and Live Game Alerts adapt strictly to the sports they actually watch.
- */
 export function recordSportWatch(
   sport: LiveSportCategoryId | string,
   weight = 2,
@@ -2242,9 +2457,6 @@ export function recordSportWatch(
   window.dispatchEvent(new Event(SPORTS_AFFINITY_UPDATED_EVENT));
 }
 
-/**
- * Infers sport(s) from any movie, show, or live TV channel title and logs affinity.
- */
 export function recordSportsFromTitle(title: string, weight = 1.5): LiveSportCategoryId[] {
   const detected = inferSportsFromText(title);
   for (const sp of detected) {
@@ -2253,12 +2465,6 @@ export function recordSportsFromTitle(title: string, weight = 1.5): LiveSportCat
   return detected;
 }
 
-/**
- * Returns ONLY the sports the current user actually watches (ranked highest to lowest),
- * combining explicit Sports Affinity tracking with passive mining of their existing
- * Watch History (`rabtv_watch_history`). Returns `[]` for non-sports viewers so zero
- * unwanted sports are pushed into their carousel or alerts.
- */
 export function getTopWatchedSports(maxCount = 4): WatchedSportRank[] {
   if (typeof window === "undefined") return [];
 
@@ -2267,7 +2473,6 @@ export function getTopWatchedSports(maxCount = 4): WatchedSportRank[] {
     { score: number; watchCount: number; lastWatchedAt: number }
   >();
 
-  // 1. Explicit affinity map (with gentle recency bonus)
   const stored = loadSportsAffinityMap();
   const now = Date.now();
   for (const [k, entry] of Object.entries(stored)) {
@@ -2282,7 +2487,6 @@ export function getTopWatchedSports(maxCount = 4): WatchedSportRank[] {
     });
   }
 
-  // 2. Passive mining of existing Watch History (works retroactively!)
   try {
     const history = getRawWatchHistory();
     for (const h of history.slice(0, 80)) {
@@ -2319,10 +2523,6 @@ export function getTopWatchedSports(maxCount = 4): WatchedSportRank[] {
     }));
 }
 
-/**
- * Computes how many carousel slots each watched sport should receive proportionally.
- * e.g. 1 sport -> [3], 2 sports -> [2, 1] or [2, 2], 3 sports -> [2, 1, 1]
- */
 function allocateSlotsAcrossSports(
   ranks: WatchedSportRank[],
   totalSlots: number
@@ -2331,7 +2531,6 @@ function allocateSlotsAcrossSports(
   const active = ranks.slice(0, Math.min(ranks.length, totalSlots));
   const totalScore = active.reduce((sum, r) => sum + Math.max(1, r.score), 0);
 
-  // Give every top watched sport at least 1 slot, then distribute remaining by share
   const allocation = active.map((rank) => ({ rank, slots: 1 }));
   let remaining = totalSlots - allocation.length;
 
@@ -2353,10 +2552,6 @@ function allocateSlotsAcrossSports(
   return allocation;
 }
 
-/**
- * Fetches personalized Hero Carousel slots (both Live Games AND On-Demand Sports)
- * strictly matching ONLY the sports the user watches.
- */
 export async function fetchPersonalizedSportsCarouselSlots(options?: {
   maxLiveSlots?: number;
   maxOnDemandSlots?: number;
@@ -2393,7 +2588,7 @@ export async function fetchPersonalizedSportsCarouselSlots(options?: {
       odAlloc.map(async ({ rank, slots }) => {
         const cat = await fetchSportsOnDemandCatalog({
           sportGenre: rank.onDemandGenre,
-          mediaFilter: "all",
+          sourceFilter: "all",
           sortBy: "popularity.desc",
           page: 1,
           signal: options?.signal,
@@ -2433,7 +2628,7 @@ export async function fetchPersonalizedSportsCarouselSlots(options?: {
   for (const r of odResults) {
     if (r.status !== "fulfilled") continue;
     for (const it of r.value.picks) {
-      const k = `${it.media_type}:${it.id}`;
+      const k = it.uid || `${it.media_type}:${it.id}`;
       if (!seenOdKeys.has(k)) {
         seenOdKeys.add(k);
         onDemandItems.push(it);
@@ -2464,7 +2659,6 @@ export function dismissSportAlert(matchId: string): void {
   if (typeof window === "undefined" || !matchId) return;
   const todayKey = new Date().toISOString().slice(0, 10);
   const map = getDismissedAlertsMap();
-  // Prune stale days
   const pruned: Record<string, string> = {};
   for (const [k, v] of Object.entries(map)) {
     if (v === todayKey) pruned[k] = v;
@@ -2478,10 +2672,6 @@ export function isSportAlertDismissed(matchId: string): boolean {
   return getDismissedAlertsMap()[matchId] === todayKey;
 }
 
-/**
- * Generates live & upcoming marquee game alerts strictly for the sports this user
- * watches (e.g. NHL playoffs, NBA matchups, NFL Sunday, Soccer derbies).
- */
 export async function fetchPersonalizedSportAlerts(options?: {
   maxAlerts?: number;
   signal?: AbortSignal;
@@ -2491,7 +2681,7 @@ export async function fetchPersonalizedSportAlerts(options?: {
 
   const clockFmt = getClockFormat();
   const nowMs = Date.now();
-  const upcomingHorizonMs = 14 * 60 * 60 * 1000; // Next 14 hours (today/tonight)
+  const upcomingHorizonMs = 14 * 60 * 60 * 1000;
 
   const settled = await Promise.allSettled(
     watchedSports.map(async (rank) => {
