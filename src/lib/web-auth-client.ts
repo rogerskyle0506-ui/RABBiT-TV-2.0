@@ -41,6 +41,10 @@ import { collectFullDeviceHardwareProfile } from "./trial-monitor";
 export const WEB_AUTH_UPDATED_EVENT = "rabtv_web_auth_updated";
 
 const SESSION_STORE_KEY = "rabtv_web_gh_session_v2";
+const ADMIN_LOCKOUT_STORE_KEY = "rabtv_web_admin_lockout_v1";
+const ADMIN_STRIKES_STORE_KEY = "rabtv_web_admin_strikes_v1";
+const ADMIN_USERNAME = "Rabbit";
+const ADMIN_BIRTH_YEAR = 1988;
 const VAULT_FILENAME = "web_users_vault.json";
 const TRIAL_DEVICES_FILENAME = "trial_devices.json";
 const TRIAL_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -95,6 +99,7 @@ interface EncryptedVaultSchema {
 
 export interface WebSessionState {
   authenticated: boolean;
+  isAdmin?: boolean;
   username: string;
   age?: number;
   accessType?: WebAccessType;
@@ -116,6 +121,7 @@ export interface WebAuthActionResult {
   error?: string;
   boundPlatform?: string;
   username?: string;
+  isAdmin?: boolean;
   accessType?: WebAccessType;
   trialCode?: string;
   trialExpiresAt?: number;
@@ -149,6 +155,7 @@ function getGitHubAuthConfig(): {
   gistId: string;
   vaultSecret: string;
   adminSecret: string;
+  adminCode: string;
 } {
   const env = ((import.meta as any)?.env || {}) as Record<string, string | undefined>;
   const pat = (env.VITE_WEB_GIST_PAT || env.VITE_GH_PAT || "").trim();
@@ -158,7 +165,8 @@ function getGitHubAuthConfig(): {
     `rabtv-gh-vault-v2:${gistId || "default"}:${pat.slice(-12)}`
   ).trim();
   const adminSecret = (env.VITE_WEB_ADMIN_SECRET || "").trim();
-  return { pat, gistId, vaultSecret, adminSecret };
+  const adminCode = (env.VITE_ADMIN_CODE || String(ADMIN_BIRTH_YEAR)).trim();
+  return { pat, gistId, vaultSecret, adminSecret, adminCode };
 }
 
 export function isWebAuthEnforced(): boolean {
@@ -346,7 +354,7 @@ async function signSessionEnvelope(
   vaultSecret: string
 ): Promise<string> {
   const key = await importHmacKey(`sess-sign-v2:${vaultSecret}`);
-  const canonical = `${session.username}|${session.accessType || "lifetime"}|${session.trialExpiresAt || 0}|${session.sessionEpoch}|${session.deviceKeyThumbprint}|${session.deviceTokenHash}|${session.issuedAt}|${session.expiresAtMs}`;
+  const canonical = `${session.username}|${session.isAdmin ? "1" : "0"}|${session.accessType || "lifetime"}|${session.trialExpiresAt || 0}|${session.sessionEpoch}|${session.deviceKeyThumbprint}|${session.deviceTokenHash}|${session.issuedAt}|${session.expiresAtMs}`;
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, te.encode(canonical)));
   return b64uEncode(sig);
 }
@@ -804,30 +812,45 @@ function persistSession(next: WebSessionState | null): void {
     if (!next) {
       sessionStorage.removeItem(SESSION_STORE_KEY);
       localStorage.removeItem(SESSION_STORE_KEY);
+      localStorage.removeItem("rabtv_is_admin");
     } else {
       const serialized = JSON.stringify(next);
       sessionStorage.setItem(SESSION_STORE_KEY, serialized);
       localStorage.setItem(SESSION_STORE_KEY, serialized);
-      if (!localStorage.getItem("rabtv_profile_name")) {
+
+      if (next.isAdmin) {
+        localStorage.setItem("rabtv_is_admin", "true");
         localStorage.setItem("rabtv_profile_name", next.username);
-      }
-      if (
-        typeof next.age === "number" &&
-        next.age >= 1 &&
-        next.age <= 120 &&
-        !localStorage.getItem("rabtv_user_age")
-      ) {
-        localStorage.setItem("rabtv_user_age", String(Math.floor(next.age)));
-      }
-      // Keep global app header/sidebar trial badges & upgrade chat 100% synced!
-      if (next.accessType === "trial" && next.trialExpiresAt) {
-        localStorage.setItem("rabtv_access_status", "trial");
         localStorage.setItem(
-          "rabtv_trial_start_timestamp",
-          String(next.trialStartedAt || Math.max(0, next.trialExpiresAt - TRIAL_DURATION_MS))
+          "rabtv_user_age",
+          String(Math.floor(next.age || new Date().getFullYear() - ADMIN_BIRTH_YEAR))
         );
-      } else {
         localStorage.setItem("rabtv_access_status", "permanent");
+        localStorage.removeItem("rabtv_trial_start_timestamp");
+      } else {
+        localStorage.removeItem("rabtv_is_admin");
+        if (!localStorage.getItem("rabtv_profile_name")) {
+          localStorage.setItem("rabtv_profile_name", next.username);
+        }
+        if (
+          typeof next.age === "number" &&
+          next.age >= 1 &&
+          next.age <= 120 &&
+          !localStorage.getItem("rabtv_user_age")
+        ) {
+          localStorage.setItem("rabtv_user_age", String(Math.floor(next.age)));
+        }
+        // Keep global app header/sidebar trial badges & upgrade chat 100% synced!
+        if (next.accessType === "trial" && next.trialExpiresAt) {
+          localStorage.setItem("rabtv_access_status", "trial");
+          localStorage.setItem(
+            "rabtv_trial_start_timestamp",
+            String(next.trialStartedAt || Math.max(0, next.trialExpiresAt - TRIAL_DURATION_MS))
+          );
+        } else {
+          localStorage.setItem("rabtv_access_status", "permanent");
+          localStorage.removeItem("rabtv_trial_start_timestamp");
+        }
       }
     }
   } catch {
@@ -1403,6 +1426,100 @@ export async function promoteCurrentWebSessionToLifetime(input: {
   return { ok: true, username: targetName, accessType: "lifetime" };
 }
 
+function matchesAdminWebPasscode(rawSecret: string): boolean {
+  const cfg = getGitHubAuthConfig();
+  const cleaned = String(rawSecret || "").trim();
+  if (!cleaned) return false;
+  if (cfg.adminCode && constantTimeEqualStr(cleaned, cfg.adminCode)) return true;
+  if (constantTimeEqualStr(cleaned, String(ADMIN_BIRTH_YEAR))) return true;
+  if (cfg.adminSecret && constantTimeEqualStr(cleaned, cfg.adminSecret)) return true;
+  return false;
+}
+
+/**
+ * Secret Website Admin Login:
+ * - Authenticates Admin ("Rabbit") using your Admin Passcode (1988 / VITE_ADMIN_CODE /
+ *   VITE_WEB_ADMIN_SECRET) with 5-strike brute-force lockout protection.
+ * - Issues an HMAC-SHA256 signed Admin web session (`isAdmin: true`) with full
+ *   Admin Command Center / Inbox / Trials access and ZERO 1-device restriction!
+ */
+export async function loginWebAdmin(input: {
+  username?: string;
+  passcode: string;
+}): Promise<WebAuthActionResult> {
+  const cfg = getGitHubAuthConfig();
+  const now = Date.now();
+
+  // Persistent 5-strike brute-force guard for Admin portal
+  if (typeof window !== "undefined") {
+    const lockedUntil = Number(localStorage.getItem(ADMIN_LOCKOUT_STORE_KEY) || 0);
+    if (lockedUntil && now < lockedUntil) {
+      const mins = Math.max(1, Math.ceil((lockedUntil - now) / 60_000));
+      return {
+        ok: false,
+        code: "LOCKED_OUT",
+        error: `Too many failed admin attempts. Try again in ${mins} minute(s).`,
+      };
+    }
+  }
+
+  const enteredName = sanitizeUsername(input.username || ADMIN_USERNAME);
+  const nameMatches = constantTimeEqualStr(
+    enteredName.toLowerCase(),
+    ADMIN_USERNAME.toLowerCase()
+  );
+  const codeMatches = matchesAdminWebPasscode(input.passcode);
+
+  if (!nameMatches || !codeMatches) {
+    if (typeof window !== "undefined") {
+      const strikes = Number(localStorage.getItem(ADMIN_STRIKES_STORE_KEY) || 0) + 1;
+      if (strikes >= MAX_LOGIN_FAILURES) {
+        localStorage.setItem(ADMIN_LOCKOUT_STORE_KEY, String(now + LOCKOUT_MS));
+        localStorage.setItem(ADMIN_STRIKES_STORE_KEY, "0");
+      } else {
+        localStorage.setItem(ADMIN_STRIKES_STORE_KEY, String(strikes));
+      }
+    }
+    return {
+      ok: false,
+      code: "BAD_ADMIN_CREDENTIALS",
+      error: "Invalid Admin username or passcode.",
+    };
+  }
+
+  if (typeof window !== "undefined") {
+    localStorage.removeItem(ADMIN_LOCKOUT_STORE_KEY);
+    localStorage.removeItem(ADMIN_STRIKES_STORE_KEY);
+  }
+
+  const { proof, thumbprint } = await generateDeviceProofAndThumbprint();
+  const deviceTokenHash = await sha256B64u(`dt:${proof.deviceToken}`);
+  const adminAge = new Date().getFullYear() - ADMIN_BIRTH_YEAR;
+
+  const baseSess = {
+    authenticated: true,
+    isAdmin: true,
+    username: ADMIN_USERNAME,
+    age: adminAge,
+    accessType: "lifetime" as WebAccessType,
+    platformLabel: proof.platformLabel,
+    sessionEpoch: 1,
+    deviceKeyThumbprint: thumbprint,
+    deviceTokenHash,
+    issuedAt: now,
+    expiresAtMs: now + SESSION_TTL_MS,
+  };
+  const signature = await signSessionEnvelope(baseSess, cfg.vaultSecret);
+  persistSession({ ...baseSess, signature });
+
+  return {
+    ok: true,
+    isAdmin: true,
+    username: ADMIN_USERNAME,
+    accessType: "lifetime",
+  };
+}
+
 export async function loginWebAccount(input: {
   username: string;
   password: string;
@@ -1410,6 +1527,15 @@ export async function loginWebAccount(input: {
   const cfg = getGitHubAuthConfig();
   const username = sanitizeUsername(input.username);
   const usernameLower = username.toLowerCase();
+
+  // Seamless Admin Sign-In: typing "Rabbit" + Admin Passcode (1988 / VITE_ADMIN_CODE / WEB_ADMIN_SECRET)
+  // works directly from the standard Sign In form too!
+  if (
+    constantTimeEqualStr(usernameLower, ADMIN_USERNAME.toLowerCase()) &&
+    matchesAdminWebPasscode(input.password)
+  ) {
+    return loginWebAdmin({ username, passcode: input.password });
+  }
 
   const vaultRes = await readVaultFromGist(true);
   if (!vaultRes.ok || !vaultRes.vault) {
@@ -1611,6 +1737,19 @@ export async function verifyWebSessionLive(forceGist = false): Promise<boolean> 
     return false;
   }
 
+  // 2b. HMAC-verified Admin session: keep rabtv_is_admin synced & bypass 1-device vault check
+  if (cur.isAdmin) {
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.setItem("rabtv_is_admin", "true");
+        localStorage.setItem("rabtv_access_status", "permanent");
+      } catch {
+        // ignore
+      }
+    }
+    return true;
+  }
+
   // 3. Re-check encrypted GitHub Gist vault (ETag-cached so zero rate-limit waste)
   const vaultRes = await readVaultFromGist(forceGist);
   if (!vaultRes.ok || !vaultRes.vault) {
@@ -1670,7 +1809,7 @@ export async function verifyWebSessionLive(forceGist = false): Promise<boolean> 
 export async function logoutWebSession(): Promise<void> {
   const cur = loadStoredSession();
   persistSession(null);
-  if (!cur?.username) return;
+  if (!cur?.username || cur.isAdmin) return;
   try {
     const vaultRes = await readVaultFromGist(true);
     if (vaultRes.ok && vaultRes.vault) {
@@ -1692,9 +1831,7 @@ async function verifyAdminSecret(inputSecret: string): Promise<boolean> {
   const cfg = getGitHubAuthConfig();
   const cleaned = inputSecret.trim();
   if (!cleaned) return false;
-  if (cfg.adminSecret) {
-    return constantTimeEqualStr(cleaned, cfg.adminSecret);
-  }
+  if (matchesAdminWebPasscode(cleaned)) return true;
   return Boolean(cfg.gistId && constantTimeEqualStr(cleaned, cfg.gistId));
 }
 
