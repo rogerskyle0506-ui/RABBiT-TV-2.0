@@ -7,6 +7,10 @@ import {
   generateSecureId,
 } from "@/lib/gist-client";
 import { sendPermanentActivationAlert } from "@/lib/report";
+import {
+  isWebAuthEnforced,
+  promoteCurrentWebSessionToLifetime,
+} from "@/lib/web-auth-client";
 
 export const ACTIVATION_CHAT_UPDATED_EVENT = "rabtv_activation_chat_updated";
 export const OPEN_ADMIN_UNIFIED_INBOX_EVENT = "rabtv_open_admin_unified_inbox";
@@ -649,6 +653,41 @@ export async function redeemPushedLifetimeKey(params: {
         };
       }
 
+      // Also mark the user's trial_devices.json record as upgraded to Lifetime!
+      try {
+        const rawTrials = await readGistJsonFile<any[]>("trial_devices.json", [], {
+          force: true,
+        });
+        if (Array.isArray(rawTrials)) {
+          const normTargetName = params.name.trim().toLowerCase();
+          let changed = false;
+          const nextTrials = rawTrials.map((entry: any) => {
+            if (!entry || typeof entry !== "object") return entry;
+            const eDev = String(entry.deviceId || entry.device_id || "").trim();
+            const eName = String(entry.name || "").trim().toLowerCase();
+            if (
+              (params.deviceId && eDev && eDev === params.deviceId) ||
+              (normTargetName && eName && eName === normTargetName)
+            ) {
+              changed = true;
+              return {
+                ...entry,
+                upgradedKey: cleanKey,
+                upgradedAt: nowIso,
+              };
+            }
+            return entry;
+          });
+          if (changed) {
+            filesToPatch["trial_devices.json"] = {
+              content: JSON.stringify(nextTrials, null, 2),
+            };
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+
       const saved = await patchGistFilesSerialized(filesToPatch);
       if (!saved) {
         return {
@@ -660,6 +699,18 @@ export async function redeemPushedLifetimeKey(params: {
       if (typeof window !== "undefined") {
         localStorage.setItem("rabtv_access_status", "permanent");
         localStorage.removeItem("rabtv_trial_start_timestamp");
+      }
+
+      // If logged in via Web Browser, promote web_users_vault.json & live signed WebSessionState
+      // so the bottom-left Web Tools pill drops "7d left" immediately and stays Lifetime!
+      if (isWebAuthEnforced()) {
+        await promoteCurrentWebSessionToLifetime({
+          activationKey: cleanKey,
+          usernameHint: params.name,
+        });
+      }
+
+      if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("rabtv_settings_updated"));
         window.dispatchEvent(new Event(ACTIVATION_CHAT_UPDATED_EVENT));
       }
