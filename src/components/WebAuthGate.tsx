@@ -28,6 +28,7 @@ import {
   getCurrentWebSession,
   verifyWebSessionLive,
   loginWebAccount,
+  loginWebAdmin,
   registerWebAccount,
   startWebTrialAndRegister,
   upgradeWebTrialWithKey,
@@ -268,17 +269,22 @@ export function WebAuthGate({
   const [upgradeKeyBusy, setUpgradeKeyBusy] = useState(false);
   const [newlyCreatedTrialCode, setNewlyCreatedTrialCode] = useState<string | null>(null);
 
-  // Admin Web Device Manager drawer state
+  // Secret Admin Login & Web Device Manager drawer state
   const [showAdminDrawer, setShowAdminDrawer] = useState(false);
+  const [adminDrawerTab, setAdminDrawerTab] = useState<"signin" | "devices">("signin");
   const [adminUsers, setAdminUsers] = useState<AdminWebUserSummary[]>([]);
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminStatus, setAdminStatus] = useState<string | null>(null);
+  const logoTapCountRef = useRef<number>(0);
+  const logoTapResetTimerRef = useRef<number | null>(null);
 
   const userRef = useRef<HTMLInputElement>(null);
   const passRef = useRef<HTMLInputElement>(null);
   const keyRef = useRef<HTMLInputElement>(null);
   const ageRef = useRef<HTMLInputElement>(null);
   const upgradeKeyRef = useRef<HTMLInputElement>(null);
+  const adminUserRef = useRef<HTMLInputElement>(null);
+  const adminPassRef = useRef<HTMLInputElement>(null);
   const adminSecretRef = useRef<HTMLInputElement>(null);
   const wakeLockSentinelRef = useRef<any>(null);
   const dockToastTimerRef = useRef<number | null>(null);
@@ -646,8 +652,12 @@ export function WebAuthGate({
                 <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
                   <div className="min-w-0">
                     <p className="text-xs font-black text-white truncate">
-                      🌐 {session.username}
-                      {isTrialSess ? (
+                      {session.isAdmin ? "👑" : "🌐"} {session.username}
+                      {session.isAdmin ? (
+                        <span className="ml-1.5 rounded-full bg-amber-500/25 border border-amber-400/65 px-1.5 py-0.5 text-[9px] font-black text-amber-200">
+                          ADMIN
+                        </span>
+                      ) : isTrialSess ? (
                         <span className="ml-1.5 rounded-full bg-amber-500/25 border border-amber-400/60 px-1.5 py-0.5 text-[9px] font-black text-amber-200">
                           ⏳ {formatTrialDaysBadge(session.trialExpiresAt)}
                         </span>
@@ -658,7 +668,9 @@ export function WebAuthGate({
                       )}
                     </p>
                     <p className="text-[10px] text-zinc-400 truncate">
-                      🔒 1-Device Lock • {session.platformLabel}
+                      {session.isAdmin
+                        ? `👑 Multi-Device Admin • ${session.platformLabel}`
+                        : `🔒 1-Device Lock • ${session.platformLabel}`}
                     </p>
                   </div>
                   <button
@@ -927,7 +939,7 @@ export function WebAuthGate({
                 {/* Sign Out Row */}
                 <div className="pt-1 border-t border-white/10 flex items-center justify-between gap-2">
                   <span className="text-[9.5px] text-zinc-400">
-                    1-Device Web Session Active
+                    {session.isAdmin ? "Admin Web Session Active" : "1-Device Web Session Active"}
                   </span>
                   <button
                     type="button"
@@ -958,12 +970,16 @@ export function WebAuthGate({
                   wakeLockActive ? "bg-amber-400 animate-pulse" : "bg-emerald-400"
                 }`}
               />
-              <span>🔒 {session.username}</span>
-              {isTrialSess && (
+              <span>{session.isAdmin ? "👑" : "🔒"} {session.username}</span>
+              {session.isAdmin ? (
+                <span className="rounded-full bg-amber-500/25 border border-amber-400/60 px-1.5 py-0.5 text-[9px] text-amber-200">
+                  ADMIN
+                </span>
+              ) : isTrialSess ? (
                 <span className="rounded-full bg-amber-500/25 border border-amber-400/50 px-1.5 py-0.5 text-[9px] text-amber-200">
                   {formatTrialDaysBadge(session.trialExpiresAt)}
                 </span>
-              )}
+              ) : null}
               <span className="text-cyan-300 font-extrabold">
                 {dockOpen ? "▾" : "⚡ Tools"}
               </span>
@@ -1018,7 +1034,9 @@ export function WebAuthGate({
       return;
     }
 
-    if (mode === "login" && password.length < 6) {
+    const isAdminLoginAttempt =
+      mode === "login" && username.toLowerCase() === "rabbit";
+    if (mode === "login" && password.length < (isAdminLoginAttempt ? 4 : 6)) {
       setErrorMsg("Enter your password.");
       return;
     }
@@ -1060,6 +1078,49 @@ export function WebAuthGate({
       setVerified(true);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSecretLogoTap = () => {
+    logoTapCountRef.current += 1;
+    if (logoTapResetTimerRef.current) {
+      window.clearTimeout(logoTapResetTimerRef.current);
+    }
+    if (logoTapCountRef.current >= 5) {
+      logoTapCountRef.current = 0;
+      setAdminDrawerTab("signin");
+      setAdminStatus(null);
+      setShowAdminDrawer(true);
+      return;
+    }
+    logoTapResetTimerRef.current = window.setTimeout(() => {
+      logoTapCountRef.current = 0;
+    }, 3000);
+  };
+
+  const handleSecretAdminSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (adminBusy) return;
+    const uname = (adminUserRef.current?.value || "Rabbit").trim();
+    const pass = (adminPassRef.current?.value || "").trim();
+    if (!pass) {
+      setAdminStatus("Enter your Admin Passcode (e.g. 1988).");
+      return;
+    }
+    setAdminBusy(true);
+    setAdminStatus(null);
+    try {
+      const res = await loginWebAdmin({ username: uname, passcode: pass });
+      if (!res.ok) {
+        setAdminStatus(res.error || "Invalid Admin credentials.");
+        return;
+      }
+      if (adminPassRef.current) adminPassRef.current.value = "";
+      setShowAdminDrawer(false);
+      setSession(getCurrentWebSession());
+      setVerified(true);
+    } finally {
+      setAdminBusy(false);
     }
   };
 
@@ -1137,7 +1198,8 @@ export function WebAuthGate({
           <img
             src={RABBIT_LOGO_URL}
             alt="RABBiT TV"
-            className="h-14 sm:h-16 w-auto object-contain drop-shadow-[0_0_20px_rgba(239,68,68,0.45)]"
+            onClick={handleSecretLogoTap}
+            className="h-14 sm:h-16 w-auto object-contain drop-shadow-[0_0_20px_rgba(239,68,68,0.45)] select-none cursor-pointer"
           />
           <p className="text-[11.5px] text-zinc-300">
             Detected Device: <strong className="text-cyan-300">{platformLabel}</strong>
@@ -1155,74 +1217,155 @@ export function WebAuthGate({
           <div className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-black text-amber-300 uppercase tracking-wide">
-                👑 Admin Web Device Manager
+                👑 Secret Admin Portal
               </h2>
               <button
                 type="button"
-                onClick={() => setShowAdminDrawer(false)}
+                onClick={() => {
+                  setShowAdminDrawer(false);
+                  setAdminStatus(null);
+                }}
                 className="rounded-xl border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
               >
                 ← Back
               </button>
             </div>
-            <p className="text-[11px] text-zinc-400">
-              Reset a member&apos;s locked web device slot without touching their Android APK license.
-            </p>
-            <div className="flex gap-2">
-              <input
-                ref={adminSecretRef}
-                type="password"
-                autoComplete="off"
-                placeholder="WEB_ADMIN_SECRET (or Gist ID)"
-                className="flex-1 min-w-0 h-12 rounded-xl border border-white/20 bg-black/80 px-3.5 text-base font-bold text-white placeholder-zinc-500 focus:outline-none"
-              />
+
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                disabled={adminBusy}
-                onClick={() => void handleAdminLoadUsers()}
-                className="h-12 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black cursor-pointer shrink-0 disabled:opacity-50"
+                onClick={() => {
+                  setAdminDrawerTab("signin");
+                  setAdminStatus(null);
+                }}
+                className={`h-10 rounded-xl text-xs font-black border cursor-pointer ${
+                  adminDrawerTab === "signin"
+                    ? "bg-amber-500 border-amber-300 text-black"
+                    : "bg-black/75 border-white/15 text-zinc-300 hover:text-white"
+                }`}
               >
-                {adminBusy ? "..." : "Load"}
+                👑 Admin Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminDrawerTab("devices");
+                  setAdminStatus(null);
+                }}
+                className={`h-10 rounded-xl text-xs font-black border cursor-pointer ${
+                  adminDrawerTab === "devices"
+                    ? "bg-amber-500 border-amber-300 text-black"
+                    : "bg-black/75 border-white/15 text-zinc-300 hover:text-white"
+                }`}
+              >
+                🔑 Reset Web Devices
               </button>
             </div>
-            {adminStatus && (
-              <p className="text-xs font-bold text-cyan-300">{adminStatus}</p>
-            )}
-            <div className="max-h-60 overflow-y-auto space-y-2 pr-0.5">
-              {adminUsers.map((u) => (
-                <div
-                  key={u.username}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-white/12 bg-black/70 px-3 py-2.5"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-black text-white truncate">
-                      {u.username}{" "}
-                      <span className="text-zinc-400 font-mono">(••{u.keyHint})</span>{" "}
-                      {u.accessType === "trial" && (
-                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9.5px] text-amber-300">
-                          TRIAL
-                        </span>
-                      )}
-                    </p>
-                    <p className="text-[10.5px] text-zinc-400 truncate">
-                      {u.webBound
-                        ? `🔒 ${u.platformLabel}`
-                        : "🔓 Unbound (Ready for new device)"}
-                    </p>
-                  </div>
-                  {u.webBound && (
-                    <button
-                      type="button"
-                      disabled={adminBusy}
-                      onClick={() => void handleAdminUnbind(u.username)}
-                      className="rounded-lg bg-red-600/90 hover:bg-red-500 px-2.5 py-1.5 text-[10.5px] font-black text-white cursor-pointer shrink-0"
-                    >
-                      Unbind
-                    </button>
-                  )}
+
+            {adminDrawerTab === "signin" ? (
+              <form onSubmit={handleSecretAdminSignIn} className="space-y-3">
+                <p className="text-[11px] text-zinc-300 leading-snug">
+                  Sign straight into the website with full Admin Panel, Inbox &amp; Watchdog access (no 1-device lock).
+                </p>
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] font-extrabold uppercase tracking-wider text-zinc-400">
+                    Admin Username
+                  </label>
+                  <input
+                    ref={adminUserRef}
+                    type="text"
+                    dir="ltr"
+                    defaultValue="Rabbit"
+                    autoComplete="off"
+                    className="w-full h-11 rounded-xl border border-white/20 bg-black/80 px-3.5 text-base font-bold text-white focus:outline-none"
+                  />
                 </div>
-              ))}
-            </div>
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] font-extrabold uppercase tracking-wider text-zinc-400">
+                    Admin Secret Passcode
+                  </label>
+                  <input
+                    ref={adminPassRef}
+                    type="password"
+                    dir="ltr"
+                    autoComplete="off"
+                    placeholder="Enter Admin passcode"
+                    className="w-full h-11 rounded-xl border border-amber-400/45 bg-black/80 px-3.5 text-base font-bold text-white placeholder-zinc-500 focus:outline-none"
+                  />
+                </div>
+                {adminStatus && (
+                  <p className="text-xs font-bold text-red-300">{adminStatus}</p>
+                )}
+                <button
+                  type="submit"
+                  disabled={adminBusy}
+                  className="w-full h-12 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-red-600 hover:brightness-110 text-sm font-black uppercase tracking-wider text-white shadow-xl cursor-pointer disabled:opacity-50"
+                >
+                  {adminBusy ? "Verifying Admin..." : "👑 Enter Website as Admin"}
+                </button>
+              </form>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-[11px] text-zinc-400">
+                  Reset a member&apos;s locked web device slot without touching their Android APK license.
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    ref={adminSecretRef}
+                    type="password"
+                    autoComplete="off"
+                    placeholder="Admin Passcode / WEB_ADMIN_SECRET"
+                    className="flex-1 min-w-0 h-12 rounded-xl border border-white/20 bg-black/80 px-3.5 text-base font-bold text-white placeholder-zinc-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={() => void handleAdminLoadUsers()}
+                    className="h-12 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    {adminBusy ? "..." : "Load"}
+                  </button>
+                </div>
+                {adminStatus && (
+                  <p className="text-xs font-bold text-cyan-300">{adminStatus}</p>
+                )}
+                <div className="max-h-60 overflow-y-auto space-y-2 pr-0.5">
+                  {adminUsers.map((u) => (
+                    <div
+                      key={u.username}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-white/12 bg-black/70 px-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-white truncate">
+                          {u.username}{" "}
+                          <span className="text-zinc-400 font-mono">(••{u.keyHint})</span>{" "}
+                          {u.accessType === "trial" && (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9.5px] text-amber-300">
+                              TRIAL
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[10.5px] text-zinc-400 truncate">
+                          {u.webBound
+                            ? `🔒 ${u.platformLabel}`
+                            : "🔓 Unbound (Ready for new device)"}
+                        </p>
+                      </div>
+                      {u.webBound && (
+                        <button
+                          type="button"
+                          disabled={adminBusy}
+                          onClick={() => void handleAdminUnbind(u.username)}
+                          className="rounded-lg bg-red-600/90 hover:bg-red-500 px-2.5 py-1.5 text-[10.5px] font-black text-white cursor-pointer shrink-0"
+                        >
+                          Unbind
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <>
@@ -1552,9 +1695,13 @@ export function WebAuthGate({
               <span>🎮 D-Pad • Xbox/PS • Mouse • Touch • IP Changes Allowed</span>
               <button
                 type="button"
-                onClick={() => setShowAdminDrawer(true)}
+                onClick={() => {
+                  setAdminDrawerTab("signin");
+                  setAdminStatus(null);
+                  setShowAdminDrawer(true);
+                }}
                 className="text-zinc-500 hover:text-amber-300 font-bold cursor-pointer px-1.5 py-0.5 rounded"
-                title="Admin Web Device Reset"
+                title="Secret Admin Login & Device Reset"
               >
                 Admin
               </button>
