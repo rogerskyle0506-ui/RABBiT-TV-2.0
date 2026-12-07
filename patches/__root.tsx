@@ -339,11 +339,11 @@ const VIEWPORT_HEADER_STYLES = `
     display: flex;
     align-items: center;
     width: 100%;
-    max-width: 232px;
+    max-width: 242px;
     height: clamp(54px, 15.6vw, 72px);
-    padding-left: 42%;
-    padding-right: 17%;
-    flex: 0 1 auto;
+    padding-left: 38.5%;
+    padding-right: 14.5%;
+    flex: 0 0 auto;
     box-sizing: border-box;
     overflow: hidden;
     contain: layout paint;
@@ -423,6 +423,7 @@ const VIEWPORT_HEADER_STYLES = `
     display: flex;
     align-items: center;
     justify-content: center;
+    gap: 8px;
     min-width: 0;
     box-sizing: border-box;
   }
@@ -720,11 +721,12 @@ const VIEWPORT_HEADER_STYLES = `
     }
 
     .rabtv-hdr-profile-btn {
-      width: clamp(192px, 22vw, 260px);
+      width: clamp(196px, 22.5vw, 264px);
       max-width: none;
       height: clamp(56px, 6.6vw, 76px);
-      padding-left: 42%;
-      padding-right: 17%;
+      padding-left: 38.5%;
+      padding-right: 14.5%;
+      flex: 0 0 auto;
     }
 
     .rabtv-hdr-profile-label {
@@ -812,7 +814,7 @@ const VIEWPORT_HEADER_STYLES = `
     }
 
     .rabtv-hdr-profile-btn {
-      width: clamp(168px, 23.5vw, 218px);
+      width: clamp(184px, 24vw, 228px);
       height: clamp(46px, 12dvh, 56px);
     }
 
@@ -1214,9 +1216,15 @@ function verifyCurrentAccess(): boolean {
 const HeaderSearchBar = memo(function HeaderSearchBar({
   tokens,
   onSubmitQuery,
+  castActive,
+  castDisplayName,
+  onCastClick,
 }: {
   tokens: RootThemeTokens;
   onSubmitQuery: (query: string) => void;
+  castActive: boolean;
+  castDisplayName?: string;
+  onCastClick: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -1267,6 +1275,32 @@ const HeaderSearchBar = memo(function HeaderSearchBar({
           className={`rabtv-hdr-search-pill-hit focus:outline-none focus-visible:ring-2 ${tokens.focusRing}`}
         />
       </div>
+      <button
+        type="button"
+        onClick={onCastClick}
+        aria-label={castActive ? "Stop Casting / Manage TV Cast" : "Cast to TV"}
+        title={
+          castActive
+            ? `Casting${castDisplayName ? ` to ${castDisplayName}` : " Active"} — Tap to stop or manage`
+            : "Cast RABBiT TV to your TV (Smart View / AirPlay / Chromecast)"
+        }
+        className={`relative h-9 w-9 sm:h-10 sm:w-10 shrink-0 rounded-full border flex items-center justify-center transition hover:scale-105 active:scale-95 cursor-pointer shadow-lg ${
+          castActive
+            ? "bg-emerald-600/95 border-emerald-300 text-white shadow-[0_0_16px_rgba(16,185,129,0.6)]"
+            : "bg-black/75 hover:bg-black/95 border-white/25 text-zinc-100"
+        }`}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          className="h-4 w-4 shrink-0 fill-current"
+          aria-hidden="true"
+        >
+          <path d="M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z" />
+        </svg>
+        {castActive && (
+          <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-300 ring-2 ring-black animate-pulse" />
+        )}
+      </button>
     </form>
   );
 });
@@ -1498,6 +1532,10 @@ function RootComponent() {
     },
     [navigate]
   );
+
+  const handleHeaderCastClick = useCallback(() => {
+    void triggerDeviceCastPicker();
+  }, []);
 
   const handleOpenExternal = async (url: string, e?: React.MouseEvent) => {
     if (e) e.preventDefault();
@@ -2587,33 +2625,6 @@ function RootComponent() {
                       </span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => void triggerDeviceCastPicker()}
-                      aria-label={castState.active ? "Casting Active — Tap to Manage" : "Cast to TV"}
-                      title={
-                        castState.active
-                          ? `Casting in Landscape Mode${castState.displayName ? ` (${castState.displayName})` : ""}`
-                          : "Cast RABBiT TV to your TV (Smart View / AirPlay / Chromecast)"
-                      }
-                      className={`h-9 w-9 sm:h-10 sm:w-auto sm:px-3 shrink-0 rounded-full border flex items-center justify-center gap-1.5 text-xs font-black transition hover:scale-105 active:scale-95 cursor-pointer shadow-lg ${
-                        castState.active
-                          ? "bg-emerald-600/90 border-emerald-300 text-white shadow-[0_0_16px_rgba(16,185,129,0.55)]"
-                          : "bg-black/75 hover:bg-black/95 border-white/25 text-zinc-100"
-                      }`}
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        className="h-4 w-4 shrink-0 fill-current"
-                        aria-hidden="true"
-                      >
-                        <path d="M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z" />
-                      </svg>
-                      <span className="hidden sm:inline">
-                        {castState.active ? "Casting" : "Cast"}
-                      </span>
-                    </button>
-
                     {showCornerClock && cornerClockText && !isPlayerRoute && (
                       <span
                         data-tour="corner-clock"
@@ -2649,6 +2660,9 @@ function RootComponent() {
                 <HeaderSearchBar
                   tokens={tokens}
                   onSubmitQuery={handleHeaderSearchQuery}
+                  castActive={castState.active}
+                  castDisplayName={castState.displayName}
+                  onCastClick={handleHeaderCastClick}
                 />
               )}
 
