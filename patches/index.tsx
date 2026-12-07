@@ -34,7 +34,10 @@ import {
   clearBackRestorePending,
 } from "@/lib/remote-media-controller";
 import { AppWallpaper } from "@/components/AppWallpaper";
-import { SportsOnDemandPanel } from "@/components/SportsOnDemandPanel";
+import {
+  SportsOnDemandPanel,
+  SportsReplayPlayerModal,
+} from "@/components/SportsOnDemandPanel";
 import {
   buildStreamStatusKey,
   fetchStreamStatusMap,
@@ -51,6 +54,7 @@ import {
   type PersonalizedSportAlert,
   type PersonalizedSportsCarouselBundle,
   type SportsOnDemandGenreId,
+  type SportsOnDemandItem,
 } from "@/lib/sports-hub";
 import {
   ADMIN_STORE_UPDATED_EVENT,
@@ -1320,6 +1324,11 @@ export function MediaCard({
           )}
         </div>
       </div>
+      <SportsReplayPlayerModal
+        item={heroSportReplayItem}
+        appTheme={appTheme}
+        onClose={() => setHeroSportReplayItem(null)}
+      />
     </div>
   );
 }
@@ -1576,6 +1585,8 @@ function Home() {
       onDemandItems: [],
     });
   const [sportAlerts, setSportAlerts] = useState<PersonalizedSportAlert[]>([]);
+  const [heroSportReplayItem, setHeroSportReplayItem] =
+    useState<SportsOnDemandItem | null>(null);
   const [activeAlertIndex, setActiveAlertIndex] = useState(0);
   const [affinityTick, setAffinityTick] = useState(0);
 
@@ -3207,29 +3218,22 @@ function Home() {
                 <>
                   {/* WRAPPER 1: STANDALONE FULL-SIZE SPORTS ON DEMAND BANNER (ZERO OVERLAYS!) */}
                   <section className="w-full" aria-label="Featured Sports On Demand">
-                    <Link
-                      to="/details"
-                      search={{
-                        id: String(activeSlide.item.id),
-                        type: activeSlide.item.media_type,
+                    <button
+                      type="button"
+                      onClick={() => {
+                        recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title);
+                        setHeroSportReplayItem(activeSlide.item);
                       }}
-                      onClick={() =>
-                        recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title)
-                      }
-                      className="rabtv-idx-hero-banner-wrap group focus:outline-none"
+                      className="rabtv-idx-hero-banner-wrap group focus:outline-none w-full cursor-pointer"
                     >
                       {activeSlide.item.posterUrl && (
                         <img
-                          src={
-                            activeSlide.item.backdrop_path
-                              ? `https://image.tmdb.org/t/p/w1280${activeSlide.item.backdrop_path}`
-                              : activeSlide.item.posterUrl
-                          }
+                          src={activeSlide.item.posterUrl}
                           alt={activeSlide.item.title}
                           className="rabtv-idx-hero-banner-img"
                         />
                       )}
-                    </Link>
+                    </button>
                   </section>
 
                   {/* WRAPPER 2: SEPARATE CUSTOM-ARMORED SPORTS ON DEMAND INFO WRAPPER */}
@@ -3300,16 +3304,13 @@ function Home() {
                       </p>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <Link
-                          to="/details"
-                          search={{
-                            id: String(activeSlide.item.id),
-                            type: activeSlide.item.media_type,
+                        <button
+                          type="button"
+                          onClick={() => {
+                            recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title);
+                            setHeroSportReplayItem(activeSlide.item);
                           }}
-                          onClick={() =>
-                            recordSportWatch(activeSlide.item.sportId, 2, activeSlide.item.title)
-                          }
-                          className="rabtv-idx-art-btn inline-flex items-center gap-2 rounded-2xl px-6 py-2.5 text-xs sm:text-sm font-black uppercase text-white"
+                          className="rabtv-idx-art-btn inline-flex items-center gap-2 rounded-2xl px-6 py-2.5 text-xs sm:text-sm font-black uppercase text-white cursor-pointer"
                         >
                           <span
                             className="rabtv-idx-art-btn-bg"
@@ -3318,9 +3319,9 @@ function Home() {
                           />
                           <span className="rabtv-idx-art-btn-scrim" aria-hidden="true" />
                           <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                            ▶ Watch Now
+                            ▶ Watch Game Replay
                           </span>
-                        </Link>
+                        </button>
 
                         {carouselSlides.length > 1 && (
                           <div className="flex items-center gap-1.5 flex-wrap">
