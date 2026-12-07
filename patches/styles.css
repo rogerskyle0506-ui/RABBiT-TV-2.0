@@ -470,9 +470,9 @@ html[data-cast-mode="true"] .rabtv-hdr-inner {
 }
 
 html[data-cast-mode="true"] .rabtv-hdr-profile-btn {
-  width: clamp(170px, 18vw, 240px) !important;
+  width: clamp(196px, 22vw, 260px) !important;
   max-width: none !important;
-  height: clamp(46px, 5.4vw, 66px) !important;
+  height: clamp(48px, 5.8vw, 68px) !important;
 }
 
 html[data-cast-mode="true"] .rabtv-hdr-search-shell {
