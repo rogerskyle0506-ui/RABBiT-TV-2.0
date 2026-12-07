@@ -497,6 +497,30 @@ export function SportsReplayPlayerModal({
   const stageRef = useRef<HTMLDivElement>(null);
   const loadingVideoRef = useRef<HTMLVideoElement>(null);
   const radioWasPlayingRef = useRef(false);
+  const castMsgTimerRef = useRef<number | null>(null);
+  const iframeLoadTimerRef = useRef<number | null>(null);
+  const activeLoadKeyRef = useRef<string>("");
+  const lightsOutRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    lightsOutRef.current = lightsOut;
+  }, [lightsOut]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (castMsgTimerRef.current !== null) {
+        window.clearTimeout(castMsgTimerRef.current);
+        castMsgTimerRef.current = null;
+      }
+      if (iframeLoadTimerRef.current !== null) {
+        window.clearTimeout(iframeLoadTimerRef.current);
+        iframeLoadTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const isLowRam = getHardwareLimits().effectiveMode === "low";
   const glowOff = getGlowIntensity() === "off";
@@ -518,6 +542,15 @@ export function SportsReplayPlayerModal({
     } catch {
       // ignore
     }
+    if (castMsgTimerRef.current !== null) {
+      window.clearTimeout(castMsgTimerRef.current);
+      castMsgTimerRef.current = null;
+    }
+    if (iframeLoadTimerRef.current !== null) {
+      window.clearTimeout(iframeLoadTimerRef.current);
+      iframeLoadTimerRef.current = null;
+    }
+    setCastMsg(null);
     setLightsOut(false);
     if (radioWasPlayingRef.current) {
       radioWasPlayingRef.current = false;
@@ -533,7 +566,21 @@ export function SportsReplayPlayerModal({
   }, [onClose]);
 
   useEffect(() => {
-    if (!item) return;
+    if (!item) {
+      activeLoadKeyRef.current = "";
+      if (iframeLoadTimerRef.current !== null) {
+        window.clearTimeout(iframeLoadTimerRef.current);
+        iframeLoadTimerRef.current = null;
+      }
+      return;
+    }
+
+    const currentLoadKey = `${item.uid}-${reloadNonce}`;
+    activeLoadKeyRef.current = currentLoadKey;
+    if (iframeLoadTimerRef.current !== null) {
+      window.clearTimeout(iframeLoadTimerRef.current);
+      iframeLoadTimerRef.current = null;
+    }
 
     setIframeReady(false);
     setLoadingVideoFailed(false);
@@ -555,12 +602,16 @@ export function SportsReplayPlayerModal({
     }
 
     // Fail-safe curtain lift in case cross-origin embed delays onLoad
-    const curtainFallback = window.setTimeout(() => setIframeReady(true), 4200);
+    const curtainFallback = window.setTimeout(() => {
+      if (activeLoadKeyRef.current === currentLoadKey) {
+        setIframeReady(true);
+      }
+    }, 4200);
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        if (lightsOut) {
+        if (lightsOutRef.current) {
           setLightsOut(false);
         } else {
           handleSafeClose();
@@ -584,12 +635,16 @@ export function SportsReplayPlayerModal({
     window.addEventListener(CAST_STATE_UPDATED_EVENT, onCastChange);
     return () => {
       window.clearTimeout(curtainFallback);
+      if (iframeLoadTimerRef.current !== null) {
+        window.clearTimeout(iframeLoadTimerRef.current);
+        iframeLoadTimerRef.current = null;
+      }
       window.removeEventListener("keydown", onKey);
       document.removeEventListener("fullscreenchange", onFsChange);
       document.removeEventListener("webkitfullscreenchange", onFsChange);
       window.removeEventListener(CAST_STATE_UPDATED_EVENT, onCastChange);
     };
-  }, [item, reloadNonce, lightsOut, handleSafeClose]);
+  }, [item, reloadNonce, handleSafeClose]);
 
   // Pause looping rabbit loading video once broadcast is ready (saves stick RAM/GPU)
   useEffect(() => {
@@ -759,8 +814,15 @@ export function SportsReplayPlayerModal({
                   type="button"
                   onClick={async () => {
                     const res = await triggerDeviceCastPicker();
+                    if (!isMountedRef.current) return;
                     setCastMsg(res.message);
-                    window.setTimeout(() => setCastMsg(null), 3500);
+                    if (castMsgTimerRef.current !== null) {
+                      window.clearTimeout(castMsgTimerRef.current);
+                    }
+                    castMsgTimerRef.current = window.setTimeout(() => {
+                      castMsgTimerRef.current = null;
+                      setCastMsg(null);
+                    }, 3500);
                   }}
                   className="rabtv-sod-btn w-full py-2.5 px-3 text-[11px] sm:text-xs font-black text-white cursor-pointer"
                 >
@@ -859,7 +921,16 @@ export function SportsReplayPlayerModal({
                 allowFullScreen
                 allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
                 onLoad={() => {
-                  window.setTimeout(() => setIframeReady(true), 320);
+                  const loadKey = `${item.uid}-${reloadNonce}`;
+                  if (iframeLoadTimerRef.current !== null) {
+                    window.clearTimeout(iframeLoadTimerRef.current);
+                  }
+                  iframeLoadTimerRef.current = window.setTimeout(() => {
+                    iframeLoadTimerRef.current = null;
+                    if (isMountedRef.current && activeLoadKeyRef.current === loadKey) {
+                      setIframeReady(true);
+                    }
+                  }, 320);
                 }}
                 className={`relative z-10 h-full w-full border-0 bg-black ${
                   isFullscreen ? "rounded-none" : "rounded-xl sm:rounded-2xl"
@@ -1166,6 +1237,7 @@ export function SportsOnDemandPanel({
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [playingItem, setPlayingItem] = useState<SportsOnDemandItem | null>(
     null
   );
@@ -1220,6 +1292,7 @@ export function SportsOnDemandPanel({
       const controller = new AbortController();
       activeAbortRef.current = controller;
 
+      setCatalogError(null);
       if (append) setLoadingMore(true);
       else setLoading(true);
 
@@ -1235,7 +1308,9 @@ export function SportsOnDemandPanel({
           force,
           signal: controller.signal,
         });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || activeAbortRef.current !== controller) {
+          return;
+        }
 
         setTotalPages(res.totalPages);
         setItems((prev) => {
@@ -1250,8 +1325,21 @@ export function SportsOnDemandPanel({
           }
           return merged.slice(0, maxItemsCap);
         });
+      } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          activeAbortRef.current !== controller ||
+          (err as { name?: string })?.name === "AbortError"
+        ) {
+          return;
+        }
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not reach the archived sports catalog right now.";
+        setCatalogError(msg);
       } finally {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && activeAbortRef.current === controller) {
           setLoading(false);
           setLoadingMore(false);
         }
@@ -1568,6 +1656,28 @@ export function SportsOnDemandPanel({
               </div>
             ))}
           </div>
+        ) : catalogError && items.length === 0 ? (
+          <div className="rounded-2xl border border-red-400/35 bg-black/80 p-8 text-center space-y-3">
+            <p className="text-3xl">{activeMeta.icon}</p>
+            <p className="text-sm font-black text-white">
+              Could not load {activeMeta.shortLabel} broadcasts right now.
+            </p>
+            <p className="text-xs text-zinc-400 max-w-md mx-auto">
+              {catalogError}
+            </p>
+            <button
+              type="button"
+              onClick={() => void loadArchiveGames(1, false, true)}
+              className="rabtv-sod-btn px-5 py-2 text-xs font-black text-white cursor-pointer"
+            >
+              <span
+                className="rabtv-sod-btn-art"
+                style={{ backgroundImage: `url(${IMG_SOD_BTN_PRIMARY})` }}
+              />
+              <span className="rabtv-sod-btn-scrim" />
+              <span className="rabtv-sod-btn-label">↻ Try Again</span>
+            </button>
+          </div>
         ) : items.length === 0 ? (
           <div className="rounded-2xl border border-white/12 bg-black/75 p-8 text-center space-y-2">
             <p className="text-3xl">{activeMeta.icon}</p>
@@ -1583,6 +1693,18 @@ export function SportsOnDemandPanel({
           </div>
         ) : (
           <>
+            {catalogError && (
+              <div className="rounded-xl border border-amber-400/45 bg-amber-950/55 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-100">
+                <span className="truncate">⚠️ {catalogError}</span>
+                <button
+                  type="button"
+                  onClick={() => void loadArchiveGames(page, page > 1, true)}
+                  className="shrink-0 rounded-lg border border-amber-300/50 bg-black/60 hover:bg-black/85 px-2.5 py-1 text-[11px] font-black text-amber-200 cursor-pointer"
+                >
+                  ↻ Retry
+                </button>
+              </div>
+            )}
             <div className={`grid ${gridCols} gap-3.5`}>
               {items.map((item) => (
                 <ReplayBroadcastCard
