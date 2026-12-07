@@ -830,6 +830,7 @@ const ArmoredPillRail = memo(function ArmoredPillRail({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const scrollStepTimerRef = useRef<number | null>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
@@ -843,7 +844,13 @@ const ArmoredPillRail = memo(function ArmoredPillRail({
   useEffect(() => {
     updateScrollArrows();
     window.addEventListener("resize", updateScrollArrows);
-    return () => window.removeEventListener("resize", updateScrollArrows);
+    return () => {
+      window.removeEventListener("resize", updateScrollArrows);
+      if (scrollStepTimerRef.current !== null) {
+        window.clearTimeout(scrollStepTimerRef.current);
+        scrollStepTimerRef.current = null;
+      }
+    };
   }, [options.length, updateScrollArrows]);
 
   // Smoothly keep the selected pill 100% inside the visible scroll bay (Home ALWAYS snaps cleanly to 0!)
@@ -886,7 +893,13 @@ const ArmoredPillRail = memo(function ArmoredPillRail({
           ? maxScroll
           : el.scrollLeft + step;
     el.scrollTo({ left: Math.max(0, target), behavior: "smooth" });
-    window.setTimeout(updateScrollArrows, 340);
+    if (scrollStepTimerRef.current !== null) {
+      window.clearTimeout(scrollStepTimerRef.current);
+    }
+    scrollStepTimerRef.current = window.setTimeout(() => {
+      scrollStepTimerRef.current = null;
+      updateScrollArrows();
+    }, 340);
   };
 
   const hasOverflow = canScrollLeft || canScrollRight;
@@ -1324,11 +1337,6 @@ export function MediaCard({
           )}
         </div>
       </div>
-      <SportsReplayPlayerModal
-        item={heroSportReplayItem}
-        appTheme={appTheme}
-        onClose={() => setHeroSportReplayItem(null)}
-      />
     </div>
   );
 }
@@ -1620,8 +1628,15 @@ function Home() {
   const [jumpPageInput, setJumpPageInput] = useState<string>("");
   const [cardSize, setCardSize] = useState<CardSize>(() => getSavedCardSize());
   const radioWasPlayingBeforePreviewRef = useRef<boolean>(false);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewRequestIdRef = useRef<number>(0);
 
   const handleCloseQuickPreview = useCallback((resumeRadio = true) => {
+    previewRequestIdRef.current += 1;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    setLoadingPreview(false);
+    setPreviewMeta(null);
     setPreviewItem(null);
     setShowTrailerFrame(false);
     if (resumeRadio && radioWasPlayingBeforePreviewRef.current) {
@@ -1639,14 +1654,25 @@ function Home() {
   }, []);
 
   const flashToast = useCallback((msg: string) => {
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToastMsg(msg);
-    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2600);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastMsg(null);
+    }, 2600);
   }, []);
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      previewRequestIdRef.current += 1;
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
       if (radioWasPlayingBeforePreviewRef.current) {
         radioWasPlayingBeforePreviewRef.current = false;
       }
@@ -1794,9 +1820,10 @@ function Home() {
     restoredScrollDoneRef.current = true;
     clearBackRestorePending();
     if (savedY > 40) {
-      window.requestAnimationFrame(() => {
+      const rafId = window.requestAnimationFrame(() => {
         window.scrollTo({ top: savedY, behavior: "auto" });
       });
+      return () => window.cancelAnimationFrame(rafId);
     }
   }, [loading, loadingMood]);
 
@@ -1824,17 +1851,19 @@ function Home() {
     return () => window.removeEventListener("keydown", onKey);
   }, [movieNightOpen, surpriseOpen, previewItem, handleCloseQuickPreview]);
 
-  // Personalized Sports Carousel & Alerts
+  // Personalized Sports Carousel & Alerts (Auto-populates Featured Sports on Sports On Demand even on fresh browsers!)
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
+    const isSportsTab = activeTab === "Sports On Demand";
 
     async function syncPersonalizedSports() {
       try {
         const [bundle, alerts] = await Promise.all([
           fetchPersonalizedSportsCarouselSlots({
             maxLiveSlots: 3,
-            maxOnDemandSlots: 4,
+            maxOnDemandSlots: isSportsTab ? 5 : 4,
+            includeDefaultIfEmpty: isSportsTab,
             signal: controller.signal,
           }),
           fetchPersonalizedSportAlerts({
@@ -1861,7 +1890,7 @@ function Home() {
       controller.abort();
       window.clearInterval(refreshTimer);
     };
-  }, [affinityTick]);
+  }, [affinityTick, activeTab]);
 
   // Standard Catalog Loader
   useEffect(() => {
@@ -1923,6 +1952,7 @@ function Home() {
     if (!spec) return;
 
     let active = true;
+    const controller = new AbortController();
     setLoadingMood(true);
 
     const mediaEndpoint = activeTab === "TV Shows" ? "discover/tv" : "discover/movie";
@@ -1945,10 +1975,12 @@ function Home() {
       qs.set("sort_by", "first_air_date.desc");
     }
 
-    fetch(`${TMDB_BASE_URL}${mediaEndpoint}?${qs.toString()}`)
+    fetch(`${TMDB_BASE_URL}${mediaEndpoint}?${qs.toString()}`, {
+      signal: controller.signal,
+    })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!active || !data?.results) return;
+        if (!active || controller.signal.aborted || !data?.results) return;
         const mType: "movie" | "tv" = mediaEndpoint === "discover/tv" ? "tv" : "movie";
         const mapped: MediaItem[] = [];
         for (const row of data.results) {
@@ -1974,21 +2006,24 @@ function Home() {
         setMoodItems(mapped);
         setTotalPages(Math.min(20, Number(data.total_pages) || 1));
       })
-      .catch(() => {
-        if (active) setMoodItems([]);
+      .catch((err: unknown) => {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        if (active && !controller.signal.aborted) setMoodItems([]);
       })
       .finally(() => {
-        if (active) setLoadingMood(false);
+        if (active && !controller.signal.aborted) setLoadingMood(false);
       });
 
     return () => {
       active = false;
+      controller.abort();
     };
   }, [moodPreset, activeTab, page]);
 
   // Smart Suggestions for My List
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     async function fetchSmartSuggestions() {
       if (activeTab !== "My List" || !TMDB_API_KEY) return;
       try {
@@ -2020,7 +2055,8 @@ function Home() {
         }
 
         const res = await fetch(
-          `${TMDB_BASE_URL}discover/movie?api_key=${TMDB_API_KEY}&with_genres=${targetGenreIds.join(",")}&sort_by=popularity.desc&vote_average.gte=6.0&page=1`
+          `${TMDB_BASE_URL}discover/movie?api_key=${TMDB_API_KEY}&with_genres=${targetGenreIds.join(",")}&sort_by=popularity.desc&vote_average.gte=6.0&page=1`,
+          { signal: controller.signal }
         );
         const data = await res.json();
         const pool: MediaItem[] = [];
@@ -2067,8 +2103,12 @@ function Home() {
           uniqueSuggestions.set(cleanId, candidate);
         }
 
+        if (!active || controller.signal.aborted) return;
         setSuggestedItems(Array.from(uniqueSuggestions.values()).slice(0, 15));
-      } catch (e) {
+      } catch (e: unknown) {
+        if ((e as { name?: string })?.name === "AbortError" || controller.signal.aborted) {
+          return;
+        }
         console.error("Failed to load smart genre suggestions", e);
       }
     }
@@ -2076,6 +2116,7 @@ function Home() {
     void fetchSmartSuggestions();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [activeTab, savedFavorites, savedMyList, historyItems, userAge]);
 
@@ -2124,6 +2165,11 @@ function Home() {
   // Quick-Peek & Official Trailer Modal Loader (Auto-pauses radio on open, auto-resumes on close!)
   const handleOpenQuickPreview = useCallback((item: MediaItem) => {
     tapClick();
+    previewRequestIdRef.current += 1;
+    const reqId = previewRequestIdRef.current;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+
     if (typeof window !== "undefined") {
       const musicPref = localStorage.getItem("rabtv_bg_music_state") || "playing";
       if (musicPref === "playing") {
@@ -2150,11 +2196,16 @@ function Home() {
       return;
     }
 
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+
     fetch(
-      `${TMDB_BASE_URL}${type}/${encodeURIComponent(id)}?api_key=${TMDB_API_KEY}&append_to_response=videos,credits`
+      `${TMDB_BASE_URL}${type}/${encodeURIComponent(id)}?api_key=${TMDB_API_KEY}&append_to_response=videos,credits`,
+      { signal: controller.signal }
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
+        if (previewRequestIdRef.current !== reqId || controller.signal.aborted) return;
         if (!data) {
           setPreviewMeta({
             genres: item.genre ? [item.genre] : [],
@@ -2192,14 +2243,28 @@ function Home() {
           overview: String(data.overview || item.description || ""),
         });
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        if (
+          previewRequestIdRef.current !== reqId ||
+          controller.signal.aborted ||
+          (err as { name?: string })?.name === "AbortError"
+        ) {
+          return;
+        }
         setPreviewMeta({
           genres: item.genre ? [item.genre] : [],
           cast: [],
           overview: item.description || "",
         });
       })
-      .finally(() => setLoadingPreview(false));
+      .finally(() => {
+        if (previewRequestIdRef.current === reqId && !controller.signal.aborted) {
+          setLoadingPreview(false);
+        }
+        if (previewAbortRef.current === controller) {
+          previewAbortRef.current = null;
+        }
+      });
   }, []);
 
   // RESTORED FEATURE 1: Movie Night Curated 3-Title Lineup Generator
@@ -2546,7 +2611,7 @@ function Home() {
         if (liveSlides[i]) combinedSports.push(liveSlides[i]);
         if (odSlides[i]) combinedSports.push(odSlides[i]);
       }
-      return combinedSports.length > 0 ? combinedSports : mediaSlides;
+      return combinedSports;
     }
 
     if (liveSlides.length === 0 && odSlides.length === 0) {
@@ -2743,16 +2808,16 @@ function Home() {
           {/* PERSONALIZED LIVE & UPCOMING SPORTS ALERT BANNER */}
           {activeAlert && (activeTab === "Home" || activeTab === "Sports On Demand") && (
             <div
-              className={`w-full rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xl ${
+              className={`w-full rounded-2xl border px-3.5 sm:px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xl ${
                 activeAlert.isLiveNow
                   ? "bg-gradient-to-r from-red-950/92 via-zinc-950/92 to-amber-950/85 border-red-400/70"
                   : "bg-gradient-to-r from-zinc-950/92 via-slate-950/90 to-cyan-950/85 border-amber-400/55"
               }`}
             >
-              <div className="min-w-0 flex-1 space-y-0.5 text-left">
+              <div className="min-w-0 w-full sm:flex-1 space-y-1 text-left">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span
-                    className={`rounded-full px-2 py-0.5 text-[9.5px] font-black uppercase tracking-wider ${
+                    className={`whitespace-nowrap shrink-0 rounded-full px-2.5 py-0.5 text-[9.5px] font-black uppercase tracking-wider ${
                       activeAlert.isLiveNow
                         ? "bg-red-600 text-white animate-pulse"
                         : "bg-amber-500/25 border border-amber-400/60 text-amber-200"
@@ -2760,19 +2825,19 @@ function Home() {
                   >
                     {activeAlert.isLiveNow ? "● LIVE NOW" : `⏰ ${activeAlert.timeLabel}`}
                   </span>
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">
+                  <span className="whitespace-nowrap text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">
                     For {activeAlert.sportLabel} Fans
                   </span>
                 </div>
-                <p className="text-xs sm:text-sm font-black text-white truncate">
+                <p className="text-xs sm:text-sm font-black text-white line-clamp-2 sm:truncate">
                   {activeAlert.headline}
                 </p>
-                <p className="text-[11px] text-zinc-300 line-clamp-1">
+                <p className="text-[11px] text-zinc-300 line-clamp-2 sm:line-clamp-1">
                   {activeAlert.subtext}
                 </p>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0 self-start sm:self-center">
                 <button
                   type="button"
                   onClick={() =>
@@ -3230,7 +3295,7 @@ function Home() {
                         <img
                           src={activeSlide.item.posterUrl}
                           alt={activeSlide.item.title}
-                          className="rabtv-idx-hero-banner-img"
+                          className="!object-cover !object-center w-full h-full block"
                         />
                       )}
                     </button>
@@ -3344,13 +3409,13 @@ function Home() {
                 </>
               )}
             </div>
-          ) : (
+          ) : activeTab !== "Sports On Demand" ? (
             <section className="rabtv-idx-hero-banner-wrap flex items-center justify-center">
               <div className="text-slate-300 text-center px-4 text-sm font-bold">
                 {loading ? `Loading ${activeTab}...` : error ?? "No media found in this section."}
               </div>
             </section>
-          )}
+          ) : null}
 
           {/* ====================================================================
               UNIFIED INTERACTIVE ACTION DECK
@@ -4715,6 +4780,11 @@ function Home() {
           </div>,
           document.body
         )}
+      <SportsReplayPlayerModal
+        item={heroSportReplayItem}
+        appTheme={appTheme}
+        onClose={() => setHeroSportReplayItem(null)}
+      />
     </main>
   );
 }
