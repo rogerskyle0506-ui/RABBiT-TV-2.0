@@ -269,7 +269,7 @@ export const SPORTS_ON_DEMAND_GENRES: SportsOnDemandGenreMeta[] = [
     description: "Real aired full classic games & league replays across every major sport",
     liveSportId: "all",
     archiveQuery:
-      '(title:("World Series" OR "NBA Finals" OR "Stanley Cup" OR "Wimbledon" OR "World Cup Final" OR "Full Game" OR "Indy 500" OR "Super Bowl Game"))',
+      '(title:("World Series" OR "NBA Finals" OR "Stanley Cup" OR "Wimbledon" OR "World Cup Final" OR "Indy 500" OR "Super Bowl Game" OR "MLB Full Game" OR "NBA Full Game" OR "NHL Full Game" OR "NFL Full Game"))',
     sportsDbLeagueIds: [
       { id: "4424", label: "MLB" },
       { id: "4387", label: "NBA" },
@@ -278,7 +278,7 @@ export const SPORTS_ON_DEMAND_GENRES: SportsOnDemandGenreMeta[] = [
       { id: "4464", label: "ATP Tennis" },
     ],
     requiredSportRegex:
-      /\b(mlb|baseball|world\s*series|nba|basketball|nhl|hockey|stanley\s*cup|nfl|super\s*bowl|football|tennis|wimbledon|us\s*open|french\s*open|australian\s*open|atp|wta|boxing|ufc|mma|heavyweight|soccer|world\s*cup|champions\s*league|premier\s*league|formula\s*1|f1|indy\s*500|nascar|daytona|grand\s*prix|full\s*game|game\s*[1-7])\b/i,
+      /\b(mlb|baseball|world\s*series|alcs|nlcs|nba|wnba|basketball|march\s*madness|nhl|hockey|stanley\s*cup|nfl|cfl|super\s*bowl|grey\s*cup|football|tennis|wimbledon|us\s*open|french\s*open|roland\s*garros|australian\s*open|atp|wta|boxing|ufc|mma|heavyweight|soccer|world\s*cup|champions\s*league|premier\s*league|fa\s*cup|formula\s*1|f1|indy\s*500|indycar|nascar|daytona\s*500|grand\s*prix|le\s*mans)\b/i,
   },
   {
     id: "baseball",
@@ -1820,10 +1820,10 @@ export async function fetchPublicSportsChannels(
 // ----------------------------------------------------------------------------
 
 const ARCHIVE_EXCLUDE_CLAUSE =
-  'NOT (anime OR manga OR cartoon OR gameplay OR playthrough OR longplay OR emulator OR nba2k OR madden OR sitcom OR podcast OR commercial OR halftime OR "half time" OR "apple music" OR concert)';
+  'NOT (anime OR manga OR cartoon OR gameplay OR playthrough OR walkthrough OR longplay OR speedrun OR emulator OR nba2k OR madden OR "hello neighbor" OR minecraft OR roblox OR fortnite OR fnaf OR y2mate OR 2mate OR sitcom OR podcast OR commercial OR halftime OR "half time" OR "apple music" OR concert)';
 
 const NON_REAL_SPORTS_BLOCK_REGEX =
-  /\b(anime|manga|cartoon|hentai|kuroko|slam\s*dunk\s*(ep|episode|ova|sub|dub)|haikyuu|blue\s*lock|captain\s*tsubasa|eyeshield|prince\s*of\s*tennis|hajime\s*no\s*ippo|gameplay|playthrough|walkthrough|longplay|speedrun|let's\s*play|nba\s*2k\d*|madden\s*\d*|ea\s*sports\s*fc|fifa\s*\d{2}\s*(career|gameplay|pack)|nhl\s*\d{2}\s*(gameplay|franchise)|mlb\s*the\s*show|wii\s*sports|tecmo|nes\s*game|snes\s*game|ps1|ps2|ps3|ps4|ps5|xbox\s*360|nintendo|emulator|trailer|teaser|commercial|tv\s*spot|podcast|reaction|unboxing|tier\s*list|movie\s*review|parody|spoof|sitcom|season\s*\d+\s*episode\s*\d+|halftime|half-time|half\s*time\s*show|apple\s*music|pepsi\s*super\s*bowl|kendrick\s*lamar|rihanna|beyonce|prince\s*-\s*super\s*bowl|shakira|jennifer\s*lopez|usher\s*super\s*bowl|national\s*anthem|opening\s*ceremony|concert|live\s*performance|press\s*conference)\b/i;
+  /\b(anime|manga|cartoon|hentai|kuroko|slam\s*dunk\s*(ep|episode|ova|sub|dub)|haikyuu|blue\s*lock|captain\s*tsubasa|eyeshield|prince\s*of\s*tennis|hajime\s*no\s*ippo|gameplay|playthrough|walkthrough|longplay|speedrun|no\s*commentary|let's\s*play|y2mate|2mate\.com|yt5s|savefrom|hello\s*neighbor|minecraft|roblox|fortnite|fnaf|five\s*nights\s*at\s*freddy|poppy\s*playtime|baldi|bendy\s*and\s*the\s*ink|cuphead|undertale|hollow\s*knight|subnautica|resident\s*evil|silent\s*hill|god\s*of\s*war|call\s*of\s*duty|grand\s*theft\s*auto|gta\s*(v|5|iv|sa|san\s*andreas)|super\s*mario|zelda|pokemon|sonic\s*the\s*hedgehog|act\s*[1-5]\s+v\s*\d|full\s*game\s+(act|chapter|ending|boss|mod)|nba\s*2k\d*|madden\s*\d*|ea\s*sports\s*fc|fifa\s*\d{2}\s*(career|gameplay|pack)|nhl\s*\d{2}\s*(gameplay|franchise)|mlb\s*the\s*show|wii\s*sports|tecmo|nes\s*game|snes\s*game|ps1|ps2|ps3|ps4|ps5|xbox\s*360|nintendo|emulator|trailer|teaser|commercial|tv\s*spot|podcast|reaction|unboxing|tier\s*list|movie\s*review|parody|spoof|sitcom|season\s*\d+\s*episode\s*\d+|halftime|half-time|half\s*time\s*show|apple\s*music|pepsi\s*super\s*bowl|kendrick\s*lamar|rihanna|beyonce|prince\s*-\s*super\s*bowl|shakira|jennifer\s*lopez|usher\s*super\s*bowl|national\s*anthem|opening\s*ceremony|concert|live\s*performance|press\s*conference)\b/i;
 
 const DVR_PREROLL_HINT_REGEX =
   /\b(dvr|skip\s+ahead|recorded\s+(using|from|off)|wheel\s*of\s*fortune|jeopardy|pre-?roll|game\s+starts\s+at|tip-?off\s+at|puck\s+drop\s+at|first\s+pitch\s+at)\b/i;
