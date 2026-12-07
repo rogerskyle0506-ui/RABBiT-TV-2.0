@@ -4,9 +4,14 @@ import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Display;
 import android.os.Environment;
 import android.provider.Settings;
 
@@ -76,6 +81,8 @@ public class RabbitUpdaterPlugin extends Plugin {
 
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(2);
     private final AtomicBoolean downloadInFlight = new AtomicBoolean(false);
+    private DisplayManager displayManager;
+    private DisplayManager.DisplayListener displayListener;
 
     // ─── Security Validation Helpers ─────────────────────────────────────────
 
@@ -786,5 +793,155 @@ public class RabbitUpdaterPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Could not read hardware identity: " + e.getMessage());
         }
+    }
+
+    // ─── 5. Native Device Cast Picker, External Display Watcher & Landscape Lock ─
+
+    @Override
+    public void load() {
+        super.load();
+        Context ctx = getContext();
+        if (ctx == null) return;
+        try {
+            displayManager = (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
+            if (displayManager != null) {
+                displayListener = new DisplayManager.DisplayListener() {
+                    @Override
+                    public void onDisplayAdded(int displayId) {
+                        emitCastDisplayState();
+                    }
+
+                    @Override
+                    public void onDisplayRemoved(int displayId) {
+                        emitCastDisplayState();
+                    }
+
+                    @Override
+                    public void onDisplayChanged(int displayId) {
+                        emitCastDisplayState();
+                    }
+                };
+                displayManager.registerDisplayListener(displayListener, new Handler(Looper.getMainLooper()));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        try {
+            if (displayManager != null && displayListener != null) {
+                displayManager.unregisterDisplayListener(displayListener);
+            }
+        } catch (Exception ignored) {}
+        super.handleOnDestroy();
+    }
+
+    private JSObject buildCastDisplayStateObject() {
+        JSObject res = new JSObject();
+        boolean isCasting = false;
+        int displayCount = 1;
+        String displayName = "";
+
+        try {
+            Context ctx = getContext();
+            DisplayManager dm = displayManager != null
+                ? displayManager
+                : (ctx != null ? (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE) : null);
+            if (dm != null) {
+                Display[] pres = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
+                Display[] all = dm.getDisplays();
+                displayCount = all != null ? all.length : 1;
+                if (pres != null && pres.length > 0 && pres[0] != null) {
+                    isCasting = true;
+                    displayName = pres[0].getName() != null ? pres[0].getName() : "External TV";
+                } else if (all != null && all.length > 1) {
+                    for (Display d : all) {
+                        if (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY) {
+                            isCasting = true;
+                            displayName = d.getName() != null ? d.getName() : "External Display";
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        res.put("isCasting", isCasting);
+        res.put("displayCount", displayCount);
+        res.put("displayName", displayName);
+        return res;
+    }
+
+    private void emitCastDisplayState() {
+        try {
+            notifyListeners("castStateChanged", buildCastDisplayStateObject());
+        } catch (Exception ignored) {}
+    }
+
+    @PluginMethod
+    public void getCastDisplayState(PluginCall call) {
+        call.resolve(buildCastDisplayStateObject());
+    }
+
+    @PluginMethod
+    public void openNativeCastPicker(PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null || getActivity() == null) {
+            call.reject("Activity unavailable.");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            String launchedVia = "";
+            Intent[] candidates = new Intent[] {
+                new Intent(Settings.ACTION_CAST_SETTINGS),
+                new Intent("android.settings.WIFI_DISPLAY_SETTINGS"),
+                new Intent("com.samsung.wfd.LAUNCH_WFD_PICKER_DLG"),
+                ctx.getPackageManager().getLaunchIntentForPackage("com.samsung.android.smartmirroring"),
+                new Intent(Settings.ACTION_SETTINGS)
+            };
+
+            for (Intent candidate : candidates) {
+                if (candidate == null) continue;
+                try {
+                    candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(candidate);
+                    launchedVia = candidate.getAction() != null ? candidate.getAction() : "smart_view";
+                    break;
+                } catch (Exception ignored) {
+                    // Try next OEM/Android Cast intent
+                }
+            }
+
+            JSObject res = buildCastDisplayStateObject();
+            res.put("opened", !launchedVia.isEmpty());
+            res.put("launchedVia", launchedVia);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void setOrientationMode(PluginCall call) {
+        final String mode = call.getString("mode", "unlock").toLowerCase(Locale.US);
+        if (getActivity() == null) {
+            call.reject("Activity unavailable.");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            try {
+                if ("landscape".equals(mode)) {
+                    getActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                } else if ("portrait".equals(mode)) {
+                    getActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+                } else {
+                    getActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                }
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("mode", mode);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Failed to set orientation: " + e.getMessage());
+            }
+        });
     }
 }
