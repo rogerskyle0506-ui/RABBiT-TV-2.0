@@ -56,6 +56,11 @@ import { bgAudio } from "@/lib/background-audio";
 import { initAdBlockerGlobalInterceptors } from "@/lib/adblocker";
 import { getPlatformCapabilities } from "@/lib/platform-runtime";
 import {
+  triggerDeviceCastPicker,
+  getCastState,
+  CAST_STATE_UPDATED_EVENT,
+} from "@/lib/device-cast";
+import {
   ADMIN_STORE_UPDATED_EVENT,
   getCachedSourcesManifest,
   getCachedBrandingConfig,
@@ -1554,6 +1559,7 @@ export function PlayerPage() {
   const [strictIframeLock, setStrictIframeLock] = useState<boolean>(() =>
     getSavedStrictIframeLock()
   );
+  const [castActive, setCastActive] = useState<boolean>(() => getCastState().active);
   const [liveProgressPct, setLiveProgressPct] = useState<number | null>(null);
   const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(
     null
@@ -1600,7 +1606,10 @@ export function PlayerPage() {
   }, []);
 
   useEffect(() => {
+    const syncCast = () => setCastActive(getCastState().active);
+    window.addEventListener(CAST_STATE_UPDATED_EVENT, syncCast);
     return () => {
+      window.removeEventListener(CAST_STATE_UPDATED_EVENT, syncCast);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
     };
@@ -3130,6 +3139,38 @@ export function PlayerPage() {
           <div className="relative z-10 flex items-center gap-1.5 shrink-0 flex-wrap">
             <button
               type="button"
+              onClick={async () => {
+                const res = await triggerDeviceCastPicker();
+                showToast(`📺 ${res.message}`);
+              }}
+              className={`rabtv-plr-btn shrink-0 rounded-xl text-white ${
+                largeButtons ? "px-3 py-2 text-xs" : "px-2.5 py-1.5 text-[11px]"
+              } font-bold whitespace-nowrap transition hover:scale-[1.03] active:scale-95 cursor-pointer focus:outline-none focus:ring-2 ${themeTokens.ring}`}
+              title="Cast to TV (Samsung Smart View, AirPlay, Chromecast) in Fullscreen"
+            >
+              <span
+                className={`rabtv-plr-btn-art ${
+                  castActive
+                    ? "rabtv-plr-btn-art--active"
+                    : "rabtv-plr-btn-art--idle"
+                }`}
+                aria-hidden="true"
+                style={{
+                  backgroundImage: `url(${
+                    castActive
+                      ? RABBIT_TV_PLAYER_ACTION_ACTIVE_URL
+                      : RABBIT_TV_PLAYER_ACTION_IDLE_URL
+                  })`,
+                }}
+              />
+              <span className="rabtv-plr-btn-scrim" aria-hidden="true" />
+              <span className="rabtv-plr-btn-label">
+                📺 {castActive ? "Casting" : "Cast"}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleToggleStrictLock}
               className={`rabtv-plr-btn shrink-0 rounded-xl text-white ${
                 largeButtons ? "px-3 py-2 text-xs" : "px-2.5 py-1.5 text-[11px]"
@@ -3179,10 +3220,12 @@ export function PlayerPage() {
         {/* Theater-Grade Video Player Container (Framed by rabbit-tv-player-overlay-frame.jpg) */}
         <div
           data-tour="video-player"
-          className={`video-player-container rabtv-plr-video-shell relative w-full mx-auto aspect-video max-h-[75dvh] overflow-hidden rounded-2xl sm:rounded-3xl border ${
-            themeTokens.playerFrame
+          className={`video-player-container ${
+            isFullscreen
+              ? "!p-0 !m-0 !border-0 !rounded-none !max-h-none !w-screen !h-screen bg-black"
+              : `rabtv-plr-video-shell relative w-full mx-auto aspect-video max-h-[75dvh] overflow-hidden rounded-2xl sm:rounded-3xl border ${themeTokens.playerFrame}`
           } ${cinemaDimMode ? "z-40" : "z-10"} ${
-            glowOff ? "shadow-2xl" : themeTokens.playerGlow
+            isFullscreen ? "" : glowOff ? "shadow-2xl" : themeTokens.playerGlow
           }`}
         >
           {!isFullscreen && (
@@ -3246,7 +3289,7 @@ export function PlayerPage() {
                 silentHealStream();
               }
             }}
-            className="rabtv-cinema-iframe rabtv-vidsrc-protected relative z-10 h-full w-full rounded-xl sm:rounded-2xl border-0 bg-black"
+            className={`rabtv-cinema-iframe rabtv-vidsrc-protected relative z-10 h-full w-full border-0 bg-black ${isFullscreen ? "rounded-none" : "rounded-xl sm:rounded-2xl"}`}
             allowFullScreen
             allow="autoplay; encrypted-media; picture-in-picture; accelerometer; gyroscope; fullscreen"
           ></iframe>
