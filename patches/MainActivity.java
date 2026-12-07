@@ -4,6 +4,7 @@ import android.app.PictureInPictureParams;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentCallbacks2;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -66,6 +67,7 @@ public class MainActivity extends BridgeActivity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private Bitmap transparentPoster;
     private long lastHomeBackPressMs = 0L;
+    private int orientationBeforeFullscreen = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
 
     // Bundled offline HaGeZi popup/ad domain list loaded asynchronously from assets/adblock_domains.txt
     private static final AtomicBoolean BUNDLED_ADBLOCK_INIT = new AtomicBoolean(false);
@@ -698,6 +700,20 @@ public class MainActivity extends BridgeActivity {
                 customView = view;
                 customViewCallback = callback;
 
+                // Preserve current browsing orientation (e.g., Landscape Cast Mode) & force full-bleed landscape video
+                orientationBeforeFullscreen = getRequestedOrientation();
+                try {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                } catch (Exception ignored) {}
+
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    WindowManager.LayoutParams lp = getWindow().getAttributes();
+                    lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                    getWindow().setAttributes(lp);
+                }
+
                 getWindow().getDecorView().setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE |
                     View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |
@@ -709,6 +725,7 @@ public class MainActivity extends BridgeActivity {
 
                 fullscreenContainer = new FrameLayout(MainActivity.this);
                 fullscreenContainer.setBackgroundColor(Color.BLACK);
+                fullscreenContainer.setFitsSystemWindows(false);
 
                 FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1487,7 +1504,11 @@ public class MainActivity extends BridgeActivity {
         if (customView == null) {
             return;
         }
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().getDecorView().setSystemUiVisibility(0);
+        try {
+            setRequestedOrientation(orientationBeforeFullscreen);
+        } catch (Exception ignored) {}
 
         if (fullscreenContainer != null && fullscreenContainer.getParent() instanceof ViewGroup) {
             ((ViewGroup) fullscreenContainer.getParent()).removeView(fullscreenContainer);
