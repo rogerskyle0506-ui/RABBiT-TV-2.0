@@ -712,4 +712,79 @@ public class RabbitUpdaterPlugin extends Plugin {
             call.resolve(res);
         });
     }
+
+    // ─── 4. Permanent Native Android Hardware Identity (Survives Uninstall/Reinstall!) ─
+
+    private static String sha256String(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(raw.getBytes(StandardCharsets.UTF_8));
+            return bytesToHex(hash);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    @PluginMethod
+    public void getDeviceHardwareIdentity(PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable.");
+            return;
+        }
+        try {
+            String rawAndroidId = Settings.Secure.getString(
+                ctx.getContentResolver(),
+                Settings.Secure.ANDROID_ID
+            );
+            String androidIdHash = "";
+            if (rawAndroidId != null && !rawAndroidId.trim().isEmpty()) {
+                androidIdHash = sha256String("rabtv-ssaid-v1:" + rawAndroidId.trim().toLowerCase(Locale.US));
+            }
+
+            String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
+            String brand = Build.BRAND != null ? Build.BRAND.trim() : "";
+            String model = Build.MODEL != null ? Build.MODEL.trim() : "";
+            String device = Build.DEVICE != null ? Build.DEVICE.trim() : "";
+            String hardware = Build.HARDWARE != null ? Build.HARDWARE.trim() : "";
+            String board = Build.BOARD != null ? Build.BOARD.trim() : "";
+            String product = Build.PRODUCT != null ? Build.PRODUCT.trim() : "";
+            String osVersion = Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE.trim() : "";
+            String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0 && Build.SUPPORTED_ABIS[0] != null)
+                ? Build.SUPPORTED_ABIS[0]
+                : "";
+            String buildFpHash = Build.FINGERPRINT != null
+                ? sha256String("rabtv-bfp-v1:" + Build.FINGERPRINT).substring(0, 24)
+                : "";
+
+            String signature = String.format(
+                Locale.US,
+                "Android %s • %s %s (%s/%s)",
+                osVersion.isEmpty() ? String.valueOf(Build.VERSION.SDK_INT) : osVersion,
+                manufacturer,
+                model,
+                hardware,
+                board
+            ).replaceAll("\s+", " ").trim();
+
+            JSObject res = new JSObject();
+            res.put("androidIdHash", androidIdHash);
+            res.put("manufacturer", manufacturer);
+            res.put("brand", brand);
+            res.put("model", model);
+            res.put("device", device);
+            res.put("hardware", hardware);
+            res.put("board", board);
+            res.put("product", product);
+            res.put("osVersion", osVersion);
+            res.put("sdkInt", Build.VERSION.SDK_INT);
+            res.put("abi", abi);
+            res.put("buildFingerprintHash", buildFpHash);
+            res.put("signature", signature);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Could not read hardware identity: " + e.getMessage());
+        }
+    }
 }
