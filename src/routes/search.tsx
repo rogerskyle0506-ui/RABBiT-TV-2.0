@@ -10,6 +10,11 @@ import React, {
 } from "react";
 import type { MediaItem } from "@/lib/tmdb-scraper";
 import {
+  indexMediaItemsToDevice,
+  searchIndexedDeviceCatalog,
+} from "@/lib/tmdb-catalog-sync";
+import { getCachedArtworkSrcSync } from "@/lib/device-vault";
+import {
   CardSize,
   AppTheme,
   PosterAppearanceClasses,
@@ -1013,7 +1018,7 @@ function mapRawItem(
     id: `${type}-${item.id}`,
     title,
     description: (item.overview as string) || "No description available.",
-    image: imagePath,
+    image: getCachedArtworkSrcSync(imagePath) || imagePath,
     href: `/details?id=${item.id}&type=${type}`,
     genre: type === "tv" ? "TV SHOW" : "MOVIE",
     year: year || undefined,
@@ -1363,6 +1368,27 @@ const SearchInputDeck = memo(function SearchInputDeck({
     }
 
     const controller = new AbortController();
+    // 1. Instant 0ms local device-index lookup before hitting TMDB
+    void searchIndexedDeviceCatalog({
+      query: clean,
+      limit: 4,
+      imageWidth: "w342",
+    }).then((localHits) => {
+      if (controller.signal.aborted || localHits.length === 0) return;
+      setTmdbPredictions((prev) =>
+        prev.length > 0
+          ? prev
+          : localHits.map((it) => ({
+              id: String(it.id).replace(/^(movie|tv)-/i, ""),
+              title: it.title,
+              mediaType: it.mediaType === "tv" ? "tv" : "movie",
+              year: it.year,
+              rating: it.rating,
+              posterUrl: it.image,
+            }))
+      );
+    });
+
     const timer = window.setTimeout(async () => {
       try {
         const res = await fetch(
@@ -2170,7 +2196,17 @@ function SearchPage() {
             );
           }
 
+          void indexMediaItemsToDevice(mapped, {
+            queueArtwork: true,
+            maxArtwork: 20,
+            priorityArtwork: false,
+          });
           setMatchedPeople(people.slice(0, 8));
+          void indexMediaItemsToDevice(mapped, {
+            queueArtwork: true,
+            maxArtwork: 20,
+            priorityArtwork: false,
+          });
           setResults(mapped);
           setTotalPages(Math.min(Number(data.total_pages) || 1, 25));
           return;
@@ -2306,6 +2342,11 @@ function SearchPage() {
             }
           }
 
+          void indexMediaItemsToDevice(interleaved, {
+            queueArtwork: true,
+            maxArtwork: 20,
+            priorityArtwork: false,
+          });
           setResults(interleaved);
           setTotalPages(
             Math.min(
@@ -2333,11 +2374,27 @@ function SearchPage() {
         }
       } catch (err: any) {
         if (!active || err?.name === "AbortError") return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Could not load catalog results. Check your connection."
-        );
+        // Offline / TMDB rate-limit fallback: serve matching titles straight from local device index!
+        const localFallback = await searchIndexedDeviceCatalog({
+          query: activeUrlQuery || undefined,
+          mediaType,
+          minRating,
+          year: selectedYear || undefined,
+          imageWidth: posterWidth,
+          limit: 40,
+        });
+        if (!active) return;
+        if (localFallback.length > 0) {
+          setResults(localFallback);
+          setTotalPages(1);
+          setError(null);
+        } else {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Could not load catalog results. Check your connection."
+          );
+        }
       } finally {
         window.clearTimeout(timeoutId);
         if (active) setLoading(false);
