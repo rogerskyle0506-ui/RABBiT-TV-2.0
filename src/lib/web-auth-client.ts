@@ -52,6 +52,14 @@ const ADMIN_LOCKOUT_STORE_KEY = "rabtv_web_admin_lockout_v1";
 const ADMIN_STRIKES_STORE_KEY = "rabtv_web_admin_strikes_v1";
 const ADMIN_USERNAME = "Rabbit";
 const ADMIN_BIRTH_YEAR = 1988;
+const RESERVED_SYSTEM_USERNAMES = new Set<string>([
+  "admin",
+  "administrator",
+  "system",
+  "rabbittv",
+  "rabbit_tv",
+  "rabbit-tv",
+]);
 const VAULT_FILENAME = "web_users_vault.json";
 const TRIAL_DEVICES_FILENAME = "trial_devices.json";
 const TRIAL_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -132,6 +140,8 @@ export interface WebAuthActionResult {
   ok: boolean;
   code?: string;
   error?: string;
+  /** True when the user should be offered a 1-tap switch to the Sign In form */
+  suggestSignIn?: boolean;
   boundPlatform?: string;
   username?: string;
   isAdmin?: boolean;
@@ -970,6 +980,35 @@ function sanitizeUsername(raw: string): string {
     .slice(0, 32);
 }
 
+/**
+ * Checks whether a username is reserved for Admin or system roles during registration.
+ * Returns a non-leaking action error when blocked so the Admin account ("Rabbit")
+ * can never be registered as a standard vault account.
+ */
+function checkReservedRegistrationUsername(
+  username: string,
+  usernameLower: string
+): WebAuthActionResult | null {
+  if (constantTimeEqualStr(usernameLower, ADMIN_USERNAME.toLowerCase())) {
+    return {
+      ok: false,
+      code: "USERNAME_TAKEN",
+      suggestSignIn: true,
+      username: ADMIN_USERNAME,
+      error:
+        "That username is already registered. If this is your account, switch to Sign In instead — otherwise choose another username.",
+    };
+  }
+  if (RESERVED_SYSTEM_USERNAMES.has(usernameLower)) {
+    return {
+      ok: false,
+      code: "RESERVED_USERNAME",
+      error: `"${username}" is a reserved username. Please choose a different username.`,
+    };
+  }
+  return null;
+}
+
 async function generateDeviceProofAndThumbprint() {
   const nonce = b64uEncode(randomBytes(32));
   const proof = await buildSignedDeviceProof(nonce);
@@ -1026,9 +1065,24 @@ async function registerWebAccountInternal(input: {
     };
   }
 
+  const reservedErr = checkReservedRegistrationUsername(username, usernameLower);
+  if (reservedErr) return reservedErr;
+
   const vaultRes = await readVaultFromGist(true);
   if (!vaultRes.ok || !vaultRes.vault || !vaultRes.gist) {
     return { ok: false, code: "GIST_ERROR", error: vaultRes.error || "Could not load vault." };
+  }
+
+  const vault = vaultRes.vault;
+  if (vault.accounts[usernameLower]) {
+    return {
+      ok: false,
+      code: "USERNAME_TAKEN",
+      suggestSignIn: true,
+      username,
+      error:
+        "That username is already taken. If this is your account, switch to Sign In instead — otherwise pick another username.",
+    };
   }
 
   const keyOrTrial = await validateKeyOrTrialCodeInGist(vaultRes.gist, input.activationKey);
@@ -1040,22 +1094,14 @@ async function registerWebAccountInternal(input: {
     };
   }
 
-  const vault = vaultRes.vault;
   const keyHash = await sha256B64u(input.activationKey.trim().toUpperCase());
   if (vault.keyOwners[keyHash]) {
     return {
       ok: false,
       code: "KEY_ALREADY_REGISTERED",
+      suggestSignIn: true,
       error:
         "This key or trial code already has a Web Login. Use Sign In instead, or ask Rabbit to reset your web device.",
-    };
-  }
-
-  if (vault.accounts[usernameLower]) {
-    return {
-      ok: false,
-      code: "USERNAME_TAKEN",
-      error: "That username is already taken. Pick another one.",
     };
   }
 
@@ -1204,6 +1250,9 @@ async function startWebTrialAndRegisterInternal(input: {
       error: "Username must be at least 3 characters (letters, numbers, . _ -).",
     };
   }
+  const reservedErr = checkReservedRegistrationUsername(username, usernameLower);
+  if (reservedErr) return reservedErr;
+
   if (!Number.isFinite(input.age) || input.age < 1 || input.age > 120) {
     return {
       ok: false,
@@ -1239,7 +1288,10 @@ async function startWebTrialAndRegisterInternal(input: {
     return {
       ok: false,
       code: "USERNAME_TAKEN",
-      error: "That username already exists. Switch to Sign In to recover your existing account & watch history!",
+      suggestSignIn: true,
+      username,
+      error:
+        "That username is already taken. If this is your account, switch to Sign In instead — otherwise pick another username.",
     };
   }
 
@@ -1279,6 +1331,8 @@ async function startWebTrialAndRegisterInternal(input: {
         : stillActive
           ? "TRIAL_ALREADY_ACTIVE"
           : "TRIAL_ALREADY_USED",
+      suggestSignIn: true,
+      username: existingDeviceTrialAcct.username,
       error: isLifetimeNow
         ? `This device already has a Lifetime account ("${existingDeviceTrialAcct.username}"). Switch to Sign In to recover your account!`
         : stillActive
