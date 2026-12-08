@@ -1,72 +1,117 @@
 // src/lib/cloud-profile-sync.ts
 /**
  * ============================================================================
- * RABBiT TV — SEAMLESS CROSS-DEVICE CLOUD PROFILE, THEME, FAVORITES &
- * WATCH HISTORY SYNC ENGINE (100% GitHub Gist-Backed, AES-256-GCM Encrypted)
+ * RABBiT TV — DURABLE ACCOUNT-BOUND CLOUD PROFILE, PREFERENCES & WATCH HISTORY
+ * SYNC ENGINE v2 (Pull-Before-Push, Tombstone-Aware, Non-Destructive Migration)
  * ============================================================================
- * Automatically syncs every user modification between Android APK (Projector,
- * Phone, Fire TV, Android TV) and Web App (PC, Xbox, PlayStation, iPhone):
- *   • Profile picture / mascot badge, greeting style, age, display name
- *   • Themes, card sizes, poster shapes/styles/layouts, glow, holiday overlay
- *   • Favorites, My List, Custom Watchlist Shelves, Pinned Live TV Channels
- *   • Watch History, Continue Watching & Video/TV Resume Progress
- *   • Background Radio station & volume, Global Feed, Subtitles, Accessibility
- *   • Referral code binding, Payout method/info, Chat DM privacy & blocklist
+ * Identity & Persistence Guarantees (within the current Gist architecture):
+ *  1. Durable Account Identity (`accountId`) Separate from Mutable Display Name:
+ *     - Binds cloud snapshots to durable account IDs (`acct_admin_rabbit`,
+ *       `acct_web_<user>`, `acct_apk_<hash>`, or explicit custom handle) instead
+ *       of mutable display names (`rabtv_profile_name`) or ephemeral device IDs.
+ *     - Renaming a display name or changing an avatar NEVER creates a new
+ *       cloud account or detaches watch history/favorites.
+ *  2. Non-Destructive, Repeatable Legacy Migration (v1 -> v2):
+ *     - Reads existing v1 name-keyed records (e.g. `accounts["rabbit"]` or
+ *       `accounts["bugz"]`) as read-only migration candidates if the canonical
+ *       `accountId` record does not exist yet — preserving legacy records intact
+ *       and never renaming or deleting user data during migration.
+ *  3. Strict Pull-Before-Push Anti-Wipe Barrier:
+ *     - On any fresh/cleared browser or reinstalled APK (`hydratedForAccount !== accountId`),
+ *       local boot-default writes are tagged with baseline timestamp `1` and NEVER
+ *       pushed to the cloud before the initial remote pull completes.
+ *     - Existing remote data ALWAYS wins over empty local defaults.
+ *  4. Explicit Deletion Tombstones (Deleted Items Stay Deleted):
+ *     - Tracks `deletedKeys` (deleted preference/storage keys), `deletedItems`
+ *       (removed favorites, My List entries, watch history items, pinned channels),
+ *       and `deletedProfiles` (removed household profile IDs) with timestamps so
+ *       deliberate removals are never resurrected by stale remote state.
+ *  5. Per-Profile Household Merge by Stable `profile.id`:
+ *     - Household profiles merge deterministically by immutable `profile.id`,
+ *       preserving viewer-profile-specific prefs & isolated lists without leaking
+ *       one household member's settings into another member's profile.
+ *  6. Strict Secret & Transient Exclusion:
+ *     - NEVER uploads transient caches, session tokens, passwords, PIN hashes,
+ *       activation credentials, device tokens/secrets, lockouts, or admin-only state.
+ *  7. Honest Sync Status & Safe Lifecycle Flushes:
+ *     - Never reports `"synced"` when a cloud write fails; preserves `pendingDirty`
+ *       for safe retry on `online`, `visibilitychange`, navigation, and debounced flush.
  *
- * Security & Architecture:
- *   - Zero external servers or domains: stores an AES-256-GCM encrypted vault
- *     file (`account_cloud_sync.json`) inside your private GitHub Gist.
- *   - Strictly NEVER syncs device locks, web sessions, APK activation/admin
- *     flags, RAM hardware profiles, or TMDB caches.
- *   - Per-key timestamps + intelligent Watch History & Favorites merging so
- *     watching a movie on Projector and another on Web preserves BOTH!
- *   - Transparent `Storage.prototype` mutation hook automatically detects ANY
- *     write on any page (details, player, live-tv, sidebar, history) without
- *     modifying 20+ route files, with smart debouncing & ETag caching.
+ * Known Architectural Limitation:
+ *  - Because this build uses client-held Gist storage prior to next month's
+ *    server migration, offline/unauthenticated devices rely on cached local data
+ *    until re-authenticated online, and strong server-side arbitration requires
+ *    the upcoming dedicated backend.
  */
 
 import { getOrCreateDeviceId, applyAllSettingsToDocument } from "./settings";
 import { getCurrentWebSession } from "./web-auth-client";
 import { isNativeAndroidApp, detectWebPlatformLabel } from "./web-device-crypto";
 import { MASCOT_UPDATED_EVENT } from "./mascots";
-import { PROFILES_UPDATED_EVENT } from "./profiles";
+import {
+  PROFILES_STORAGE_KEY,
+  DELETED_PROFILES_KEY,
+  PROFILES_UPDATED_EVENT,
+  type HouseholdProfile,
+} from "./profiles";
+import {
+  WATCH_HISTORY_TOMBSTONES_KEY,
+  invalidateWatchHistoryCaches,
+} from "./watch-history";
 
 export const CLOUD_SYNC_UPDATED_EVENT = "rabtv_cloud_sync_updated";
+export const DURABLE_ACCOUNT_ID_KEY = "rabtv_account_id_v1";
 
 const SYNC_GIST_FILE = "account_cloud_sync.json";
 const CUSTOM_HANDLE_KEY = "rabtv_cloud_sync_handle_v1";
 const KEY_TIMESTAMPS_STORE_KEY = "rabtv_cloud_sync_key_ts_v1";
+const DELETED_KEYS_STORE_KEY = "rabtv_cloud_sync_deleted_keys_v1";
+const DELETED_ITEMS_STORE_KEY = "rabtv_cloud_sync_deleted_items_v1";
 const SYNC_META_STORE_KEY = "rabtv_cloud_sync_meta_v1";
 
 const NORMAL_DEBOUNCE_MS = 3_500;
 const PLAYBACK_DEBOUNCE_MS = 12_000;
 const HEARTBEAT_PULL_MS = 90_000;
-const MAX_VALUE_CHARS = 95_000; // Per-key safety cap
+const MAX_VALUE_CHARS = 95_000;
 const MAX_HISTORY_ITEMS = 240;
+const MAX_TOMBSTONES_PER_BUCKET = 300;
+const TOMBSTONE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 
 export interface CloudSyncAccountSnapshot {
+  schemaVersion?: number;
   accountKey: string;
+  /** Legacy lookup aliases migrated into this durable account key (read-only audit) */
+  migratedFromKeys?: string[];
   displayName: string;
   updatedAt: number;
   lastDeviceId: string;
   lastPlatform: string;
   /** Synced localStorage key -> serialized string value */
   values: Record<string, string>;
-  /** Per-key last-modified epoch ms for conflict-free field-level LWW merge */
+  /** Per-key last-modified epoch ms for deterministic LWW merge */
   keyTimestamps: Record<string, number>;
+  /** Explicit deleted-key tombstones (storageKey -> deletedAt epoch ms) */
+  deletedKeys?: Record<string, number>;
+  /** Explicit deleted-item tombstones per collection key (storageKey -> itemKey -> deletedAt) */
+  deletedItems?: Record<string, Record<string, number>>;
 }
 
-interface CloudSyncVaultSchema {
-  v: 1;
+export interface CloudSyncVaultSchema {
+  v: 1 | 2;
   updatedAt: number;
   accounts: Record<string, CloudSyncAccountSnapshot>;
+  /** Non-destructive v1 snapshot archive preserved before any schema upgrade */
+  legacyArchiveV1?: Record<string, CloudSyncAccountSnapshot>;
 }
 
 export interface CloudSyncStatus {
   enabled: boolean;
   accountKey: string;
-  state: "idle" | "syncing" | "synced" | "error";
+  state: "idle" | "syncing" | "synced" | "cached_offline" | "error";
   lastSyncedAt: number;
+  confirmedCloudSavedAt: number;
+  hasPendingChanges: boolean;
+  initialPullDone: boolean;
   lastDirection: "pull" | "push" | "merged" | null;
   syncedKeyCount: number;
   lastPlatform?: string;
@@ -83,6 +128,7 @@ let debounceTimer: number | null = null;
 let heartbeatTimer: number | null = null;
 let syncInFlight: Promise<CloudSyncStatus> | null = null;
 let pendingDirty = false;
+let hydratedAccountKey = "";
 let cachedEtag: string | null = null;
 let cachedVault: CloudSyncVaultSchema | null = null;
 let cachedFetchedAt = 0;
@@ -92,29 +138,43 @@ let currentStatus: CloudSyncStatus = {
   accountKey: "",
   state: "idle",
   lastSyncedAt: 0,
+  confirmedCloudSavedAt: 0,
+  hasPendingChanges: false,
+  initialPullDone: false,
   lastDirection: null,
   syncedKeyCount: 0,
 };
 
-// ─── Key Classification (What Syncs vs What Stays Strictly Device-Local) ─────
+// ─── Strict Key Classification (Account/Profile Preferences vs Strictly Local) ─
 
 const EXACT_LOCAL_ONLY_KEYS = new Set<string>([
   "rabtv_device_id",
   "rabtv_access_status",
   "rabtv_trial_start_timestamp",
   "rabtv_is_admin",
+  "rabtv_disclaimer_accepted",
   "rabtv_disclaimer_accepted_v1",
   "rabtv_web_gh_session_v2",
   "rabtv_web_device_token_v1",
   "rabtv_web_device_token_v2",
+  "rabtv_web_did_v1",
+  "rabtv_access_integrity_sig_v1",
+  "rabtv_secure_vault_v1",
+  "rabtv_monotonic_clock_guard_v1",
+  "rabtv_session_verified",
   "rabtv_startup_tab_applied",
   "rabtv_heart_dance_default_v2",
   "rabtv_ram_mode",
   "rabtv_tv_overscan",
   "rabtv_data_saver",
   "rabtv_helpful_mouse",
+  "rabtv_storage_prompt_dismissed_v1",
+  "rabtv_sleep_timer_triggered",
+  DURABLE_ACCOUNT_ID_KEY,
   CUSTOM_HANDLE_KEY,
   KEY_TIMESTAMPS_STORE_KEY,
+  DELETED_KEYS_STORE_KEY,
+  DELETED_ITEMS_STORE_KEY,
   SYNC_META_STORE_KEY,
 ]);
 
@@ -125,6 +185,7 @@ const LOCAL_ONLY_SUBSTRINGS = [
   "token",
   "session",
   "device_id",
+  "web_did",
   "tos_",
   "walkthrough",
   "tour_",
@@ -133,16 +194,28 @@ const LOCAL_ONLY_SUBSTRINGS = [
   "last_report",
   "pin_lockout",
   "pin_fail",
+  "pin_hash",
+  "age_lock_pin",
+  "passcode",
+  "password",
+  "secret",
+  "lockout",
+  "strikes",
+  "cooldown",
+  "activation_",
+  "access_integrity",
+  "monotonic_clock",
   "mod_strikes",
   "mod_cooldown",
   "cloud_sync",
   "trial_",
-  "admin_bg_",
+  "admin_",
+  "web_admin",
   "update_dismiss",
   "sleep_timer",
+  "zero_trust_vault",
 ];
 
-// Additional non-`rabtv_` keys commonly used for watch history / favorites / resume
 const EXTRA_SYNCABLE_EXACT_KEYS = new Set<string>([
   "watchHistory",
   "watch_history",
@@ -156,9 +229,10 @@ const EXTRA_SYNCABLE_EXACT_KEYS = new Set<string>([
   "custom_shelves",
   "favoriteChannels",
   "favorite_channels",
+  "rabbit_tv_disliked_titles",
 ]);
 
-function isSyncableStorageKey(key: string): boolean {
+export function isSyncableStorageKey(key: string): boolean {
   if (!key || typeof key !== "string") return false;
   if (EXACT_LOCAL_ONLY_KEYS.has(key)) return false;
 
@@ -172,7 +246,8 @@ function isSyncableStorageKey(key: string): boolean {
   if (
     lower.startsWith("rabbit_") &&
     !lower.includes("cache") &&
-    !lower.includes("token")
+    !lower.includes("token") &&
+    !lower.includes("admin")
   ) {
     return true;
   }
@@ -182,6 +257,9 @@ function isSyncableStorageKey(key: string): boolean {
 function isPlaybackProgressKey(key: string): boolean {
   const lower = key.toLowerCase();
   return (
+    lower === "rabtv_watch_history" ||
+    lower === "rabtv_watch_history_v2" ||
+    lower === "rabtv_recent_live_channels" ||
     lower.includes("history") ||
     lower.includes("continue") ||
     lower.includes("progress") ||
@@ -198,25 +276,55 @@ function isCollectionListKey(key: string): boolean {
     lower.includes("favorite") ||
     lower.includes("watchlist") ||
     lower.includes("bookmark") ||
-    lower.includes("pinned")
+    lower.includes("pinned") ||
+    lower.includes("disliked")
   );
 }
 
-// ─── Account Handle Resolution (Links Projector "bugz" <-> Web "bugz") ───────
+function isHouseholdProfilesKey(key: string): boolean {
+  return key === PROFILES_STORAGE_KEY;
+}
+
+function isTombstoneMapKey(key: string): boolean {
+  return key === DELETED_PROFILES_KEY || key === WATCH_HISTORY_TOMBSTONES_KEY;
+}
+
+// ─── Durable Account Identity Resolution (Separated from Display Names) ──────
 
 export function normalizeSyncAccountKey(raw?: string | null): string {
   return String(raw || "")
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]/g, "")
-    .slice(0, 32);
+    .slice(0, 48);
+}
+
+export function setDurableAccountId(accountId: string): string {
+  const norm = normalizeSyncAccountKey(accountId);
+  if (typeof window === "undefined") return norm;
+  try {
+    if (!norm) {
+      localStorage.removeItem(DURABLE_ACCOUNT_ID_KEY);
+    } else {
+      localStorage.setItem(DURABLE_ACCOUNT_ID_KEY, norm);
+    }
+  } catch {
+    // ignore
+  }
+  return norm;
 }
 
 /**
- * Resolves the unified cross-device account handle:
- *  1. Explicit custom sync handle if user linked one in Sidebar
- *  2. Authenticated Web username (when logged into Web App)
- *  3. Active APK `rabtv_profile_name` (on Projector / Android Phone / Fire TV)
+ * Resolves the durable Person/Account identity for cloud sync:
+ *  1. Explicit custom sync handle if user manually linked one in Sidebar
+ *  2. Authenticated Web session's durable `accountId` (e.g. `acct_admin_rabbit`,
+ *     `acct_web_<username>`)
+ *  3. Stored durable `rabtv_account_id_v1` (bound on Android activation or login)
+ *  4. Admin canonical ID (`acct_admin_rabbit`) when `rabtv_is_admin === "true"`
+ *
+ * NOTE: A mutable display name (`rabtv_profile_name`) is NEVER used as the
+ * primary durable account key once an account ID is present. Legacy name-keyed
+ * cloud records are discovered read-only via `getLegacyAccountLookupKeys()`.
  */
 export function getActiveCloudSyncAccountKey(): string {
   if (typeof window === "undefined") return "";
@@ -224,19 +332,82 @@ export function getActiveCloudSyncAccountKey(): string {
     const custom = normalizeSyncAccountKey(localStorage.getItem(CUSTOM_HANDLE_KEY));
     if (custom.length >= 2) return custom;
 
-    const webUser = normalizeSyncAccountKey(getCurrentWebSession()?.username);
-    if (webUser.length >= 2) return webUser;
+    const webSess = getCurrentWebSession();
+    if (webSess?.authenticated) {
+      if (webSess.isAdmin) return "acct_admin_rabbit";
+      if (webSess.accountId) {
+        const normId = normalizeSyncAccountKey(webSess.accountId);
+        if (normId.length >= 3) return normId;
+      }
+      const webUser = normalizeSyncAccountKey(webSess.username);
+      if (webUser.length >= 2) return `acct_web_${webUser}`;
+    }
 
-    const profileName = normalizeSyncAccountKey(
+    const storedAcctId = normalizeSyncAccountKey(
+      localStorage.getItem(DURABLE_ACCOUNT_ID_KEY)
+    );
+    if (storedAcctId.length >= 3) return storedAcctId;
+
+    if (localStorage.getItem("rabtv_is_admin") === "true") {
+      return "acct_admin_rabbit";
+    }
+
+    // Legacy fallback ONLY for pre-migration Android installations that have not
+    // yet re-authenticated or migrated to a durable accountId
+    const legacyName = normalizeSyncAccountKey(
       localStorage.getItem("rabtv_profile_name")
     );
-    if (profileName.length >= 2 && profileName !== "friend" && profileName !== "menu") {
-      return profileName;
+    if (legacyName.length >= 2 && legacyName !== "friend" && legacyName !== "menu") {
+      return legacyName;
     }
   } catch {
     // ignore
   }
   return "";
+}
+
+/**
+ * Returns ordered legacy v1 lookup keys (e.g. `"rabbit"`, `"bugz"`) used ONLY
+ * to recover pre-existing cloud data non-destructively when migrating into a
+ * durable `acct_*` key.
+ */
+export function getLegacyAccountLookupKeys(primaryKey: string): string[] {
+  const candidates: string[] = [];
+  const push = (k: string) => {
+    const norm = normalizeSyncAccountKey(k);
+    if (norm && norm !== primaryKey && !candidates.includes(norm)) {
+      candidates.push(norm);
+    }
+  };
+
+  if (primaryKey === "acct_admin_rabbit") {
+    push("rabbit");
+    push("acct_web_rabbit");
+  }
+  if (primaryKey.startsWith("acct_web_")) {
+    push(primaryKey.slice("acct_web_".length));
+  }
+
+  if (typeof window !== "undefined") {
+    try {
+      const webSess = getCurrentWebSession();
+      if (webSess?.username) push(webSess.username);
+      const custom = localStorage.getItem(CUSTOM_HANDLE_KEY);
+      if (custom) push(custom);
+      const profName = localStorage.getItem("rabtv_profile_name");
+      if (
+        profName &&
+        profName.trim().toLowerCase() !== "friend" &&
+        profName.trim().toLowerCase() !== "menu"
+      ) {
+        push(profName);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return candidates;
 }
 
 export function setCustomCloudSyncHandle(rawHandle: string): string {
@@ -251,9 +422,35 @@ export function setCustomCloudSyncHandle(rawHandle: string): string {
   } catch {
     // ignore
   }
-  currentStatus = { ...currentStatus, accountKey: getActiveCloudSyncAccountKey() };
+  hydratedAccountKey = "";
+  currentStatus = {
+    ...currentStatus,
+    accountKey: getActiveCloudSyncAccountKey(),
+    initialPullDone: false,
+  };
   emitStatus();
   return norm;
+}
+
+export function resetCloudSyncSessionState(): void {
+  hydratedAccountKey = "";
+  pendingDirty = false;
+  if (debounceTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  currentStatus = {
+    enabled: false,
+    accountKey: "",
+    state: "idle",
+    lastSyncedAt: 0,
+    confirmedCloudSavedAt: 0,
+    hasPendingChanges: false,
+    initialPullDone: false,
+    lastDirection: null,
+    syncedKeyCount: 0,
+  };
+  emitStatus();
 }
 
 export function getCloudSyncStatus(): CloudSyncStatus {
@@ -270,55 +467,175 @@ function emitStatus(): void {
   }
 }
 
-// ─── Local Per-Key Timestamp Ledger ──────────────────────────────────────────
+// ─── Local Per-Key Timestamps & Explicit Deletion Tombstone Ledgers ──────────
 
-function loadLocalKeyTimestamps(): Record<string, number> {
+function safeParseRecord<T>(key: string): Record<string, T> {
   if (typeof window === "undefined") return {};
   try {
-    const raw = localStorage.getItem(KEY_TIMESTAMPS_STORE_KEY);
+    const raw = localStorage.getItem(key);
     const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object" ? parsed : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, T>)
+      : {};
   } catch {
     return {};
   }
 }
 
-function saveLocalKeyTimestamps(map: Record<string, number>): void {
+function safeWriteRecord(key: string, value: unknown): void {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(KEY_TIMESTAMPS_STORE_KEY, JSON.stringify(map));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore
   }
 }
 
-function recordLocalKeyMutation(key: string, ts = Date.now()): void {
+function loadLocalKeyTimestamps(): Record<string, number> {
+  return safeParseRecord<number>(KEY_TIMESTAMPS_STORE_KEY);
+}
+
+function saveLocalKeyTimestamps(map: Record<string, number>): void {
+  safeWriteRecord(KEY_TIMESTAMPS_STORE_KEY, map);
+}
+
+function loadLocalDeletedKeys(): Record<string, number> {
+  return safeParseRecord<number>(DELETED_KEYS_STORE_KEY);
+}
+
+function saveLocalDeletedKeys(map: Record<string, number>): void {
+  safeWriteRecord(DELETED_KEYS_STORE_KEY, pruneTimestampMap(map));
+}
+
+function loadLocalDeletedItems(): Record<string, Record<string, number>> {
+  return safeParseRecord<Record<string, number>>(DELETED_ITEMS_STORE_KEY);
+}
+
+function saveLocalDeletedItems(map: Record<string, Record<string, number>>): void {
+  const cleaned: Record<string, Record<string, number>> = {};
+  for (const [k, inner] of Object.entries(map)) {
+    if (inner && typeof inner === "object") {
+      const pruned = pruneTimestampMap(inner);
+      if (Object.keys(pruned).length > 0) cleaned[k] = pruned;
+    }
+  }
+  safeWriteRecord(DELETED_ITEMS_STORE_KEY, cleaned);
+}
+
+function pruneTimestampMap(
+  map: Record<string, number>,
+  now = Date.now()
+): Record<string, number> {
+  const entries = Object.entries(map).filter(
+    ([, ts]) =>
+      typeof ts === "number" &&
+      Number.isFinite(ts) &&
+      ts > 0 &&
+      now - ts < TOMBSTONE_RETENTION_MS
+  );
+  if (entries.length <= MAX_TOMBSTONES_PER_BUCKET) {
+    return Object.fromEntries(entries);
+  }
+  return Object.fromEntries(
+    entries.sort((a, b) => b[1] - a[1]).slice(0, MAX_TOMBSTONES_PER_BUCKET)
+  );
+}
+
+function recordLocalKeyMutation(key: string, ts: number): void {
   const map = loadLocalKeyTimestamps();
   map[key] = ts;
   saveLocalKeyTimestamps(map);
-}
 
-function loadLastSyncMeta(): { lastSyncedAt: number; accountKey: string } {
-  if (typeof window === "undefined") return { lastSyncedAt: 0, accountKey: "" };
-  try {
-    const raw = localStorage.getItem(SYNC_META_STORE_KEY);
-    if (!raw) return { lastSyncedAt: 0, accountKey: "" };
-    const parsed = JSON.parse(raw);
-    return {
-      lastSyncedAt: Number(parsed?.lastSyncedAt || 0),
-      accountKey: String(parsed?.accountKey || ""),
-    };
-  } catch {
-    return { lastSyncedAt: 0, accountKey: "" };
+  // If key was previously tombstoned and user recreated it with a real edit, clear deletion tombstone
+  if (ts > 1) {
+    const delMap = loadLocalDeletedKeys();
+    if (delMap[key] && ts > delMap[key]) {
+      delete delMap[key];
+      saveLocalDeletedKeys(delMap);
+    }
   }
 }
 
-function saveLastSyncMeta(accountKey: string, lastSyncedAt: number): void {
+function recordLocalKeyDeletion(key: string, ts = Date.now()): void {
+  const delMap = loadLocalDeletedKeys();
+  delMap[key] = ts;
+  saveLocalDeletedKeys(delMap);
+}
+
+function detectAndRecordRemovedCollectionItems(
+  key: string,
+  prevVal: string | null,
+  nextVal: string,
+  ts: number
+): void {
+  if (!prevVal || (!isCollectionListKey(key) && !isPlaybackProgressKey(key) && !isHouseholdProfilesKey(key))) {
+    return;
+  }
+  try {
+    const prevParsed = JSON.parse(prevVal);
+    const nextParsed = JSON.parse(nextVal);
+    if (!Array.isArray(prevParsed) || !Array.isArray(nextParsed)) return;
+
+    const nextKeys = new Set<string>();
+    for (const item of nextParsed) {
+      const ik = isHouseholdProfilesKey(key)
+        ? String(item?.id || "")
+        : extractItemKey(item);
+      if (ik) nextKeys.add(ik);
+    }
+
+    const removed: string[] = [];
+    for (const item of prevParsed) {
+      const ik = isHouseholdProfilesKey(key)
+        ? String(item?.id || "")
+        : extractItemKey(item);
+      if (ik && !nextKeys.has(ik)) removed.push(ik);
+    }
+
+    if (removed.length > 0) {
+      const allDel = loadLocalDeletedItems();
+      const bucket = { ...(allDel[key] || {}) };
+      for (const rk of removed) bucket[rk] = ts;
+      allDel[key] = pruneTimestampMap(bucket, ts);
+      saveLocalDeletedItems(allDel);
+    }
+  } catch {
+    // non-array JSON
+  }
+}
+
+function loadLastSyncMeta(): {
+  lastSyncedAt: number;
+  confirmedCloudSavedAt: number;
+  accountKey: string;
+} {
+  if (typeof window === "undefined") {
+    return { lastSyncedAt: 0, confirmedCloudSavedAt: 0, accountKey: "" };
+  }
+  try {
+    const raw = localStorage.getItem(SYNC_META_STORE_KEY);
+    if (!raw) return { lastSyncedAt: 0, confirmedCloudSavedAt: 0, accountKey: "" };
+    const parsed = JSON.parse(raw);
+    return {
+      lastSyncedAt: Number(parsed?.lastSyncedAt || 0),
+      confirmedCloudSavedAt: Number(parsed?.confirmedCloudSavedAt || parsed?.lastSyncedAt || 0),
+      accountKey: String(parsed?.accountKey || ""),
+    };
+  } catch {
+    return { lastSyncedAt: 0, confirmedCloudSavedAt: 0, accountKey: "" };
+  }
+}
+
+function saveLastSyncMeta(
+  accountKey: string,
+  lastSyncedAt: number,
+  confirmedCloudSavedAt: number
+): void {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(
       SYNC_META_STORE_KEY,
-      JSON.stringify({ accountKey, lastSyncedAt })
+      JSON.stringify({ accountKey, lastSyncedAt, confirmedCloudSavedAt })
     );
   } catch {
     // ignore
@@ -379,7 +696,7 @@ async function encryptSyncVault(
   return JSON.stringify(
     {
       alg: "AES-256-GCM",
-      v: 1,
+      v: 2,
       iv: b64uEncode(iv),
       ct: b64uEncode(new Uint8Array(cipherBuf)),
       updatedAt: vault.updatedAt,
@@ -405,9 +722,10 @@ async function decryptSyncVault(
     const parsed = JSON.parse(td.decode(plainBuf)) as CloudSyncVaultSchema;
     if (!parsed || typeof parsed.accounts !== "object") return null;
     return {
-      v: 1,
+      v: parsed.v === 2 ? 2 : 1,
       updatedAt: Number(parsed.updatedAt) || Date.now(),
       accounts: parsed.accounts || {},
+      legacyArchiveV1: parsed.legacyArchiveV1,
     };
   } catch {
     return null;
@@ -419,7 +737,7 @@ async function readCloudSyncVault(force = false): Promise<{
   vault: CloudSyncVaultSchema;
   error?: string;
 }> {
-  const empty: CloudSyncVaultSchema = { v: 1, updatedAt: Date.now(), accounts: {} };
+  const empty: CloudSyncVaultSchema = { v: 2, updatedAt: Date.now(), accounts: {} };
   const cfg = getSyncGistConfig();
   if (!cfg.pat || !cfg.gistId) {
     return { ok: false, vault: cachedVault || empty, error: "Gist not configured." };
@@ -464,7 +782,16 @@ async function readCloudSyncVault(force = false): Promise<{
     }
 
     const gist = await res.json();
-    const raw = gist?.files?.[SYNC_GIST_FILE]?.content;
+    const fileEntry = gist?.files?.[SYNC_GIST_FILE];
+    let raw = fileEntry?.content || "";
+    if (fileEntry?.truncated && fileEntry?.raw_url) {
+      const rawRes = await fetch(fileEntry.raw_url, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (rawRes.ok) raw = await rawRes.text();
+    }
+
     if (!raw || !raw.trim()) {
       cachedEtag = res.headers.get("ETag");
       cachedVault = empty;
@@ -497,13 +824,20 @@ async function readCloudSyncVault(force = false): Promise<{
 }
 
 async function writeCloudSyncVault(
-  vault: CloudSyncVaultSchema
+  vault: CloudSyncVaultSchema,
+  options?: { keepalive?: boolean }
 ): Promise<{ ok: boolean; error?: string }> {
   const cfg = getSyncGistConfig();
   if (!cfg.pat || !cfg.gistId) return { ok: false, error: "Gist not configured." };
 
+  vault.v = 2;
   vault.updatedAt = Date.now();
   const encrypted = await encryptSyncVault(cfg.secret, vault);
+  const bodyStr = JSON.stringify({
+    files: {
+      [SYNC_GIST_FILE]: { content: encrypted },
+    },
+  });
 
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 14_000);
@@ -517,11 +851,8 @@ async function writeCloudSyncVault(
           Accept: "application/vnd.github+json",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          files: {
-            [SYNC_GIST_FILE]: { content: encrypted },
-          },
-        }),
+        body: bodyStr,
+        keepalive: Boolean(options?.keepalive) && bodyStr.length < 60_000,
         signal: controller.signal,
       }
     );
@@ -540,9 +871,9 @@ async function writeCloudSyncVault(
   }
 }
 
-// ─── Smart Conflict-Free Merging (Watch History, Favorites & Settings) ───────
+// ─── Pure Deterministic Merge & Migration Engine (Unit-Testable!) ────────────
 
-function extractItemKey(item: any): string | null {
+export function extractItemKey(item: any): string | null {
   if (typeof item === "string" || typeof item === "number") {
     return `prim:${String(item)}`;
   }
@@ -573,6 +904,7 @@ function extractItemTimestamp(item: any): number {
     item.timestamp ??
     item.addedAt ??
     item.createdAt ??
+    item.dislikedAt ??
     0;
   if (typeof raw === "number") return raw;
   const parsed = Date.parse(String(raw));
@@ -596,35 +928,50 @@ function pruneSerializedValue(key: string, val: string): string {
   return val.length <= MAX_VALUE_CHARS ? val : val.slice(0, MAX_VALUE_CHARS);
 }
 
-/**
- * Merges two Watch History / Continue Watching JSON payloads without losing
- * titles watched on either the Projector or the Web browser!
- */
-function mergePlaybackHistoryValues(
+function mergeTimestampMaps(
+  a?: Record<string, number>,
+  b?: Record<string, number>,
+  now = Date.now()
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const src of [a, b]) {
+    if (!src || typeof src !== "object") continue;
+    for (const [k, v] of Object.entries(src)) {
+      const num = Number(v);
+      if (!Number.isFinite(num) || num <= 0) continue;
+      if (!out[k] || num > out[k]) out[k] = num;
+    }
+  }
+  return pruneTimestampMap(out, now);
+}
+
+function mergeCollectionWithTombstones(
   localRaw: string,
   remoteRaw: string,
   localTs: number,
-  remoteTs: number
+  remoteTs: number,
+  tombstones: Record<string, number>,
+  sortByTimestampDesc: boolean
 ): string {
   try {
     const localParsed = JSON.parse(localRaw);
     const remoteParsed = JSON.parse(remoteRaw);
 
     if (Array.isArray(localParsed) && Array.isArray(remoteParsed)) {
-      const map = new Map<string, any>();
+      const map = new Map<string, { item: any; ts: number }>();
+
       const ingest = (arr: any[], fallbackTs: number) => {
         for (const item of arr) {
           const k = extractItemKey(item);
           if (!k) continue;
+          const itemTs = extractItemTimestamp(item) || fallbackTs;
+          const delTs = tombstones[k] || 0;
+          // Deliberate removal wins over any older copy of the same item!
+          if (delTs > 0 && delTs >= itemTs) continue;
+
           const prev = map.get(k);
-          if (!prev) {
-            map.set(k, item);
-            continue;
-          }
-          const tPrev = extractItemTimestamp(prev) || fallbackTs;
-          const tCur = extractItemTimestamp(item) || fallbackTs;
-          if (tCur >= tPrev) {
-            map.set(k, item);
+          if (!prev || itemTs >= prev.ts) {
+            map.set(k, { item, ts: itemTs });
           }
         }
       };
@@ -637,73 +984,357 @@ function mergePlaybackHistoryValues(
         ingest(localParsed, localTs);
       }
 
-      const merged = Array.from(map.values())
-        .sort((a, b) => extractItemTimestamp(b) - extractItemTimestamp(a))
-        .slice(0, MAX_HISTORY_ITEMS);
-      return JSON.stringify(merged);
-    }
-
-    if (
-      localParsed &&
-      remoteParsed &&
-      typeof localParsed === "object" &&
-      typeof remoteParsed === "object" &&
-      !Array.isArray(localParsed) &&
-      !Array.isArray(remoteParsed)
-    ) {
-      const merged: Record<string, any> =
-        remoteTs >= localTs
-          ? { ...localParsed, ...remoteParsed }
-          : { ...remoteParsed, ...localParsed };
-      for (const k of Object.keys(merged)) {
-        if (k in localParsed && k in remoteParsed) {
-          const tl = extractItemTimestamp(localParsed[k]) || localTs;
-          const tr = extractItemTimestamp(remoteParsed[k]) || remoteTs;
-          merged[k] = tr >= tl ? remoteParsed[k] : localParsed[k];
-        }
+      const entries = Array.from(map.values());
+      if (sortByTimestampDesc) {
+        entries.sort((a, b) => b.ts - a.ts);
       }
-      return JSON.stringify(merged);
+      return JSON.stringify(entries.slice(0, MAX_HISTORY_ITEMS).map((e) => e.item));
     }
   } catch {
-    // fall back to LWW
+    // fallback to LWW
   }
   return remoteTs >= localTs ? remoteRaw : localRaw;
 }
 
 /**
- * Union-merges Favorites / My List / Pinned Channels ONLY when both devices
- * edited the list concurrently since the last sync; otherwise honors the newer edit
- * so intentional removals sync cleanly too!
+ * Merges Household Profile lists strictly by immutable `profile.id`, respecting
+ * explicit `deletedProfileIds` tombstones. Renaming a profile or updating its
+ * avatar on one device updates that `profile.id` without creating duplicates!
  */
-function mergeCollectionListValues(
+function mergeHouseholdProfilesValues(
   localRaw: string,
   remoteRaw: string,
   localTs: number,
   remoteTs: number,
-  lastSyncedAt: number
+  deletedProfiles: Record<string, number>
 ): string {
-  const bothEditedSinceLastSync =
-    lastSyncedAt > 0 && localTs > lastSyncedAt && remoteTs > lastSyncedAt;
+  try {
+    const localArr = JSON.parse(localRaw) as HouseholdProfile[];
+    const remoteArr = JSON.parse(remoteRaw) as HouseholdProfile[];
+    if (!Array.isArray(localArr) || !Array.isArray(remoteArr)) {
+      return remoteTs >= localTs ? remoteRaw : localRaw;
+    }
 
-  if (!bothEditedSinceLastSync) {
+    const byId = new Map<string, HouseholdProfile>();
+    const pickTs = (p: HouseholdProfile, fallback: number) =>
+      Number(p.updatedAt || p.lastUsedAt || p.createdAt || fallback);
+
+    const ingest = (arr: HouseholdProfile[], fallbackTs: number) => {
+      for (const p of arr) {
+        if (!p || typeof p !== "object" || !p.id) continue;
+        const pTs = pickTs(p, fallbackTs);
+        const delTs = deletedProfiles[p.id] || 0;
+        if (delTs > 0 && delTs >= pTs) continue;
+
+        const prev = byId.get(p.id);
+        if (!prev) {
+          byId.set(p.id, p);
+          continue;
+        }
+        const prevTs = pickTs(prev, fallbackTs);
+        const newer = pTs >= prevTs ? p : prev;
+        const older = pTs >= prevTs ? prev : p;
+        // Preserve per-profile data & prefs from both devices when non-overlapping
+        byId.set(p.id, {
+          ...older,
+          ...newer,
+          id: older.id,
+          data: { ...(older.data || {}), ...(newer.data || {}) },
+          prefs: { ...(older.prefs || {}), ...(newer.prefs || {}) },
+          updatedAt: Math.max(pTs, prevTs),
+        });
+      }
+    };
+
+    if (remoteTs >= localTs) {
+      ingest(localArr, localTs);
+      ingest(remoteArr, remoteTs);
+    } else {
+      ingest(remoteArr, remoteTs);
+      ingest(localArr, localTs);
+    }
+
+    return JSON.stringify(Array.from(byId.values()).slice(0, 6));
+  } catch {
     return remoteTs >= localTs ? remoteRaw : localRaw;
   }
+}
 
-  try {
-    const localParsed = JSON.parse(localRaw);
-    const remoteParsed = JSON.parse(remoteRaw);
-    if (Array.isArray(localParsed) && Array.isArray(remoteParsed)) {
-      const seen = new Map<string, any>();
-      for (const item of [...remoteParsed, ...localParsed]) {
-        const k = extractItemKey(item);
-        if (k) seen.set(k, item);
-      }
-      return JSON.stringify(Array.from(seen.values()));
+export interface PureMergeInput {
+  localValues: Record<string, string>;
+  localTimestamps: Record<string, number>;
+  localDeletedKeys: Record<string, number>;
+  localDeletedItems: Record<string, Record<string, number>>;
+  remoteSnapshot: CloudSyncAccountSnapshot | null;
+  /** True on a fresh/cleared device before initial cloud hydration has ever completed */
+  isFreshLocalStore: boolean;
+  now?: number;
+}
+
+export interface PureMergeResult {
+  mergedValues: Record<string, string>;
+  mergedTimestamps: Record<string, number>;
+  mergedDeletedKeys: Record<string, number>;
+  mergedDeletedItems: Record<string, Record<string, number>>;
+  keysToRemoveLocally: string[];
+  localDiffersFromMerged: boolean;
+  remoteDiffersFromMerged: boolean;
+}
+
+/**
+ * Pure deterministic conflict resolver used by both live Cloud Sync and unit tests.
+ * Rules:
+ *  - Pull-before-push: on a fresh local store (`isFreshLocalStore`), remote keys
+ *    and remote deletions ALWAYS win over empty/boot-default local keys (`lTs <= 1`).
+ *  - Concurrent edits to different keys preserve BOTH edits.
+ *  - Deliberate deletions (`deletedKeys`, `deletedItems`, `deletedProfiles`)
+ *    stay deleted when `deletedAt >= itemTs` — stale remote data cannot resurrect them.
+ */
+export function mergeAccountSnapshotsPure(input: PureMergeInput): PureMergeResult {
+  const now = input.now ?? Date.now();
+  const remote = input.remoteSnapshot;
+
+  const mergedDeletedKeys = mergeTimestampMaps(
+    input.localDeletedKeys,
+    remote?.deletedKeys,
+    now
+  );
+
+  const mergedDeletedItems: Record<string, Record<string, number>> = {};
+  const allDelItemBuckets = new Set<string>([
+    ...Object.keys(input.localDeletedItems || {}),
+    ...Object.keys(remote?.deletedItems || {}),
+  ]);
+  for (const bk of allDelItemBuckets) {
+    const mergedBucket = mergeTimestampMaps(
+      input.localDeletedItems?.[bk],
+      remote?.deletedItems?.[bk],
+      now
+    );
+    if (Object.keys(mergedBucket).length > 0) {
+      mergedDeletedItems[bk] = mergedBucket;
     }
-  } catch {
-    // fallback
   }
-  return remoteTs >= localTs ? remoteRaw : localRaw;
+
+  // Merge deleted household profile tombstones from both local & remote DELETED_PROFILES_KEY
+  let deletedProfilesMap: Record<string, number> = {
+    ...(mergedDeletedItems[PROFILES_STORAGE_KEY] || {}),
+  };
+  for (const rawDelProf of [
+    input.localValues[DELETED_PROFILES_KEY],
+    remote?.values?.[DELETED_PROFILES_KEY],
+  ]) {
+    if (!rawDelProf) continue;
+    try {
+      const parsed = JSON.parse(rawDelProf);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        deletedProfilesMap = mergeTimestampMaps(deletedProfilesMap, parsed, now);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const allKeys = new Set<string>([
+    ...Object.keys(input.localValues || {}),
+    ...Object.keys(remote?.values || {}),
+    ...Object.keys(mergedDeletedKeys),
+  ]);
+
+  const mergedValues: Record<string, string> = {};
+  const mergedTimestamps: Record<string, number> = {};
+  const keysToRemoveLocally: string[] = [];
+
+  let localDiffersFromMerged = false;
+  let remoteDiffersFromMerged = !remote;
+
+  for (const k of allKeys) {
+    if (!isSyncableStorageKey(k)) continue;
+
+    const hasLocal = Object.prototype.hasOwnProperty.call(input.localValues, k);
+    const hasRemote = Boolean(
+      remote?.values && Object.prototype.hasOwnProperty.call(remote.values, k)
+    );
+    const lVal = hasLocal ? input.localValues[k] : "";
+    const rVal = hasRemote ? remote!.values[k] : "";
+
+    // On a fresh/cleared device, boot-initialized local keys have timestamp 1 so remote ALWAYS wins
+    const rawLTs = hasLocal ? input.localTimestamps[k] || 1 : 0;
+    const lTs = input.isFreshLocalStore && rawLTs <= 1 ? 1 : rawLTs;
+    const rTs = hasRemote ? remote!.keyTimestamps?.[k] || remote!.updatedAt || 2 : 0;
+    const delTs = mergedDeletedKeys[k] || 0;
+
+    // Explicit key-level deletion check: if deletedAt >= newest write, keep key deleted!
+    const newestWriteTs = Math.max(lTs, rTs);
+    if (delTs > 0 && delTs >= newestWriteTs) {
+      if (hasLocal) {
+        keysToRemoveLocally.push(k);
+        localDiffersFromMerged = true;
+      }
+      if (hasRemote) {
+        remoteDiffersFromMerged = true;
+      }
+      continue;
+    }
+
+    let chosenVal = "";
+    let chosenTs = now;
+
+    if (hasLocal && !hasRemote) {
+      // On a fresh/cleared local store where remote exists, ignore empty boot defaults if remote intentionally omitted them
+      chosenVal = lVal;
+      chosenTs = lTs > 1 ? lTs : now;
+      remoteDiffersFromMerged = true;
+    } else if (!hasLocal && hasRemote) {
+      chosenVal = rVal;
+      chosenTs = rTs;
+      localDiffersFromMerged = true;
+    } else if (lVal === rVal) {
+      chosenVal = lVal;
+      chosenTs = Math.max(lTs, rTs);
+    } else if (isTombstoneMapKey(k)) {
+      try {
+        const lObj = JSON.parse(lVal);
+        const rObj = JSON.parse(rVal);
+        chosenVal = JSON.stringify(mergeTimestampMaps(lObj, rObj, now));
+      } catch {
+        chosenVal = rTs >= lTs ? rVal : lVal;
+      }
+      chosenTs = Math.max(lTs, rTs);
+      if (chosenVal !== lVal) localDiffersFromMerged = true;
+      if (chosenVal !== rVal) remoteDiffersFromMerged = true;
+    } else if (isHouseholdProfilesKey(k)) {
+      if (input.isFreshLocalStore && lTs <= 1) {
+        chosenVal = rVal;
+        chosenTs = rTs;
+        localDiffersFromMerged = true;
+      } else {
+        chosenVal = mergeHouseholdProfilesValues(
+          lVal,
+          rVal,
+          lTs,
+          rTs,
+          deletedProfilesMap
+        );
+        chosenTs = Math.max(lTs, rTs);
+        if (chosenVal !== lVal) localDiffersFromMerged = true;
+        if (chosenVal !== rVal) remoteDiffersFromMerged = true;
+      }
+    } else if (isPlaybackProgressKey(k)) {
+      if (input.isFreshLocalStore && lTs <= 1) {
+        chosenVal = rVal;
+        chosenTs = rTs;
+        localDiffersFromMerged = true;
+      } else {
+        chosenVal = mergeCollectionWithTombstones(
+          lVal,
+          rVal,
+          lTs,
+          rTs,
+          mergedDeletedItems[k] || {},
+          true
+        );
+        chosenTs = Math.max(lTs, rTs);
+        if (chosenVal !== lVal) localDiffersFromMerged = true;
+        if (chosenVal !== rVal) remoteDiffersFromMerged = true;
+      }
+    } else if (isCollectionListKey(k)) {
+      if (input.isFreshLocalStore && lTs <= 1) {
+        chosenVal = rVal;
+        chosenTs = rTs;
+        localDiffersFromMerged = true;
+      } else {
+        chosenVal = mergeCollectionWithTombstones(
+          lVal,
+          rVal,
+          lTs,
+          rTs,
+          mergedDeletedItems[k] || {},
+          false
+        );
+        chosenTs = Math.max(lTs, rTs);
+        if (chosenVal !== lVal) localDiffersFromMerged = true;
+        if (chosenVal !== rVal) remoteDiffersFromMerged = true;
+      }
+    } else {
+      // Field-level Last-Write-Wins (theme, mascot, card size, accessibility, etc.)
+      if (rTs >= lTs) {
+        chosenVal = rVal;
+        chosenTs = rTs;
+        localDiffersFromMerged = true;
+      } else {
+        chosenVal = lVal;
+        chosenTs = lTs;
+        remoteDiffersFromMerged = true;
+      }
+    }
+
+    mergedValues[k] = pruneSerializedValue(k, chosenVal);
+    mergedTimestamps[k] = chosenTs;
+  }
+
+  // Ensure deletedProfilesMap is also mirrored into DELETED_PROFILES_KEY when non-empty
+  if (Object.keys(deletedProfilesMap).length > 0) {
+    const serializedDelProf = JSON.stringify(deletedProfilesMap);
+    if (mergedValues[DELETED_PROFILES_KEY] !== serializedDelProf) {
+      mergedValues[DELETED_PROFILES_KEY] = serializedDelProf;
+      mergedTimestamps[DELETED_PROFILES_KEY] = now;
+      localDiffersFromMerged = true;
+      remoteDiffersFromMerged = true;
+    }
+  }
+
+  return {
+    mergedValues,
+    mergedTimestamps,
+    mergedDeletedKeys,
+    mergedDeletedItems,
+    keysToRemoveLocally,
+    localDiffersFromMerged,
+    remoteDiffersFromMerged,
+  };
+}
+
+/**
+ * Resolves a remote snapshot for `accountKey`, checking non-destructive legacy
+ * v1 keys (e.g. `"rabbit"` or username) if the canonical durable key does not
+ * exist yet. Repeatable and never deletes or renames existing legacy entries!
+ */
+export function resolveRemoteSnapshotWithLegacyMigration(
+  vault: CloudSyncVaultSchema,
+  accountKey: string,
+  legacyLookupKeys: string[]
+): {
+  snapshot: CloudSyncAccountSnapshot | null;
+  migratedFromKeys: string[];
+} {
+  const direct = vault.accounts[accountKey];
+  if (direct && Object.keys(direct.values || {}).length > 0) {
+    return {
+      snapshot: direct,
+      migratedFromKeys: direct.migratedFromKeys || [],
+    };
+  }
+
+  for (const legacyKey of legacyLookupKeys) {
+    const candidate = vault.accounts[legacyKey];
+    if (candidate && Object.keys(candidate.values || {}).length > 0) {
+      return {
+        snapshot: {
+          ...candidate,
+          accountKey,
+          migratedFromKeys: Array.from(
+            new Set([...(candidate.migratedFromKeys || []), legacyKey])
+          ),
+        },
+        migratedFromKeys: Array.from(
+          new Set([...(candidate.migratedFromKeys || []), legacyKey])
+        ),
+      };
+    }
+  }
+
+  return { snapshot: direct || null, migratedFromKeys: [] };
 }
 
 function collectLocalSyncableValues(): {
@@ -723,8 +1354,6 @@ function collectLocalSyncableValues(): {
       const v = localStorage.getItem(k);
       if (v === null) continue;
       values[k] = pruneSerializedValue(k, v);
-      // Keys that existed locally before sync was installed get timestamp 1 so
-      // newer cloud data from another device cleanly wins on a fresh web login!
       timestamps[k] = tsMap[k] || 1;
     }
   } catch {
@@ -734,15 +1363,24 @@ function collectLocalSyncableValues(): {
   return { values, timestamps };
 }
 
-function applyMergedValuesToLocalStorage(
-  mergedValues: Record<string, string>,
-  mergedTimestamps: Record<string, number>
-): number {
+function applyMergedValuesToLocalStorage(mergeRes: PureMergeResult): number {
   if (typeof window === "undefined") return 0;
   let changedKeys = 0;
   isApplyingRemote = true;
   try {
-    for (const [k, v] of Object.entries(mergedValues)) {
+    for (const delKey of mergeRes.keysToRemoveLocally) {
+      if (!isSyncableStorageKey(delKey)) continue;
+      if (localStorage.getItem(delKey) !== null) {
+        try {
+          localStorage.removeItem(delKey);
+          changedKeys++;
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    for (const [k, v] of Object.entries(mergeRes.mergedValues)) {
       if (!isSyncableStorageKey(k)) continue;
       const existing = localStorage.getItem(k);
       if (existing !== v) {
@@ -754,12 +1392,20 @@ function applyMergedValuesToLocalStorage(
         }
       }
     }
-    saveLocalKeyTimestamps(mergedTimestamps);
+
+    saveLocalKeyTimestamps(mergeRes.mergedTimestamps);
+    saveLocalDeletedKeys(mergeRes.mergedDeletedKeys);
+    saveLocalDeletedItems(mergeRes.mergedDeletedItems);
   } finally {
     isApplyingRemote = false;
   }
 
   if (changedKeys > 0) {
+    try {
+      invalidateWatchHistoryCaches();
+    } catch {
+      // ignore
+    }
     try {
       applyAllSettingsToDocument();
     } catch {
@@ -769,16 +1415,21 @@ function applyMergedValuesToLocalStorage(
     window.dispatchEvent(new Event("rabtv_holiday_updated"));
     window.dispatchEvent(new Event(MASCOT_UPDATED_EVENT));
     window.dispatchEvent(new Event(PROFILES_UPDATED_EVENT));
+    window.dispatchEvent(new Event("rabtv_watch_history_updated"));
+    window.dispatchEvent(new Event("rabtv_catalog_updated"));
+    window.dispatchEvent(new Event("rabtv_disliked_updated"));
+    window.dispatchEvent(new Event("rabtv_live_catalog_updated"));
     window.dispatchEvent(new Event("rabtv_referrals_updated"));
   }
   return changedKeys;
 }
 
-// ─── Core Two-Way Bidirectional Sync Routine ─────────────────────────────────
+// ─── Core Two-Way Pull-Before-Push Sync Routine ──────────────────────────────
 
 export async function runCloudProfileSync(options?: {
   force?: boolean;
   reason?: string;
+  keepalive?: boolean;
 }): Promise<CloudSyncStatus> {
   if (typeof window === "undefined") return currentStatus;
 
@@ -797,115 +1448,107 @@ export async function runCloudProfileSync(options?: {
   if (syncInFlight) return syncInFlight;
 
   syncInFlight = (async (): Promise<CloudSyncStatus> => {
+    const isOfflineNow = typeof navigator !== "undefined" && navigator.onLine === false;
+    const prevMeta = loadLastSyncMeta();
+
+    if (isOfflineNow) {
+      currentStatus = {
+        ...currentStatus,
+        enabled: true,
+        accountKey,
+        state: "cached_offline",
+        lastSyncedAt: prevMeta.accountKey === accountKey ? prevMeta.lastSyncedAt : 0,
+        confirmedCloudSavedAt:
+          prevMeta.accountKey === accountKey ? prevMeta.confirmedCloudSavedAt : 0,
+        hasPendingChanges: pendingDirty,
+        error: "Offline — showing cached local profile. Pending edits will sync when back online.",
+      };
+      emitStatus();
+      return currentStatus;
+    }
+
     currentStatus = {
       ...currentStatus,
       enabled: true,
       accountKey,
       state: "syncing",
+      hasPendingChanges: pendingDirty,
       error: undefined,
     };
     emitStatus();
 
     try {
+      // STEP 1 (STRICT PULL-BEFORE-PUSH): Always read remote vault FIRST before writing anything!
       const readRes = await readCloudSyncVault(Boolean(options?.force));
       if (!readRes.ok) {
         currentStatus = {
           ...currentStatus,
           state: "error",
-          error: readRes.error || "Sync unavailable",
+          hasPendingChanges: pendingDirty,
+          error: readRes.error || "Sync unavailable — local changes kept safely for retry.",
         };
         emitStatus();
         return currentStatus;
       }
 
       const vault = readRes.vault;
-      const remoteAcct = vault.accounts[accountKey];
+      const legacyLookupKeys = getLegacyAccountLookupKeys(accountKey);
+      const { snapshot: remoteAcct, migratedFromKeys } =
+        resolveRemoteSnapshotWithLegacyMigration(vault, accountKey, legacyLookupKeys);
+
       const { values: localValues, timestamps: localTs } = collectLocalSyncableValues();
-      const meta = loadLastSyncMeta();
-      const lastSyncedAt = meta.accountKey === accountKey ? meta.lastSyncedAt : 0;
+      const localDeletedKeys = loadLocalDeletedKeys();
+      const localDeletedItems = loadLocalDeletedItems();
 
-      const allKeys = new Set<string>([
-        ...Object.keys(localValues),
-        ...Object.keys(remoteAcct?.values || {}),
-      ]);
-
-      const mergedValues: Record<string, string> = {};
-      const mergedTimestamps: Record<string, number> = {};
-      let localDiffersFromMerged = false;
-      let remoteDiffersFromMerged = !remoteAcct;
+      const hasSyncedThisAccountBefore =
+        prevMeta.accountKey === accountKey && prevMeta.lastSyncedAt > 0;
+      const isFreshLocalStore =
+        hydratedAccountKey !== accountKey && !hasSyncedThisAccountBefore;
 
       const now = Date.now();
+      const mergeRes = mergeAccountSnapshotsPure({
+        localValues,
+        localTimestamps: localTs,
+        localDeletedKeys,
+        localDeletedItems,
+        remoteSnapshot: remoteAcct,
+        isFreshLocalStore,
+        now,
+      });
 
-      for (const k of allKeys) {
-        if (!isSyncableStorageKey(k)) continue;
-        const hasLocal = Object.prototype.hasOwnProperty.call(localValues, k);
-        const hasRemote = Boolean(
-          remoteAcct?.values && Object.prototype.hasOwnProperty.call(remoteAcct.values, k)
-        );
-        const lVal = hasLocal ? localValues[k] : "";
-        const rVal = hasRemote ? remoteAcct!.values[k] : "";
-        const lTs = hasLocal ? localTs[k] || 1 : 0;
-        const rTs = hasRemote ? remoteAcct!.keyTimestamps?.[k] || remoteAcct!.updatedAt || 1 : 0;
+      // STEP 2: Apply remote / merged values locally BEFORE considering any remote push!
+      let appliedLocalCount = 0;
+      if (mergeRes.localDiffersFromMerged) {
+        appliedLocalCount = applyMergedValuesToLocalStorage(mergeRes);
+      } else {
+        saveLocalKeyTimestamps(mergeRes.mergedTimestamps);
+        saveLocalDeletedKeys(mergeRes.mergedDeletedKeys);
+        saveLocalDeletedItems(mergeRes.mergedDeletedItems);
+      }
 
-        let chosenVal = "";
-        let chosenTs = now;
+      // Mark initial pull complete for this account now that remote data has been safely hydrated
+      hydratedAccountKey = accountKey;
 
-        if (hasLocal && !hasRemote) {
-          chosenVal = lVal;
-          chosenTs = lTs > 1 ? lTs : now;
-          remoteDiffersFromMerged = true;
-        } else if (!hasLocal && hasRemote) {
-          chosenVal = rVal;
-          chosenTs = rTs;
-          localDiffersFromMerged = true;
-        } else if (lVal === rVal) {
-          chosenVal = lVal;
-          chosenTs = Math.max(lTs, rTs);
-        } else if (isPlaybackProgressKey(k)) {
-          chosenVal = mergePlaybackHistoryValues(lVal, rVal, lTs, rTs);
-          chosenTs = Math.max(lTs, rTs);
-          if (chosenVal !== lVal) localDiffersFromMerged = true;
-          if (chosenVal !== rVal) remoteDiffersFromMerged = true;
-        } else if (isCollectionListKey(k)) {
-          chosenVal = mergeCollectionListValues(lVal, rVal, lTs, rTs, lastSyncedAt);
-          chosenTs = Math.max(lTs, rTs);
-          if (chosenVal !== lVal) localDiffersFromMerged = true;
-          if (chosenVal !== rVal) remoteDiffersFromMerged = true;
-        } else {
-          // Field-level Last-Write-Wins (e.g. theme, mascot, age, radio, subtitles)
-          // Special rule for first-time sync on a fresh web login: if local key has default
-          // timestamp `1` and remote has a real timestamp > 1, cloud ALWAYS wins!
-          if (rTs >= lTs) {
-            chosenVal = rVal;
-            chosenTs = rTs;
-            localDiffersFromMerged = true;
-          } else {
-            chosenVal = lVal;
-            chosenTs = lTs;
-            remoteDiffersFromMerged = true;
-          }
+      // STEP 3: Only push to cloud if there is real merged/migrated state to persist
+      //         AND we are NOT pushing an empty blank local store over an existing remote record!
+      const shouldPushRemote =
+        (mergeRes.remoteDiffersFromMerged ||
+          pendingDirty ||
+          migratedFromKeys.length > 0) &&
+        Object.keys(mergeRes.mergedValues).length > 0;
+
+      let pushedRemote = false;
+      let confirmedCloudSavedAt =
+        prevMeta.accountKey === accountKey ? prevMeta.confirmedCloudSavedAt : 0;
+
+      if (shouldPushRemote) {
+        // Non-destructive v1 backup before writing v2 schema for the first time
+        if (vault.v === 1 && !vault.legacyArchiveV1) {
+          vault.legacyArchiveV1 = JSON.parse(JSON.stringify(vault.accounts || {}));
         }
 
-        mergedValues[k] = pruneSerializedValue(k, chosenVal);
-        mergedTimestamps[k] = chosenTs;
-      }
-
-      // 1. Apply any newer cloud changes locally (instant UI refresh for theme, mascot, lists, history!)
-      let appliedLocalCount = 0;
-      if (localDiffersFromMerged) {
-        appliedLocalCount = applyMergedValuesToLocalStorage(
-          mergedValues,
-          mergedTimestamps
-        );
-      } else {
-        saveLocalKeyTimestamps(mergedTimestamps);
-      }
-
-      // 2. Push any newer local modifications back up to the encrypted GitHub Gist vault!
-      let pushedRemote = false;
-      if (remoteDiffersFromMerged || pendingDirty) {
         const displayName =
-          mergedValues["rabtv_profile_name"] ||
+          mergeRes.mergedValues["rabtv_profile_name"] ||
           getCurrentWebSession()?.username ||
           accountKey;
         const platform = isNativeAndroidApp()
@@ -913,42 +1556,59 @@ export async function runCloudProfileSync(options?: {
           : detectWebPlatformLabel();
 
         vault.accounts[accountKey] = {
+          schemaVersion: 2,
           accountKey,
+          migratedFromKeys: migratedFromKeys.length > 0 ? migratedFromKeys : undefined,
           displayName,
           updatedAt: now,
           lastDeviceId: getOrCreateDeviceId(),
           lastPlatform: platform,
-          values: mergedValues,
-          keyTimestamps: mergedTimestamps,
+          values: mergeRes.mergedValues,
+          keyTimestamps: mergeRes.mergedTimestamps,
+          deletedKeys: mergeRes.mergedDeletedKeys,
+          deletedItems: mergeRes.mergedDeletedItems,
         };
 
-        const writeRes = await writeCloudSyncVault(vault);
+        const writeRes = await writeCloudSyncVault(vault, {
+          keepalive: options?.keepalive,
+        });
         if (!writeRes.ok) {
+          // NEVER falsely report saved! Retain pendingDirty for safe automatic retry.
+          pendingDirty = true;
           currentStatus = {
             ...currentStatus,
             state: "error",
-            error: writeRes.error || "Could not push changes to cloud.",
+            initialPullDone: true,
+            hasPendingChanges: true,
+            confirmedCloudSavedAt,
+            error: writeRes.error || "Could not save changes to cloud. Will retry automatically.",
           };
           emitStatus();
           return currentStatus;
         }
         pushedRemote = true;
         pendingDirty = false;
+        confirmedCloudSavedAt = now;
+      } else if (remoteAcct) {
+        confirmedCloudSavedAt = Math.max(confirmedCloudSavedAt, remoteAcct.updatedAt || now);
       }
 
-      saveLastSyncMeta(accountKey, now);
+      saveLastSyncMeta(accountKey, now, confirmedCloudSavedAt);
       currentStatus = {
         enabled: true,
         accountKey,
         state: "synced",
         lastSyncedAt: now,
+        confirmedCloudSavedAt,
+        hasPendingChanges: false,
+        initialPullDone: true,
         lastDirection:
           appliedLocalCount > 0 && pushedRemote
             ? "merged"
             : pushedRemote
               ? "push"
               : "pull",
-        syncedKeyCount: Object.keys(mergedValues).length,
+        syncedKeyCount: Object.keys(mergeRes.mergedValues).length,
         lastPlatform: vault.accounts[accountKey]?.lastPlatform,
         error: undefined,
       };
@@ -962,17 +1622,31 @@ export async function runCloudProfileSync(options?: {
   return syncInFlight;
 }
 
+/**
+ * Awaits the initial cloud profile pull immediately after authentication BEFORE
+ * default household profiles are initialized on a cleared/reinstalled device.
+ */
+export async function hydrateCloudProfileBeforeInit(): Promise<CloudSyncStatus> {
+  installStorageMutationHook();
+  return runCloudProfileSync({ force: true, reason: "pre_init_hydrate" });
+}
+
 export async function triggerManualCloudSyncNow(): Promise<CloudSyncStatus> {
   pendingDirty = true;
   return runCloudProfileSync({ force: true, reason: "manual" });
 }
 
-// ─── Automatic localStorage Mutation Interceptor (Zero-Touch Capture!) ───────
+// ─── Automatic localStorage Mutation Interceptor (Pull-Before-Push Safe!) ────
 
 function scheduleDebouncedPush(delayMs: number): void {
   if (typeof window === "undefined") return;
+  const activeKey = getActiveCloudSyncAccountKey();
+  // Do NOT schedule a push before initial pull completes for this account!
+  if (!activeKey || hydratedAccountKey !== activeKey) return;
+
   pendingDirty = true;
-  if (debounceTimer) window.clearTimeout(debounceTimer);
+  currentStatus = { ...currentStatus, hasPendingChanges: true };
+  if (debounceTimer !== null) window.clearTimeout(debounceTimer);
   debounceTimer = window.setTimeout(() => {
     debounceTimer = null;
     if (!getActiveCloudSyncAccountKey()) return;
@@ -997,10 +1671,23 @@ function installStorageMutationHook(): void {
         isSyncableStorageKey(key) &&
         prevVal !== String(value)
       ) {
-        recordLocalKeyMutation(key, Date.now());
-        scheduleDebouncedPush(
-          isPlaybackProgressKey(key) ? PLAYBACK_DEBOUNCE_MS : NORMAL_DEBOUNCE_MS
-        );
+        const activeKey = getActiveCloudSyncAccountKey();
+        const isHydrated = Boolean(activeKey && hydratedAccountKey === activeKey);
+        const now = Date.now();
+
+        if (isHydrated) {
+          detectAndRecordRemovedCollectionItems(key, prevVal, String(value), now);
+          recordLocalKeyMutation(key, now);
+          scheduleDebouncedPush(
+            isPlaybackProgressKey(key) ? PLAYBACK_DEBOUNCE_MS : NORMAL_DEBOUNCE_MS
+          );
+        } else {
+          // Pre-hydration boot default write: tag with timestamp 1 so cloud ALWAYS wins!
+          const existingTs = loadLocalKeyTimestamps()[key] || 0;
+          if (existingTs === 0) {
+            recordLocalKeyMutation(key, 1);
+          }
+        }
       }
     };
 
@@ -1013,8 +1700,11 @@ function installStorageMutationHook(): void {
         hadVal &&
         isSyncableStorageKey(key)
       ) {
-        recordLocalKeyMutation(key, Date.now());
-        scheduleDebouncedPush(NORMAL_DEBOUNCE_MS);
+        const activeKey = getActiveCloudSyncAccountKey();
+        if (activeKey && hydratedAccountKey === activeKey) {
+          recordLocalKeyDeletion(key, Date.now());
+          scheduleDebouncedPush(NORMAL_DEBOUNCE_MS);
+        }
       }
     };
   } catch {
@@ -1037,47 +1727,59 @@ export function initCloudProfileSync(): () => void {
   }
   syncInitialized = true;
 
-  // 1. Immediate startup pull/merge so fresh web logins inherit Projector theme/mascot/history!
-  const bootTimer = window.setTimeout(() => {
-    void runCloudProfileSync({ force: true, reason: "startup" });
-  }, 1200);
+  // 1. Immediate startup pull (0ms delay so fresh logins restore BEFORE user edits)
+  void runCloudProfileSync({ force: true, reason: "startup" });
 
-  // 2. Periodic gentle pull while tab/app is visible (ETag-cached -> near-zero bandwidth)
+  // 2. Periodic gentle pull while tab/app is visible (ETag-cached)
   heartbeatTimer = window.setInterval(() => {
     if (!document.hidden && getActiveCloudSyncAccountKey()) {
       void runCloudProfileSync({ force: false, reason: "heartbeat" });
     }
   }, HEARTBEAT_PULL_MS);
 
-  // 3. Flush immediately on minimize / tab switch, and pull immediately on return
+  // 3. Flush reliably on app backgrounding, window blur, online reconnect & pagehide
+  const flushNowIfDirty = (reason: string, keepalive = false) => {
+    const activeKey = getActiveCloudSyncAccountKey();
+    if (!activeKey || hydratedAccountKey !== activeKey || !pendingDirty) return;
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    void runCloudProfileSync({ force: true, reason, keepalive });
+  };
+
   const onVisibility = () => {
     if (!getActiveCloudSyncAccountKey()) return;
     if (document.hidden) {
-      if (pendingDirty) {
-        if (debounceTimer) {
-          window.clearTimeout(debounceTimer);
-          debounceTimer = null;
-        }
-        void runCloudProfileSync({ force: true, reason: "background_flush" });
-      }
+      flushNowIfDirty("background_flush", true);
     } else {
       void runCloudProfileSync({ force: true, reason: "resume_pull" });
     }
   };
 
-  const onPageHide = () => {
-    if (pendingDirty && getActiveCloudSyncAccountKey()) {
-      void runCloudProfileSync({ force: true, reason: "pagehide_flush" });
+  const onWindowBlur = () => {
+    flushNowIfDirty("blur_flush", false);
+  };
+
+  const onOnline = () => {
+    if (getActiveCloudSyncAccountKey()) {
+      void runCloudProfileSync({ force: true, reason: "online_recovery" });
     }
   };
 
+  const onPageHide = () => {
+    flushNowIfDirty("pagehide_flush", true);
+  };
+
   const onAppEvent = () => {
-    if (!isApplyingRemote && getActiveCloudSyncAccountKey()) {
+    if (!isApplyingRemote) {
       scheduleDebouncedPush(NORMAL_DEBOUNCE_MS);
     }
   };
 
   document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("blur", onWindowBlur);
+  window.addEventListener("online", onOnline);
   window.addEventListener("pagehide", onPageHide);
   window.addEventListener("rabtv_settings_updated", onAppEvent);
   window.addEventListener(MASCOT_UPDATED_EVENT, onAppEvent);
@@ -1086,10 +1788,17 @@ export function initCloudProfileSync(): () => void {
 
   return () => {
     syncInitialized = false;
-    window.clearTimeout(bootTimer);
-    if (debounceTimer) window.clearTimeout(debounceTimer);
-    if (heartbeatTimer) window.clearInterval(heartbeatTimer);
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (heartbeatTimer !== null) {
+      window.clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
     document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("blur", onWindowBlur);
+    window.removeEventListener("online", onOnline);
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("rabtv_settings_updated", onAppEvent);
     window.removeEventListener(MASCOT_UPDATED_EVENT, onAppEvent);
