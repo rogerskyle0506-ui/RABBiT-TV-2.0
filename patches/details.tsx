@@ -24,6 +24,18 @@ import { reportBrokenLink, isTitleBroken } from "@/lib/broken-links";
 import { MediaCard } from "@/routes/index";
 import type { MediaItem } from "@/lib/tmdb-scraper";
 import {
+  readTmdbDetailsDiskCache,
+  saveTmdbDetailsDiskCache,
+  getCachedArtworkSrcSync,
+  queueArtworkDownload,
+  queueArtworkBatch,
+  evictBrokenLocalArtwork,
+} from "@/lib/device-vault";
+import {
+  indexFullTitleDetailsToDevice,
+  indexMediaItemsToDevice,
+} from "@/lib/tmdb-catalog-sync";
+import {
   saveWatchProgress,
   getRawWatchHistory,
   isTitleDisliked,
@@ -1159,11 +1171,11 @@ export function DetailsPage() {
     };
   }, []);
 
-  // Fetch Trailer from TMDB API
+  // Fetch Trailer from TMDB API (only if not already supplied by on-device details cache)
   useEffect(() => {
     let active = true;
     async function fetchTrailer() {
-      if (!mediaId) return;
+      if (!mediaId || trailerKey) return;
       try {
         const apiKey = import.meta.env.VITE_TMDB_API_KEY as string;
         const res = await fetch(
@@ -1190,7 +1202,7 @@ export function DetailsPage() {
     return () => {
       active = false;
     };
-  }, [mediaId, mediaType]);
+  }, [mediaId, mediaType, trailerKey]);
 
   useEffect(() => {
     let active = true;
@@ -1318,7 +1330,50 @@ export function DetailsPage() {
       const apiKey = import.meta.env.VITE_TMDB_API_KEY as string;
       let activeFetchType: "movie" | "tv" = urlType;
 
+      const filterRecs = (rawRecs: any[], mType: "movie" | "tv") =>
+        (Array.isArray(rawRecs) ? rawRecs : []).filter(
+          (item: any) =>
+            !isTitleBroken(String(item.id)) &&
+            !isTitleBroken(`${mType}-${item.id}`) &&
+            !isTitleDisliked(String(item.id)) &&
+            !isTitleDisliked(`${mType}-${item.id}`)
+        );
+
       try {
+        // 1. DISK-FIRST CHECK: Read full details + recommendations + trailer from
+        //    `Android/data/.../RABBiT-TV/tmdb_cache/details_<type>_<id>.json` (0 TMDB API calls!)
+        const diskBundle =
+          (await readTmdbDetailsDiskCache<{
+            mediaType: "movie" | "tv";
+            details: any;
+            recommendations: any[];
+            trailerKey?: string | null;
+          }>(activeFetchType, mediaId, false)) ||
+          (await readTmdbDetailsDiskCache<{
+            mediaType: "movie" | "tv";
+            details: any;
+            recommendations: any[];
+            trailerKey?: string | null;
+          }>(activeFetchType === "movie" ? "tv" : "movie", mediaId, false));
+
+        if (diskBundle?.details && diskBundle.details.success !== false) {
+          if (!cancelled) {
+            const resolvedType = diskBundle.mediaType || activeFetchType;
+            setMediaType(resolvedType);
+            setMediaDetails(diskBundle.details);
+            setRecommendations(filterRecs(diskBundle.recommendations, resolvedType));
+            if (diskBundle.trailerKey) setTrailerKey(diskBundle.trailerKey);
+            setLoading(false);
+          }
+          // Ensure indexed + cover art queued even if artwork was pruned earlier
+          void indexFullTitleDetailsToDevice(
+            diskBundle.mediaType || activeFetchType,
+            diskBundle.details
+          );
+          return;
+        }
+
+        // Fast preview from localStorage while fetching fresh full payload
         const cacheKey = `rabtv_cache_${activeFetchType}_${mediaId}`;
         const cachedItem = localStorage.getItem(cacheKey);
         if (cachedItem) {
@@ -1337,8 +1392,9 @@ export function DetailsPage() {
           }
         }
 
+        // 2. Fetch full details + videos + credits + external_ids in 1 TMDB call
         let res = await fetch(
-          `https://api.themoviedb.org/3/${activeFetchType}/${mediaId}?api_key=${apiKey}&append_to_response=credits,external_ids`
+          `https://api.themoviedb.org/3/${activeFetchType}/${mediaId}?api_key=${apiKey}&append_to_response=credits,external_ids,videos`
         );
         let data = await res.json();
 
@@ -1346,7 +1402,7 @@ export function DetailsPage() {
           const otherType: "movie" | "tv" =
             activeFetchType === "movie" ? "tv" : "movie";
           res = await fetch(
-            `https://api.themoviedb.org/3/${otherType}/${mediaId}?api_key=${apiKey}&append_to_response=credits,external_ids`
+            `https://api.themoviedb.org/3/${otherType}/${mediaId}?api_key=${apiKey}&append_to_response=credits,external_ids,videos`
           );
           data = await res.json();
           if (data && data.success !== false && !data.status_code) {
@@ -1356,42 +1412,107 @@ export function DetailsPage() {
 
         if (cancelled) return;
 
+        let extractedTrailer: string | null = null;
         if (data && data.success !== false && !data.status_code) {
           const isTv =
             !!(data?.seasons || data?.number_of_seasons) ||
             activeFetchType === "tv";
-          setMediaType(isTv ? "tv" : "movie");
+          const resolvedType: "movie" | "tv" = isTv ? "tv" : "movie";
+          setMediaType(resolvedType);
+
+          const vids = data?.videos?.results || [];
+          const tr =
+            vids.find((v: any) => v.type === "Trailer" && v.site === "YouTube") ||
+            vids.find((v: any) => v.site === "YouTube") ||
+            vids[0];
+          if (tr?.key) {
+            extractedTrailer = String(tr.key);
+            setTrailerKey(extractedTrailer);
+          }
+
           try {
             localStorage.setItem(
-              `rabtv_cache_${activeFetchType}_${mediaId}`,
+              `rabtv_cache_${resolvedType}_${mediaId}`,
               JSON.stringify({ data, timestamp: Date.now() })
             );
           } catch {
             // Ignore storage quota errors on 1-2GB sticks
           }
           setMediaDetails(data);
+
+          // Index full title details + download cover art & backdrop onto phone disk
+          void indexFullTitleDetailsToDevice(resolvedType, data);
+
+          const recRes = await fetch(
+            `https://api.themoviedb.org/3/${resolvedType}/${mediaId}/recommendations?api_key=${apiKey}&language=en-US&page=1`
+          );
+          const recData = await recRes.json();
+          const rawRecs = Array.isArray(recData?.results) ? recData.results : [];
+
+          // Persist complete details + recommendations + trailer bundle on disk for 24h!
+          void saveTmdbDetailsDiskCache(resolvedType, mediaId, {
+            mediaType: resolvedType,
+            details: data,
+            recommendations: rawRecs.slice(0, 20),
+            trailerKey: extractedTrailer,
+          });
+
+          // Index recommended titles + download their cover art in background
+          const recMediaItems: MediaItem[] = rawRecs.slice(0, 12).map((r: any) => {
+            const rType: "movie" | "tv" =
+              r.media_type === "tv" || r.name || !r.title ? "tv" : "movie";
+            return {
+              id: `${rType}-${r.id}`,
+              title: String(r.title || r.name || "Untitled"),
+              description: String(r.overview || ""),
+              image: r.poster_path
+                ? `https://image.tmdb.org/t/p/w500${r.poster_path}`
+                : "",
+              href: `/details?id=${r.id}&type=${rType}`,
+              genre: rType === "tv" ? "TV SHOW" : "MOVIE",
+              year: String(r.release_date || r.first_air_date || "").split("-")[0] || undefined,
+              rating: r.vote_average ? Number(r.vote_average).toFixed(1) : undefined,
+              mediaType: rType,
+            };
+          });
+          void indexMediaItemsToDevice(recMediaItems, {
+            queueArtwork: true,
+            maxArtwork: 10,
+            priorityArtwork: false,
+          });
+
+          if (!cancelled) {
+            setRecommendations(filterRecs(rawRecs, resolvedType));
+          }
         } else {
           setMediaDetails(null);
         }
-
-        const recRes = await fetch(
-          `https://api.themoviedb.org/3/${activeFetchType}/${mediaId}/recommendations?api_key=${apiKey}&language=en-US&page=1`
-        );
-        const recData = await recRes.json();
-        if (!cancelled && recData?.results) {
-          setRecommendations(
-            recData.results.filter(
-              (item: any) =>
-                !isTitleBroken(String(item.id)) &&
-                !isTitleBroken(`${activeFetchType}-${item.id}`) &&
-                !isTitleDisliked(String(item.id)) &&
-                !isTitleDisliked(`${activeFetchType}-${item.id}`)
-            )
-          );
-        }
       } catch (err) {
         console.error("Failed to load details and recommendations", err);
-        if (!cancelled) setMediaDetails(null);
+        // Offline fallback: serve stale on-device details cache if available!
+        const stale =
+          (await readTmdbDetailsDiskCache<{
+            mediaType: "movie" | "tv";
+            details: any;
+            recommendations: any[];
+            trailerKey?: string | null;
+          }>(activeFetchType, mediaId, true)) ||
+          (await readTmdbDetailsDiskCache<{
+            mediaType: "movie" | "tv";
+            details: any;
+            recommendations: any[];
+            trailerKey?: string | null;
+          }>(activeFetchType === "movie" ? "tv" : "movie", mediaId, true));
+        if (!cancelled && stale?.details) {
+          setMediaType(stale.mediaType || activeFetchType);
+          setMediaDetails(stale.details);
+          setRecommendations(
+            filterRecs(stale.recommendations, stale.mediaType || activeFetchType)
+          );
+          if (stale.trailerKey) setTrailerKey(stale.trailerKey);
+        } else if (!cancelled) {
+          setMediaDetails(null);
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -1510,6 +1631,13 @@ export function DetailsPage() {
             collection,
             timestamp: Date.now(),
           });
+          queueArtworkBatch(
+            parts.map((p) =>
+              p.posterPath ? `https://image.tmdb.org/t/p/w500${p.posterPath}` : null
+            ),
+            12,
+            false
+          );
           if (!cancelled) setFranchiseCollection(collection);
         }
       } catch {
@@ -1916,13 +2044,17 @@ export function DetailsPage() {
   const title = mediaDetails?.title || mediaDetails?.name || "Sample Content";
   const overview =
     mediaDetails?.overview || "No description available for this title.";
-  const poster = mediaDetails?.poster_path
+  const remotePoster = mediaDetails?.poster_path
     ? `https://image.tmdb.org/t/p/${posterWidth}${mediaDetails.poster_path}`
     : "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=900&q=80";
-  const backdropUrl = mediaDetails?.backdrop_path
+  const poster = getCachedArtworkSrcSync(remotePoster) || remotePoster;
+  const remoteBackdrop = mediaDetails?.backdrop_path
     ? `https://image.tmdb.org/t/p/${isLowRam ? "w780" : "original"}${
         mediaDetails.backdrop_path
       }`
+    : null;
+  const backdropUrl = remoteBackdrop
+    ? getCachedArtworkSrcSync(remoteBackdrop) || remoteBackdrop
     : null;
   const releaseYear = (
     mediaDetails?.release_date ||
@@ -2075,6 +2207,13 @@ export function DetailsPage() {
                   src={poster}
                   alt={title}
                   decoding="async"
+                  onError={(e) => {
+                    const imgEl = e.currentTarget;
+                    if (imgEl.src !== remotePoster) {
+                      evictBrokenLocalArtwork(remotePoster);
+                      imgEl.src = remotePoster;
+                    }
+                  }}
                   className="h-full w-full object-cover"
                 />
                 <CoverArtStatusTint
@@ -2872,9 +3011,11 @@ export function DetailsPage() {
               {/* Chronological Franchise Movie Cards */}
               <div className="flex gap-3 sm:gap-4 overflow-x-auto pb-2 pt-1 scrollbar-none">
                 {franchiseShelfData.parts.map((part) => {
-                  const partPoster = part.posterPath
+                  const remotePartPoster = part.posterPath
                     ? `https://image.tmdb.org/t/p/${posterWidth}${part.posterPath}`
                     : "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=900&q=80";
+                  const partPoster =
+                    getCachedArtworkSrcSync(remotePartPoster) || remotePartPoster;
 
                   return (
                     <Link
