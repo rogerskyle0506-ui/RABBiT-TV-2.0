@@ -5,6 +5,11 @@ import { createPortal } from "react-dom";
 import type { MediaItem } from "@/lib/tmdb-scraper";
 import { scrapeCategoryContent } from "@/lib/tmdb-scraper";
 import {
+  getCachedArtworkSrcSync,
+  queueArtworkDownload,
+  evictBrokenLocalArtwork,
+} from "@/lib/device-vault";
+import {
   CardSize,
   AppTheme,
   PosterShape,
@@ -1176,6 +1181,19 @@ export function MediaCard({
         ? "rounded-[28px]"
         : "rounded-2xl";
 
+  // Pull cover art from on-device `tmdb_cache/artwork/` first, queue background download if not cached yet
+  const [posterSrc, setPosterSrc] = useState<string>(() =>
+    getCachedArtworkSrcSync(item.image) || item.image
+  );
+
+  useEffect(() => {
+    const resolved = getCachedArtworkSrcSync(item.image) || item.image;
+    setPosterSrc(resolved);
+    if (resolved === item.image) {
+      queueArtworkDownload(item.image, false);
+    }
+  }, [item.image]);
+
   if (effectiveSize === "small") {
     return (
       <div
@@ -1188,8 +1206,14 @@ export function MediaCard({
           className="relative block w-full aspect-[2/3] overflow-hidden bg-black focus:outline-none"
         >
           <img
-            src={item.image}
+            src={posterSrc}
             alt={item.title}
+            onError={() => {
+              if (posterSrc !== item.image) {
+                evictBrokenLocalArtwork(item.image);
+                setPosterSrc(item.image);
+              }
+            }}
             className="w-full h-full object-fill object-center transition group-hover:scale-[1.03]"
             loading="lazy"
           />
@@ -1238,8 +1262,14 @@ export function MediaCard({
         className="block relative overflow-hidden w-full aspect-[2/3] bg-black focus:outline-none"
       >
         <img
-          src={item.image}
+          src={posterSrc}
           alt={item.title}
+          onError={() => {
+            if (posterSrc !== item.image) {
+              evictBrokenLocalArtwork(item.image);
+              setPosterSrc(item.image);
+            }
+          }}
           className="w-full h-full object-fill object-center transition group-hover:scale-[1.03]"
           loading="lazy"
         />
