@@ -91,6 +91,8 @@ import {
 } from "@/lib/chat-moderation";
 import {
   initCloudProfileSync,
+  hydrateCloudProfileBeforeInit,
+  resetCloudSyncSessionState,
   CLOUD_SYNC_UPDATED_EVENT,
 } from "@/lib/cloud-profile-sync";
 import {
@@ -1591,7 +1593,7 @@ function RootComponent() {
       if (
         branding.forceDefaultTheme &&
         typeof window !== "undefined" &&
-        !localStorage.getItem("rabtv_theme")
+        !localStorage.getItem("rabtv_app_theme")
       ) {
         saveTheme(branding.forceDefaultTheme);
         setAppTheme(branding.forceDefaultTheme);
@@ -1854,10 +1856,26 @@ function RootComponent() {
     };
   }, []);
 
-  // Seamless Cross-Device Cloud Profile, Theme, Mascot, Favorites & Watch History Sync
+  // Pull-Before-Push Cross-Device Cloud Profile Hydration + Continuous Sync
+  // Hydrates existing remote profile/history/settings BEFORE initializing local default household profiles!
   useEffect(() => {
-    if (!webAuthenticated || showFirstStartModal) return;
-    return initCloudProfileSync();
+    if (!webAuthenticated || showFirstStartModal) {
+      if (!webAuthenticated) resetCloudSyncSessionState();
+      return;
+    }
+    let cancelled = false;
+    let teardownSync: (() => void) | null = null;
+
+    void hydrateCloudProfileBeforeInit().finally(() => {
+      if (cancelled) return;
+      // Household primary profile initializes AFTER pull-before-push cloud hydration completes
+      teardownSync = initCloudProfileSync();
+    });
+
+    return () => {
+      cancelled = true;
+      teardownSync?.();
+    };
   }, [webAuthenticated, showFirstStartModal]);
 
   // Initialize native Android always-alive background service & MediaSession
