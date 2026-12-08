@@ -388,7 +388,8 @@ async function signSessionEnvelope(
   vaultSecret: string
 ): Promise<string> {
   const key = await importHmacKey(`sess-sign-v2:${vaultSecret}`);
-  const canonical = `${session.accountId || ""}|${session.username}|${session.isAdmin ? "1" : "0"}|${session.accessType || "lifetime"}|${session.trialExpiresAt || 0}|${session.sessionEpoch}|${session.deviceKeyThumbprint}|${session.deviceTokenHash}|${session.issuedAt}|${session.expiresAtMs}`;
+  const prefix = session.accountId ? `${session.accountId}|` : "";
+  const canonical = `${prefix}${session.username}|${session.isAdmin ? "1" : "0"}|${session.accessType || "lifetime"}|${session.trialExpiresAt || 0}|${session.sessionEpoch}|${session.deviceKeyThumbprint}|${session.deviceTokenHash}|${session.issuedAt}|${session.expiresAtMs}`;
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, te.encode(canonical)));
   return b64uEncode(sig);
 }
@@ -2160,6 +2161,10 @@ export async function saveWebAccountAge(age: number): Promise<boolean> {
     }
     const baseSess = {
       authenticated: cur.authenticated,
+      isAdmin: cur.isAdmin,
+      accountId:
+        cur.accountId ||
+        deriveStableWebAccountId(cur.username.toLowerCase(), Boolean(cur.isAdmin)),
       username: cur.username,
       age: safeAge,
       accessType: cur.accessType,
