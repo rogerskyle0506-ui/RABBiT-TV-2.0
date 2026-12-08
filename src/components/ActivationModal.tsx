@@ -139,7 +139,7 @@ interface TrialRegistryEntry {
   hwFingerprint: string;
   androidIdHash?: string;
   deviceId: string;
-  profileHash: string;
+  profileHash?: string;
   name: string;
   age: number;
   deviceSignature?: string;
@@ -773,7 +773,7 @@ async function verifyAndClaimHardenedTrialInternal(
       deviceSignature: hwProfile.signature,
       deviceProfile: hwProfile,
       appVersion: APP_VERSION,
-      source: hwProfile.source || "android_trial",
+      source: hwProfile.source || "android_apk",
       startedAt: bundle.serverTimeMs,
       expiresAt: bundle.serverTimeMs + TRIAL_DURATION_MS,
       claimedAt: claimedIso,
