@@ -2781,6 +2781,14 @@ export function ActivationModal({
         return;
       }
 
+      // Reserve the Admin profile name ("Rabbit") so non-admin users cannot claim it
+      if (safeEqual(cleanName.toLowerCase(), ADMIN_NAME.toLowerCase())) {
+        registerFailedAttempt(
+          "⚠️ That profile name is reserved for the administrator. Please enter your own name."
+        );
+        return;
+      }
+
       if (!enteredCode) {
         registerFailedAttempt(
           "⚠️ Please enter your Lifetime Unlock Key or Trial Code (9654)."
