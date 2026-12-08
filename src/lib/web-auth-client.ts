@@ -142,6 +142,8 @@ export interface WebAuthActionResult {
   error?: string;
   /** True when the user should be offered a 1-tap switch to the Sign In form */
   suggestSignIn?: boolean;
+  /** Up to 3 verified-available similar usernames when the requested one is taken or reserved */
+  suggestedUsernames?: string[];
   boundPlatform?: string;
   username?: string;
   isAdmin?: boolean;
@@ -985,9 +987,81 @@ function sanitizeUsername(raw: string): string {
  * Returns a non-leaking action error when blocked so the Admin account ("Rabbit")
  * can never be registered as a standard vault account.
  */
+function isReservedUsernameLower(usernameLower: string): boolean {
+  return (
+    constantTimeEqualStr(usernameLower, ADMIN_USERNAME.toLowerCase()) ||
+    RESERVED_SYSTEM_USERNAMES.has(usernameLower)
+  );
+}
+
+/**
+ * Generates 3 available usernames very similar to what the user requested,
+ * verified against both reserved names and existing accounts in the vault.
+ */
+function generateAvailableSimilarUsernames(
+  requestedUsername: string,
+  existingAccounts: Record<string, StoredWebAccount> = {},
+  count = 3
+): string[] {
+  const cleanRaw = sanitizeUsername(requestedUsername) || "Viewer";
+  // Strip trailing digits/separators to build natural variations if base is long
+  const trimmedBase = cleanRaw.slice(0, 22);
+  const rootBase = trimmedBase.replace(/[._-]*\d+$/, "") || trimmedBase;
+  const yearTwo = String(new Date().getFullYear()).slice(-2);
+
+  // Deterministic-feeling yet varied 2-digit suffixes using WebCrypto
+  const randBytes = randomBytes(8);
+  const n1 = String(10 + (randBytes[0] % 89));
+  const n2 = String(10 + (randBytes[1] % 89));
+  const n3 = String(100 + ((randBytes[2] * 256 + randBytes[3]) % 899));
+
+  const candidatePool = [
+    `${trimmedBase}${n1}`,
+    `${trimmedBase}_${yearTwo}`,
+    `${trimmedBase}.tv`,
+    `${rootBase}_${n2}`,
+    `The${trimmedBase}`,
+    `${trimmedBase}HD`,
+    `${rootBase}${n3}`,
+    `${trimmedBase}_${n3}`,
+    `Real${trimmedBase}`,
+  ];
+
+  const picked: string[] = [];
+  const seenLower = new Set<string>([cleanRaw.toLowerCase()]);
+
+  const tryAccept = (rawCandidate: string) => {
+    const candidate = sanitizeUsername(rawCandidate);
+    if (candidate.length < 3 || candidate.length > 32) return;
+    const lower = candidate.toLowerCase();
+    if (seenLower.has(lower)) return;
+    if (isReservedUsernameLower(lower)) return;
+    if (existingAccounts[lower]) return;
+    seenLower.add(lower);
+    picked.push(candidate);
+  };
+
+  for (const cand of candidatePool) {
+    if (picked.length >= count) break;
+    tryAccept(cand);
+  }
+
+  // Guaranteed fallback loop if all primary variations happen to be taken
+  let guard = 0;
+  while (picked.length < count && guard < 24) {
+    guard++;
+    const rb = randomBytes(2);
+    const num = 100 + ((rb[0] * 256 + rb[1]) % 8900);
+    tryAccept(`${rootBase.slice(0, 20)}${num}`);
+  }
+
+  return picked;
+}
+
 function checkReservedRegistrationUsername(
   username: string,
-  usernameLower: string
+  usernameLower: string,
+  existingAccounts: Record<string, StoredWebAccount> = {}
 ): WebAuthActionResult | null {
   if (constantTimeEqualStr(usernameLower, ADMIN_USERNAME.toLowerCase())) {
     return {
@@ -995,15 +1069,17 @@ function checkReservedRegistrationUsername(
       code: "USERNAME_TAKEN",
       suggestSignIn: true,
       username: ADMIN_USERNAME,
+      suggestedUsernames: generateAvailableSimilarUsernames(username, existingAccounts, 3),
       error:
-        "That username is already registered. If this is your account, switch to Sign In instead — otherwise choose another username.",
+        "That username is already registered. If this is your account, switch to Sign In instead — or pick one of the available names below.",
     };
   }
   if (RESERVED_SYSTEM_USERNAMES.has(usernameLower)) {
     return {
       ok: false,
       code: "RESERVED_USERNAME",
-      error: `"${username}" is a reserved username. Please choose a different username.`,
+      suggestedUsernames: generateAvailableSimilarUsernames(username, existingAccounts, 3),
+      error: `"${username}" is a reserved username. Pick one of the available similar names below or type another one.`,
     };
   }
   return null;
@@ -1065,23 +1141,26 @@ async function registerWebAccountInternal(input: {
     };
   }
 
-  const reservedErr = checkReservedRegistrationUsername(username, usernameLower);
-  if (reservedErr) return reservedErr;
-
   const vaultRes = await readVaultFromGist(true);
   if (!vaultRes.ok || !vaultRes.vault || !vaultRes.gist) {
+    const offlineReserved = checkReservedRegistrationUsername(username, usernameLower);
+    if (offlineReserved) return offlineReserved;
     return { ok: false, code: "GIST_ERROR", error: vaultRes.error || "Could not load vault." };
   }
 
   const vault = vaultRes.vault;
+  const reservedErr = checkReservedRegistrationUsername(username, usernameLower, vault.accounts);
+  if (reservedErr) return reservedErr;
+
   if (vault.accounts[usernameLower]) {
     return {
       ok: false,
       code: "USERNAME_TAKEN",
       suggestSignIn: true,
       username,
+      suggestedUsernames: generateAvailableSimilarUsernames(username, vault.accounts, 3),
       error:
-        "That username is already taken. If this is your account, switch to Sign In instead — otherwise pick another username.",
+        "That username is already taken. If this is your account, try Sign In instead — or pick one of the available names below.",
     };
   }
 
@@ -1250,9 +1329,6 @@ async function startWebTrialAndRegisterInternal(input: {
       error: "Username must be at least 3 characters (letters, numbers, . _ -).",
     };
   }
-  const reservedErr = checkReservedRegistrationUsername(username, usernameLower);
-  if (reservedErr) return reservedErr;
-
   if (!Number.isFinite(input.age) || input.age < 1 || input.age > 120) {
     return {
       ok: false,
@@ -1263,6 +1339,8 @@ async function startWebTrialAndRegisterInternal(input: {
 
   const vaultRes = await readVaultFromGist(true);
   if (!vaultRes.ok || !vaultRes.vault || !vaultRes.gist) {
+    const offlineReserved = checkReservedRegistrationUsername(username, usernameLower);
+    if (offlineReserved) return offlineReserved;
     return { ok: false, code: "GIST_ERROR", error: vaultRes.error || "Could not load vault." };
   }
 
@@ -1283,6 +1361,9 @@ async function startWebTrialAndRegisterInternal(input: {
   }
 
   const vault = vaultRes.vault;
+  const reservedErr = checkReservedRegistrationUsername(username, usernameLower, vault.accounts);
+  if (reservedErr) return reservedErr;
+
   const accountId = deriveStableWebAccountId(usernameLower, false);
   if (vault.accounts[usernameLower]) {
     return {
@@ -1290,8 +1371,9 @@ async function startWebTrialAndRegisterInternal(input: {
       code: "USERNAME_TAKEN",
       suggestSignIn: true,
       username,
+      suggestedUsernames: generateAvailableSimilarUsernames(username, vault.accounts, 3),
       error:
-        "That username is already taken. If this is your account, switch to Sign In instead — otherwise pick another username.",
+        "That username is already taken. If this is your account, try Sign In instead — or pick one of the available names below.",
     };
   }
 
