@@ -67,11 +67,13 @@ export const PROFILE_ISOLATED_PREF_KEYS = [
   "rabtv_large_buttons",
   "rabtv_high_contrast_focus",
   "rabtv_reduced_motion",
+  "rabtv_senior_easy_mode",
+  "rabtv_history_overscale",
   "rabtv_warm_eye_care",
   "rabtv_greeting_style",
-  "rabtv_subtitles",
+  "rabtv_subtitle_settings",
   "rabtv_startup_tab",
-  "rabtv_auto_play_next",
+  "rabtv_autoplay_next",
 ] as const;
 
 const ISOLATED_STORAGE_KEYS = PROFILE_ISOLATED_DATA_KEYS;
