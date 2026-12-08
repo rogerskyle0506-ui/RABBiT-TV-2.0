@@ -429,7 +429,7 @@ export function clearSettingsMemoryCache(): void {
   memoryCache.clear();
 }
 
-// Keep memory cache in sync if another tab updates localStorage
+// Keep memory cache in sync across OTHER tabs AND same-tab cloud/profile/auth updates!
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
     if (e.key) {
@@ -438,6 +438,9 @@ if (typeof window !== "undefined") {
       memoryCache.clear();
     }
   });
+  window.addEventListener("rabtv_cloud_sync_updated", () => memoryCache.clear());
+  window.addEventListener("rabtv_profiles_updated", () => memoryCache.clear());
+  window.addEventListener("rabtv_web_auth_updated", () => memoryCache.clear());
 }
 
 // ==========================================
@@ -1472,9 +1475,14 @@ export function setShowCornerClock(enabled: boolean): void {
 /**
  * Applies all visual, poster, TV safe-zone, accessibility, and RAM flags
  * to `<html>` in a single DOM pass.
+ * Clears stale in-memory cache first (when not inside a batch) so same-tab
+ * Cloud Profile Sync & Profile Switcher updates always apply immediately.
  */
 export function applyAllSettingsToDocument(): void {
   if (typeof document === "undefined") return;
+  if (batchDepth === 0) {
+    memoryCache.clear();
+  }
   const root = document.documentElement;
   const limits = getHardwareLimits();
   const overscan = getTvOverscan();
