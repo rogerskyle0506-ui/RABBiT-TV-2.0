@@ -371,13 +371,21 @@ export function getActiveCloudSyncAccountKey(): string {
  * to recover pre-existing cloud data non-destructively when migrating into a
  * durable `acct_*` key.
  */
+const ADMIN_RESERVED_LEGACY_KEYS = new Set<string>([
+  "rabbit",
+  "acct_web_rabbit",
+  "acct_admin_rabbit",
+]);
+
 export function getLegacyAccountLookupKeys(primaryKey: string): string[] {
+  const isAdminPrimary = primaryKey === "acct_admin_rabbit";
   const candidates: string[] = [];
   const push = (k: string) => {
     const norm = normalizeSyncAccountKey(k);
-    if (norm && norm !== primaryKey && !candidates.includes(norm)) {
-      candidates.push(norm);
-    }
+    if (!norm || norm === primaryKey || candidates.includes(norm)) return;
+    // Strictly isolate Rabbit's legacy cloud data from any non-admin account
+    if (!isAdminPrimary && ADMIN_RESERVED_LEGACY_KEYS.has(norm)) return;
+    candidates.push(norm);
   };
 
   if (primaryKey === "acct_admin_rabbit") {
