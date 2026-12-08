@@ -26,18 +26,24 @@ import {
 
 export const PROFILES_STORAGE_KEY = "rabtv_household_profiles_v1";
 export const ACTIVE_PROFILE_ID_KEY = "rabtv_active_profile_id_v1";
+export const DELETED_PROFILES_KEY = "rabtv_deleted_profiles_v1";
 export const PROFILES_UPDATED_EVENT = "rabtv_profiles_updated";
 export const OPEN_PROFILE_SWITCHER_EVENT = "rabtv_open_profile_switcher";
 
 export const MAX_PROFILES = 6;
 export const MAX_PROFILE_NAME_LENGTH = 24;
 
-// Keys isolated per household profile (global license, PIN hash, admin & deviceId stay untouched)
-const ISOLATED_STORAGE_KEYS = [
+/**
+ * Viewer-profile-specific content keys (isolated per household member).
+ * Global license, PIN hash, admin flags, accountId, region/language & deviceId
+ * are account/device-level and are NEVER overwritten by profile switches.
+ */
+export const PROFILE_ISOLATED_DATA_KEYS = [
   "rabtv_my_list",
   "rabtv_favorites",
   "rabtv_watch_history",
   "rabtv_watch_history_v2",
+  "rabbit_tv_disliked_titles",
   "rabtv_disliked_titles",
   "rabtv_recent_live_channels",
   "rabtv_favorite_live_channels",
@@ -45,7 +51,33 @@ const ISOLATED_STORAGE_KEYS = [
   CUSTOM_SHELVES_STORAGE_KEY,
 ] as const;
 
+/**
+ * Viewer-profile-specific presentation & accessibility preferences.
+ * Isolated per household profile so one member's Senior Easy Mode, card size,
+ * poster shape, or subtitles do NOT bleed into another member's profile.
+ */
+export const PROFILE_ISOLATED_PREF_KEYS = [
+  "rabtv_card_size",
+  "rabtv_poster_shape",
+  "rabtv_poster_card_style",
+  "rabtv_poster_info_layout",
+  "rabtv_show_poster_badges",
+  "rabtv_glow_intensity",
+  "rabtv_text_scale",
+  "rabtv_large_buttons",
+  "rabtv_high_contrast_focus",
+  "rabtv_reduced_motion",
+  "rabtv_warm_eye_care",
+  "rabtv_greeting_style",
+  "rabtv_subtitles",
+  "rabtv_startup_tab",
+  "rabtv_auto_play_next",
+] as const;
+
+const ISOLATED_STORAGE_KEYS = PROFILE_ISOLATED_DATA_KEYS;
+
 export interface HouseholdProfile {
+  /** Durable stable profile identity — display name & avatar are editable presentation fields */
   id: string;
   name: string;
   mascot: string;
@@ -53,8 +85,12 @@ export interface HouseholdProfile {
   age: number;
   isKids: boolean;
   createdAt: number;
+  updatedAt?: number;
   lastUsedAt: number;
+  /** Per-profile isolated content collections (My List, Favorites, Watch History, etc.) */
   data: Record<string, string | null>;
+  /** Per-profile isolated display/accessibility preferences (card size, poster style, subtitles, etc.) */
+  prefs?: Record<string, string | null>;
 }
 
 const VALID_THEMES: AppTheme[] = [
@@ -102,7 +138,24 @@ function captureCurrentIsolatedData(): Record<string, string | null> {
   return snapshot;
 }
 
-function applyIsolatedData(data: Record<string, string | null> | undefined): void {
+function captureCurrentIsolatedPrefs(): Record<string, string | null> {
+  const prefs: Record<string, string | null> = {};
+  if (typeof window === "undefined") return prefs;
+  for (const key of PROFILE_ISOLATED_PREF_KEYS) {
+    try {
+      const val = localStorage.getItem(key);
+      if (val !== null) prefs[key] = val;
+    } catch {
+      // ignore
+    }
+  }
+  return prefs;
+}
+
+function applyIsolatedData(
+  data: Record<string, string | null> | undefined,
+  prefs?: Record<string, string | null>
+): void {
   if (typeof window === "undefined") return;
   for (const key of ISOLATED_STORAGE_KEYS) {
     const val = data?.[key];
@@ -121,8 +174,48 @@ function applyIsolatedData(data: Record<string, string | null> | undefined): voi
       }
     }
   }
-  // CRITICAL: flush settings.ts in-memory cache so pinned live channels update immediately!
+  if (prefs && typeof prefs === "object") {
+    for (const key of PROFILE_ISOLATED_PREF_KEYS) {
+      if (!Object.prototype.hasOwnProperty.call(prefs, key)) continue;
+      const val = prefs[key];
+      try {
+        if (typeof val === "string") {
+          localStorage.setItem(key, val);
+        } else {
+          localStorage.removeItem(key);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  // CRITICAL: flush settings.ts in-memory cache so pinned live channels & visual prefs update immediately!
   clearSettingsMemoryCache();
+}
+
+export function getDeletedProfileTombstones(): Record<string, number> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(DELETED_PROFILES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, number>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function recordDeletedProfileTombstone(profileId: string): void {
+  if (typeof window === "undefined" || !profileId) return;
+  try {
+    const map = getDeletedProfileTombstones();
+    map[profileId] = Date.now();
+    localStorage.setItem(DELETED_PROFILES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
 }
 
 function persistProfiles(profiles: HouseholdProfile[]): boolean {
@@ -186,8 +279,10 @@ export function ensurePrimaryProfileInitialized(): HouseholdProfile[] {
     age: sanitizeAge(getSavedUserAge(), isKids),
     isKids,
     createdAt: now,
+    updatedAt: now,
     lastUsedAt: now,
     data: captureCurrentIsolatedData(),
+    prefs: captureCurrentIsolatedPrefs(),
   };
 
   persistProfiles([primary]);
@@ -215,8 +310,10 @@ function getHouseholdProfilesRaw(): HouseholdProfile[] {
           age: sanitizeAge(p.age, isKids),
           isKids,
           createdAt: Number(p.createdAt) || Date.now(),
+          updatedAt: Number(p.updatedAt) || Number(p.lastUsedAt) || Number(p.createdAt) || Date.now(),
           lastUsedAt: Number(p.lastUsedAt) || Date.now(),
           data: p.data && typeof p.data === "object" ? p.data : {},
+          prefs: p.prefs && typeof p.prefs === "object" ? p.prefs : undefined,
         };
       });
   } catch {
@@ -254,6 +351,7 @@ export function snapshotActiveProfile(): HouseholdProfile[] {
     sanitizeProfileName(localStorage.getItem("rabtv_profile_name") || "") ||
     undefined;
 
+  const now = Date.now();
   const updated = profiles.map((p) =>
     p.id === activeId
       ? {
@@ -263,8 +361,10 @@ export function snapshotActiveProfile(): HouseholdProfile[] {
           theme: sanitizeTheme(getSavedTheme()),
           age: sanitizeAge(getSavedUserAge(), getKidsModeLocked()),
           isKids: getKidsModeLocked(),
-          lastUsedAt: Date.now(),
+          updatedAt: now,
+          lastUsedAt: now,
           data: captureCurrentIsolatedData(),
+          prefs: captureCurrentIsolatedPrefs(),
         }
       : p
   );
@@ -310,8 +410,10 @@ export function createHouseholdProfile(input: {
     age: sanitizeAge(input.age, isKids),
     isKids,
     createdAt: now,
+    updatedAt: now,
     lastUsedAt: now,
     data: {},
+    prefs: {},
   };
 
   const saved = persistProfiles([...profiles, newProfile]);
@@ -327,8 +429,8 @@ export function switchHouseholdProfile(profileId: string): boolean {
   const target = profiles.find((p) => p.id === profileId);
   if (!target) return false;
 
-  // Apply target profile's isolated data & preferences atomically in 1 DOM pass
-  applyIsolatedData(target.data);
+  // Apply target profile's isolated data & viewer-specific preferences atomically in 1 DOM pass
+  applyIsolatedData(target.data, target.prefs);
   localStorage.setItem("rabtv_profile_name", target.name);
   localStorage.setItem(ACTIVE_PROFILE_ID_KEY, target.id);
   saveSettingsBatch(() => {
@@ -360,12 +462,64 @@ export function deleteHouseholdProfile(
   }
 
   const activeId = getActiveProfileId();
+  recordDeletedProfileTombstone(profileId);
   persistProfiles(remaining);
 
   if (activeId === profileId && remaining[0]) {
     switchHouseholdProfile(remaining[0].id);
   }
   return { ok: true };
+}
+
+/**
+ * Updates an existing household profile IN PLACE by its stable `profileId`.
+ * Renaming a profile or changing its mascot/theme NEVER creates a new identity
+ * or detaches its watch history & saved lists.
+ */
+export function updateHouseholdProfile(
+  profileId: string,
+  patch: Partial<Pick<HouseholdProfile, "name" | "mascot" | "theme" | "age" | "isKids">>
+): { ok: boolean; profile?: HouseholdProfile; error?: string } {
+  const profiles = snapshotActiveProfile();
+  const idx = profiles.findIndex((p) => p.id === profileId);
+  if (idx === -1) {
+    return { ok: false, error: "Profile not found." };
+  }
+  const existing = profiles[idx];
+  const nextIsKids = patch.isKids !== undefined ? Boolean(patch.isKids) : existing.isKids;
+  const nextName =
+    patch.name !== undefined ? sanitizeProfileName(patch.name) : existing.name;
+  if (nextName.length < 2) {
+    return { ok: false, error: "Profile name needs at least 2 characters." };
+  }
+  const nextProfile: HouseholdProfile = {
+    ...existing,
+    id: existing.id, // Durable profile identity is strictly immutable
+    name: nextName,
+    mascot: patch.mascot !== undefined ? sanitizeMascot(patch.mascot) : existing.mascot,
+    theme: patch.theme !== undefined ? sanitizeTheme(patch.theme) : existing.theme,
+    age: patch.age !== undefined ? sanitizeAge(patch.age, nextIsKids) : existing.age,
+    isKids: nextIsKids,
+    updatedAt: Date.now(),
+  };
+
+  const nextList = [...profiles];
+  nextList[idx] = nextProfile;
+  if (!persistProfiles(nextList)) {
+    return { ok: false, error: "Could not save profile changes." };
+  }
+
+  if (getActiveProfileId() === profileId && typeof window !== "undefined") {
+    localStorage.setItem("rabtv_profile_name", nextProfile.name);
+    saveSettingsBatch(() => {
+      saveTheme(nextProfile.theme);
+      setActiveMascotBadge(nextProfile.mascot);
+      saveUserAge(nextProfile.age);
+      setKidsModeLocked(nextProfile.isKids);
+    });
+    broadcastProfileChange();
+  }
+  return { ok: true, profile: nextProfile };
 }
 
 export function triggerOpenProfileSwitcher(): void {
