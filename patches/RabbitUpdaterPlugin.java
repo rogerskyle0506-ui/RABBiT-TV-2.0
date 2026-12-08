@@ -19,6 +19,7 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -35,8 +36,10 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -60,7 +63,8 @@ public class RabbitUpdaterPlugin extends Plugin {
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 30_000;
     private static final long MAX_APK_BYTES = 180L * 1024L * 1024L; // 180 MB safety ceiling
-    private static final long MAX_VAULT_FILE_BYTES = 6L * 1024L * 1024L; // 6 MB per cache file
+    private static final long MAX_VAULT_FILE_BYTES = 8L * 1024L * 1024L; // 8 MB per cache/index file
+    private static final long MAX_ARTWORK_FILE_BYTES = 2L * 1024L * 1024L; // 2 MB per cover art image
     private static final int REQ_CODE_LEGACY_STORAGE = 44019;
 
     private static final Set<String> ALLOWED_HOSTS = new HashSet<>(Arrays.asList(
@@ -71,6 +75,11 @@ public class RabbitUpdaterPlugin extends Plugin {
         "github-releases.githubusercontent.com"
     ));
 
+    private static final Set<String> ALLOWED_ARTWORK_HOSTS = new HashSet<>(Arrays.asList(
+        "image.tmdb.org",
+        "media.themoviedb.org"
+    ));
+
     private static final Set<String> ALLOWED_VAULT_FOLDERS = new HashSet<>(Arrays.asList(
         "settings",
         "history",
@@ -79,7 +88,15 @@ public class RabbitUpdaterPlugin extends Plugin {
         "updates"
     ));
 
-    private final ExecutorService ioExecutor = Executors.newFixedThreadPool(2);
+    private static final Set<String> PROTECTED_TMDB_INDEX_FILES = new HashSet<>(Arrays.asList(
+        "catalog_index.json",
+        "catalog_snapshot_v1.json",
+        "artwork_index.json",
+        ".nomedia"
+    ));
+
+    private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3);
+    private final ExecutorService artworkExecutor = Executors.newFixedThreadPool(3);
     private final AtomicBoolean downloadInFlight = new AtomicBoolean(false);
     private DisplayManager displayManager;
     private DisplayManager.DisplayListener displayListener;
@@ -176,6 +193,54 @@ public class RabbitUpdaterPlugin extends Plugin {
             subDir.mkdirs();
         }
         return new File(subDir, safeFile);
+    }
+
+    private static boolean isTrustedArtworkUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            URL u = new URL(rawUrl.trim());
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
+            return ALLOWED_ARTWORK_HOSTS.contains(host);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private File resolveArtworkDir(Context ctx) {
+        // Always keep cover art inside app-private external storage:
+        // Android/data/com.rabbittv.app/files/RABBiT-TV/tmdb_cache/artwork/
+        // Works with ZERO permissions, visible via USB Explorer, and never pollutes /Documents!
+        File root = resolveVaultRoot(ctx, false);
+        File tmdbDir = new File(root, "tmdb_cache");
+        File artDir = new File(tmdbDir, "artwork");
+        if (!artDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            artDir.mkdirs();
+        }
+        // Drop .nomedia so Android Gallery never indexes cached movie posters
+        File noMedia = new File(artDir, ".nomedia");
+        if (!noMedia.exists()) {
+            try {
+                //noinspection ResultOfMethodCallIgnored
+                noMedia.createNewFile();
+            } catch (Exception ignored) {}
+        }
+        return artDir;
+    }
+
+    private void collectFilesRecursive(File dir, List<File> out) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            if (f == null) continue;
+            if (f.isDirectory()) {
+                collectFilesRecursive(f, out);
+            } else if (f.isFile() && !".nomedia".equals(f.getName())) {
+                out.add(f);
+            }
+        }
     }
 
     // ─── Progress Event Emitter ──────────────────────────────────────────────
@@ -572,9 +637,12 @@ public class RabbitUpdaterPlugin extends Plugin {
         ioExecutor.execute(() -> {
             try {
                 File target = resolveVaultFile(ctx, folder, fileName, preferShared);
-                if (!target.exists() && preferShared) {
-                    // Fallback check inside private external dir if permission was granted later
-                    target = resolveVaultFile(ctx, folder, fileName, false);
+                if (!target.exists()) {
+                    // Fallback check in the opposite vault root so pre-migration files remain readable
+                    File alt = resolveVaultFile(ctx, folder, fileName, !preferShared);
+                    if (alt.exists()) {
+                        target = alt;
+                    }
                 }
                 if (!target.exists() || !target.isFile() || target.length() > MAX_VAULT_FILE_BYTES) {
                     JSObject res = new JSObject();
@@ -635,6 +703,154 @@ public class RabbitUpdaterPlugin extends Plugin {
      * Enforces strict age & disk-size caps on `tmdb_cache` / `catalog_cache` so
      * 8 GB / 16 GB Fire Sticks never fill up while cutting TMDB & GitHub traffic!
      */
+    /**
+     * Downloads a TMDB cover art or backdrop image directly to
+     * `Android/data/com.rabbittv.app/files/RABBiT-TV/tmdb_cache/artwork/<fileName>`
+     * as a real binary image file (zero base64/localStorage bloat!).
+     */
+    @PluginMethod
+    public void downloadArtworkToVault(PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable.");
+            return;
+        }
+        final String urlStr = call.getString("url", "");
+        final String fileNameRaw = call.getString("fileName", "");
+        if (!isTrustedArtworkUrl(urlStr)) {
+            call.reject("Blocked untrusted artwork URL.");
+            return;
+        }
+
+        final String safeName = sanitizeSegment(fileNameRaw, "poster.jpg");
+        artworkExecutor.execute(() -> {
+            try {
+                File artDir = resolveArtworkDir(ctx);
+                File target = new File(artDir, safeName);
+                if (target.exists() && target.isFile() && target.length() > 512L) {
+                    // Refresh mtime for LRU retention
+                    //noinspection ResultOfMethodCallIgnored
+                    target.setLastModified(System.currentTimeMillis());
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    res.put("cached", true);
+                    res.put("fileName", safeName);
+                    res.put("localPath", target.getAbsolutePath());
+                    res.put("bytes", target.length());
+                    call.resolve(res);
+                    return;
+                }
+
+                File tmp = new File(artDir, safeName + ".part");
+                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr.trim()).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(10_000);
+                conn.setReadTimeout(14_000);
+                conn.setRequestProperty("User-Agent", "RabbitTV-ArtworkCache");
+                conn.setRequestProperty("Accept", "image/webp,image/jpeg,image/png,*/*");
+
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    conn.disconnect();
+                    JSObject res = new JSObject();
+                    res.put("ok", false);
+                    res.put("status", code);
+                    call.resolve(res);
+                    return;
+                }
+
+                long loaded = 0L;
+                try (InputStream in = new BufferedInputStream(conn.getInputStream(), 8192);
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = in.read(buf)) != -1) {
+                        loaded += r;
+                        if (loaded > MAX_ARTWORK_FILE_BYTES) {
+                            throw new SecurityException("Artwork image exceeds 2 MB limit.");
+                        }
+                        out.write(buf, 0, r);
+                    }
+                    out.flush();
+                } finally {
+                    conn.disconnect();
+                }
+
+                if (loaded < 256L) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    JSObject res = new JSObject();
+                    res.put("ok", false);
+                    call.resolve(res);
+                    return;
+                }
+
+                if (target.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.delete();
+                }
+                if (!tmp.renameTo(target)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    JSObject res = new JSObject();
+                    res.put("ok", false);
+                    call.resolve(res);
+                    return;
+                }
+
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("cached", false);
+                res.put("fileName", safeName);
+                res.put("localPath", target.getAbsolutePath());
+                res.put("bytes", loaded);
+                call.resolve(res);
+            } catch (Exception e) {
+                JSObject res = new JSObject();
+                res.put("ok", false);
+                res.put("error", e.getMessage());
+                call.resolve(res);
+            }
+        });
+    }
+
+    /**
+     * Returns the directory path and all currently cached cover-art filenames so JS can
+     * resolve `Capacitor.convertFileSrc(artworkDir + "/" + fileName)` synchronously in 0ms!
+     */
+    @PluginMethod
+    public void listVaultArtwork(PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable.");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            JSArray filesArr = new JSArray();
+            long totalBytes = 0L;
+            File artDir = resolveArtworkDir(ctx);
+            try {
+                File[] list = artDir.listFiles();
+                if (list != null) {
+                    for (File f : list) {
+                        if (f != null && f.isFile() && f.length() > 256L &&
+                            !f.getName().endsWith(".part") && !".nomedia".equals(f.getName())) {
+                            filesArr.put(f.getName());
+                            totalBytes += f.length();
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            JSObject res = new JSObject();
+            res.put("artworkDir", artDir.getAbsolutePath());
+            res.put("files", filesArr);
+            res.put("count", filesArr.length());
+            res.put("totalKB", Math.round(totalBytes / 1024.0));
+            call.resolve(res);
+        });
+    }
+
     @PluginMethod
     public void pruneVaultCache(PluginCall call) {
         final Context ctx = getContext();
@@ -643,36 +859,35 @@ public class RabbitUpdaterPlugin extends Plugin {
             return;
         }
         final String folder = call.getString("folder", "tmdb_cache");
-        final long maxAgeMs = call.getInt("maxAgeHours", 24) * 3600L * 1000L;
-        final long maxBytes = call.getInt("maxMB", 20) * 1024L * 1024L;
+        final long maxAgeMs = call.getInt("maxAgeHours", 72) * 3600L * 1000L;
+        final long maxBytes = call.getInt("maxMB", 50) * 1024L * 1024L;
+        final boolean preferShared = Boolean.TRUE.equals(call.getBoolean("preferShared", false));
 
         ioExecutor.execute(() -> {
             int removed = 0;
             long remainingBytes = 0L;
             try {
-                File dir = resolveVaultFile(ctx, folder, "_probe", true).getParentFile();
-                if (dir != null && dir.exists() && dir.isDirectory()) {
-                    File[] files = dir.listFiles();
-                    if (files != null && files.length > 0) {
-                        long now = System.currentTimeMillis();
-                        Arrays.sort(files, Comparator.comparingLong(File::lastModified));
-                        long total = 0L;
-                        for (File f : files) {
-                            if (f.isFile()) total += f.length();
-                        }
-                        for (File f : files) {
-                            if (!f.isFile()) continue;
-                            boolean expired = maxAgeMs > 0 && (now - f.lastModified()) > maxAgeMs;
-                            if (expired || total > maxBytes) {
-                                long sz = f.length();
-                                if (f.delete()) {
-                                    total -= sz;
-                                    removed++;
-                                }
+                File dir = resolveVaultFile(ctx, folder, "_probe", preferShared).getParentFile();
+                List<File> allFiles = new ArrayList<>();
+                collectFilesRecursive(dir, allFiles);
+                if (!allFiles.isEmpty()) {
+                    long now = System.currentTimeMillis();
+                    allFiles.sort(Comparator.comparingLong(File::lastModified));
+                    long total = 0L;
+                    for (File f : allFiles) total += f.length();
+
+                    for (File f : allFiles) {
+                        if (PROTECTED_TMDB_INDEX_FILES.contains(f.getName())) continue;
+                        boolean expired = maxAgeMs > 0 && (now - f.lastModified()) > maxAgeMs;
+                        if (expired || total > maxBytes) {
+                            long sz = f.length();
+                            if (f.delete()) {
+                                total -= sz;
+                                removed++;
                             }
                         }
-                        remainingBytes = Math.max(0L, total);
                     }
+                    remainingBytes = Math.max(0L, total);
                 }
             } catch (Exception ignored) {}
 
@@ -693,18 +908,25 @@ public class RabbitUpdaterPlugin extends Plugin {
         ioExecutor.execute(() -> {
             long totalBytes = 0L;
             int fileCount = 0;
+            int artworkCount = 0;
             try {
-                File root = resolveVaultRoot(ctx, true);
-                for (String sub : ALLOWED_VAULT_FOLDERS) {
-                    File dir = new File(root, sub);
-                    if (dir.exists() && dir.isDirectory()) {
-                        File[] list = dir.listFiles();
-                        if (list != null) {
-                            for (File f : list) {
-                                if (f != null && f.isFile()) {
-                                    fileCount++;
-                                    totalBytes += f.length();
-                                }
+                Set<String> seenPaths = new HashSet<>();
+                File[] roots = new File[] {
+                    resolveVaultRoot(ctx, false),
+                    resolveVaultRoot(ctx, true)
+                };
+                for (File root : roots) {
+                    if (root == null || !root.exists()) continue;
+                    String rootPath = root.getAbsolutePath();
+                    if (!seenPaths.add(rootPath)) continue;
+                    for (String sub : ALLOWED_VAULT_FOLDERS) {
+                        List<File> files = new ArrayList<>();
+                        collectFilesRecursive(new File(root, sub), files);
+                        for (File f : files) {
+                            fileCount++;
+                            totalBytes += f.length();
+                            if (f.getParentFile() != null && "artwork".equals(f.getParentFile().getName())) {
+                                artworkCount++;
                             }
                         }
                     }
@@ -714,6 +936,7 @@ public class RabbitUpdaterPlugin extends Plugin {
             JSObject res = new JSObject();
             res.put("storageGranted", isStoragePermissionGranted(ctx));
             res.put("fileCount", fileCount);
+            res.put("artworkCount", artworkCount);
             res.put("totalBytes", totalBytes);
             res.put("totalKB", Math.round(totalBytes / 1024.0));
             call.resolve(res);
@@ -773,7 +996,7 @@ public class RabbitUpdaterPlugin extends Plugin {
                 model,
                 hardware,
                 board
-            ).replaceAll("\s+", " ").trim();
+            ).replaceAll("\\s+", " ").trim();
 
             JSObject res = new JSObject();
             res.put("androidIdHash", androidIdHash);
