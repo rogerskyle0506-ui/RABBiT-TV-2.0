@@ -123,8 +123,19 @@ interface ActivationRequestRecord {
   messages?: ActivationChatMessage[];
 }
 
+const DURABLE_ACCOUNT_ID_KEY = "rabtv_account_id_v1";
+const ADMIN_DURABLE_ACCOUNT_ID = "acct_admin_rabbit";
+let androidTrialClaimInFlight: Promise<{
+  allowed: boolean;
+  serverNowMs?: number;
+  recoveredAccountId?: string;
+  errorMsg?: string;
+}> | null = null;
+
 interface TrialRegistryEntry {
   recordId?: string;
+  scope?: "android" | "web";
+  accountId?: string;
   hwFingerprint: string;
   androidIdHash?: string;
   deviceId: string;
@@ -547,6 +558,20 @@ async function patchGistFiles(
  * Fail-closed hardened 7-Day Trial validator & remote registry writer.
  * Blocks reinstall / clear-data / clock-rollback / multi-account-same-device bypasses.
  */
+/**
+ * Android Trial Eligibility Rule (`scope: "android"`):
+ *  - 1 Android 7-day trial per physical Android device (`androidIdHash` /
+ *    `hwFingerprint` / `deviceId`). Never keyed on mutable display names.
+ *  - Fails CLOSED when network, `trial_devices.json`, or `admin_config.json`
+ *    is unavailable or malformed (never treats an error as "new trial allowed").
+ *  - Serialized & idempotent via `androidTrialClaimInFlight` + `runSerializedGistTransaction`.
+ *  - Strictly scoped to Android (`scope: "android"`) so an Android trial NEVER
+ *    invalidates a Web license and vice-versa.
+ *  - Reinstalling during an active, non-revoked Android trial recovers the
+ *    ORIGINAL `startedAt` timestamp (no 7-day reset!). Expired or revoked stays blocked.
+ *  - Limitation: Within this client-only Gist architecture, determined tampering
+ *    with OS identifiers cannot be 100% prevented until the planned server migration.
+ */
 async function verifyAndClaimHardenedTrial(
   name: string,
   age: number,
@@ -555,22 +580,30 @@ async function verifyAndClaimHardenedTrial(
 ): Promise<{
   allowed: boolean;
   serverNowMs?: number;
+  recoveredAccountId?: string;
   errorMsg?: string;
 }> {
-  // 1. Check all local vaults (localStorage + IndexedDB)
-  const localUsed =
-    localStorage.getItem(TRIAL_USED_LOCAL_KEY) === "true" ||
-    localStorage.getItem(TRIAL_FP_LOCAL_KEY) === hwFingerprint;
-  const idbUsed = (await idbGet(TRIAL_USED_LOCAL_KEY)) === "true";
-  if (localUsed || idbUsed) {
-    return {
-      allowed: false,
-      errorMsg:
-        "⚠️ A 7-day free trial has already been used on this device and cannot be reset or reclaimed.",
-    };
-  }
+  if (androidTrialClaimInFlight) return androidTrialClaimInFlight;
+  androidTrialClaimInFlight = runSerializedGistTransaction(() =>
+    verifyAndClaimHardenedTrialInternal(name, age, deviceId, hwFingerprint)
+  ).finally(() => {
+    androidTrialClaimInFlight = null;
+  });
+  return androidTrialClaimInFlight;
+}
 
-  // 2. Require online verification (fail-closed — Airplane Mode cannot bypass trial checks)
+async function verifyAndClaimHardenedTrialInternal(
+  name: string,
+  age: number,
+  deviceId: string,
+  hwFingerprint: string
+): Promise<{
+  allowed: boolean;
+  serverNowMs?: number;
+  recoveredAccountId?: string;
+  errorMsg?: string;
+}> {
+  // 1. Require online verification (fail-closed — Airplane Mode cannot bypass trial checks)
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     return {
       allowed: false,
@@ -589,7 +622,7 @@ async function verifyAndClaimHardenedTrial(
       };
     }
 
-    // 3. Anti-clock-tampering check (> 15 min drift from GitHub server clock blocks bypass)
+    // 2. Anti-clock-tampering check (> 15 min drift from GitHub server clock blocks bypass)
     const clockDriftMs = Math.abs(Date.now() - bundle.serverTimeMs);
     if (clockDriftMs > 15 * 60 * 1000) {
       return {
@@ -599,9 +632,9 @@ async function verifyAndClaimHardenedTrial(
       };
     }
 
-    // 4. Remote admin pause switch (`admin_config.json`)
+    // 3. Remote admin pause switch (`admin_config.json`) — fail-closed if malformed
     const rawConfig = bundle.files["admin_config.json"]?.content;
-    if (rawConfig) {
+    if (rawConfig && rawConfig.trim()) {
       try {
         const cfg = JSON.parse(rawConfig);
         if (cfg && cfg.allowTrials === false) {
@@ -612,74 +645,135 @@ async function verifyAndClaimHardenedTrial(
           };
         }
       } catch {
-        // ignore malformed config
+        return {
+          allowed: false,
+          errorMsg:
+            "⚠️ Could not verify trial availability right now. Please retry in a moment.",
+        };
       }
     }
 
-    // 5. Remote device & identity trial registry (`trial_devices.json`)
-    const profileHash = (
-      await sha256Hex(`${name.trim().toLowerCase()}::${age}`)
-    ).slice(0, 24);
-
+    // 4. Fail-closed read of `trial_devices.json` (malformed JSON NEVER resets to empty!)
     let registry: TrialRegistryEntry[] = [];
     const rawRegistry = bundle.files["trial_devices.json"]?.content;
-    if (rawRegistry) {
+    if (rawRegistry && rawRegistry.trim()) {
       try {
         const parsed = JSON.parse(rawRegistry);
-        if (Array.isArray(parsed)) registry = parsed;
+        if (!Array.isArray(parsed)) {
+          return {
+            allowed: false,
+            errorMsg:
+              "⚠️ Trial eligibility registry is temporarily unreadable. Please retry in a moment.",
+          };
+        }
+        registry = parsed;
       } catch {
-        registry = [];
+        return {
+          allowed: false,
+          errorMsg:
+            "⚠️ Trial eligibility registry could not be verified. Please retry in a moment.",
+        };
       }
     }
 
     const hwProfile = await collectFullDeviceHardwareProfile();
     const androidIdHash = hwProfile.androidIdHash || "";
 
-    const existing = registry.find((entry: any) => {
+    // Match Android-scoped trial claims by hardware/device signals only (NEVER mutable display name!)
+    const existing: any = registry.find((entry: any) => {
       if (!entry) return false;
       if (typeof entry === "string") {
-        return entry === deviceId || entry === hwFingerprint || (androidIdHash && entry === androidIdHash);
+        return (
+          entry === deviceId ||
+          entry === hwFingerprint ||
+          (androidIdHash && entry === androidIdHash)
+        );
       }
+      const eScope = String(entry.scope || "").toLowerCase();
+      const eSrc = String(entry.source || "").toLowerCase();
+      // Do NOT let a Web-only trial record cross-block an Android APK trial
+      if (eScope === "web" || eSrc === "web_trial") return false;
+
       const eAid = String(entry.androidIdHash || entry.deviceProfile?.androidIdHash || "").trim();
       const eFp = String(entry.hwFingerprint || entry.fingerprint || entry.fpHash || "").trim();
       const eDev = String(entry.deviceId || entry.device_id || "").trim();
-      const eProf = String(entry.profileHash || "").trim();
       return (
         (androidIdHash && eAid && eAid === androidIdHash) ||
         (eFp && eFp === hwFingerprint) ||
-        (eDev && eDev === deviceId) ||
-        (eProf && eProf === profileHash)
+        (eDev && eDev === deviceId)
       );
     });
 
     if (existing) {
-      // Mirror lock locally so repeated attempts fail instantly
+      // Mirror lock locally so repeated attempts stay consistent
       localStorage.setItem(TRIAL_USED_LOCAL_KEY, "true");
       localStorage.setItem(TRIAL_FP_LOCAL_KEY, hwFingerprint);
       void idbSet(TRIAL_USED_LOCAL_KEY, "true");
       void idbSet(TRIAL_FP_LOCAL_KEY, hwFingerprint);
 
+      const isObj = typeof existing === "object" && existing !== null;
+      const isRevoked = isObj && Boolean(existing.revoked);
+      const origStartMs = isObj
+        ? Number(existing.startedAt) ||
+          Date.parse(String(existing.claimedAt || existing.claimedIso || "")) ||
+          0
+        : 0;
+      const origExpMs = isObj
+        ? Number(existing.expiresAt) ||
+          Date.parse(String(existing.expiresAt || "")) ||
+          (origStartMs ? origStartMs + TRIAL_DURATION_MS : 0)
+        : 0;
+
+      // Legitimate reinstall recovery: if original Android trial is STILL active & not revoked,
+      // recover ORIGINAL start timestamp & accountId WITHOUT resetting the 7-day clock!
+      if (!isRevoked && origStartMs > 0 && origExpMs > bundle.serverTimeMs) {
+        return {
+          allowed: true,
+          serverNowMs: origStartMs,
+          recoveredAccountId:
+            (isObj && typeof existing.accountId === "string" && existing.accountId) ||
+            (isObj && existing.recordId ? `acct_apk_${existing.recordId}` : undefined),
+        };
+      }
+
       return {
         allowed: false,
-        errorMsg:
-          "⚠️ This device or profile already redeemed its one-time 7-day trial. Reinstalling does not reset trials — request a lifetime key below.",
+        errorMsg: isRevoked
+          ? "⚠️ This device's trial was revoked by an administrator. Request a lifetime key below."
+          : "⚠️ This device already redeemed its one-time 7-day trial. Reinstalling does not reset trials — request a lifetime key below.",
       };
     }
 
-    // 6. Register full device hardware telemetry remotely BEFORE unlocking locally (must confirm PATCH succeeded)
+    // Secondary local tamper lock (only blocks if no active remote trial was recovered above)
+    const localUsed =
+      localStorage.getItem(TRIAL_USED_LOCAL_KEY) === "true" ||
+      localStorage.getItem(TRIAL_FP_LOCAL_KEY) === hwFingerprint;
+    const idbUsed = (await idbGet(TRIAL_USED_LOCAL_KEY)) === "true";
+    if (localUsed || idbUsed) {
+      return {
+        allowed: false,
+        errorMsg:
+          "⚠️ A 7-day free trial has already been used on this device and cannot be reset or reclaimed.",
+      };
+    }
+
+    // 5. Register full device hardware telemetry remotely BEFORE unlocking locally (serialized PATCH)
+    const recordId = generateSecureId("trl", 5);
+    const accountId = `acct_apk_${recordId}`;
     const claimedIso = new Date(bundle.serverTimeMs).toISOString();
     const entry: TrialRegistryEntry = {
-      recordId: generateSecureId("trl", 5),
+      recordId,
+      scope: "android",
+      accountId,
       hwFingerprint,
       androidIdHash: androidIdHash || undefined,
       deviceId,
-      profileHash,
       name,
       age,
       deviceSignature: hwProfile.signature,
       deviceProfile: hwProfile,
       appVersion: APP_VERSION,
-      source: hwProfile.source,
+      source: hwProfile.source || "android_trial",
       startedAt: bundle.serverTimeMs,
       expiresAt: bundle.serverTimeMs + TRIAL_DURATION_MS,
       claimedAt: claimedIso,
@@ -687,7 +781,7 @@ async function verifyAndClaimHardenedTrial(
       lastSeenAt: claimedIso,
     };
     const nextRegistry = [entry, ...registry].slice(0, 1500);
-    const saved = await patchGistFiles({
+    const saved = await patchGistFilesSerialized({
       "trial_devices.json": {
         content: JSON.stringify(nextRegistry, null, 2),
       },
@@ -701,7 +795,11 @@ async function verifyAndClaimHardenedTrial(
       };
     }
 
-    return { allowed: true, serverNowMs: bundle.serverTimeMs };
+    return {
+      allowed: true,
+      serverNowMs: bundle.serverTimeMs,
+      recoveredAccountId: accountId,
+    };
   } catch (err) {
     console.error("Hardened trial check failed:", err);
     return {
@@ -2520,7 +2618,11 @@ export function ActivationModal({
     ageLockCode: string,
     accessStatus: "permanent" | "trial",
     trialStartMs?: number,
-    options?: { admin?: boolean; forceTheme?: AppTheme; forceSize?: CardSize }
+    options?: {
+      admin?: boolean;
+      durableAccountId?: string;
+      preserveExistingPrefs?: boolean;
+    }
   ) => {
     const devId = deviceId || getOrCreateDeviceId();
     const fp = hwFingerprint || (await computeHardwareFingerprint());
@@ -2571,20 +2673,31 @@ export function ActivationModal({
 
     if (options?.admin) {
       localStorage.setItem("rabtv_is_admin", "true");
+      localStorage.setItem(DURABLE_ACCOUNT_ID_KEY, ADMIN_DURABLE_ACCOUNT_ID);
     } else {
       localStorage.removeItem("rabtv_is_admin");
+      if (options?.durableAccountId) {
+        localStorage.setItem(DURABLE_ACCOUNT_ID_KEY, options.durableAccountId);
+      }
     }
 
-    const themeToUse = options?.forceTheme ?? appTheme;
-    const sizeToUse = options?.forceSize ?? cardSize;
-
-    saveCardSize(sizeToUse);
-    saveStreamQuality(selectedQuality);
-    saveTheme(themeToUse);
-    setHelpfulMouse(helpfulMouse);
-
-    saveUserAge(parsedAge);
-    localStorage.setItem("rabtv_profile_name", finalName);
+    // For Admin re-login (or returning account recovery), NEVER overwrite saved theme,
+    // display size, age, avatar, or profile preferences with hard-coded defaults!
+    if (options?.preserveExistingPrefs) {
+      if (!localStorage.getItem("rabtv_profile_name")) {
+        localStorage.setItem("rabtv_profile_name", finalName);
+      }
+      if (!localStorage.getItem("rabtv_user_age")) {
+        saveUserAge(parsedAge);
+      }
+    } else {
+      saveCardSize(cardSize);
+      saveStreamQuality(selectedQuality);
+      saveTheme(appTheme);
+      setHelpfulMouse(helpfulMouse);
+      saveUserAge(parsedAge);
+      localStorage.setItem("rabtv_profile_name", finalName);
+    }
     applyAllSettingsToDocument();
 
     setPasscodeError(false);
@@ -2661,8 +2774,8 @@ export function ActivationModal({
           undefined,
           {
             admin: true,
-            forceTheme: "red",
-            forceSize: "small",
+            durableAccountId: ADMIN_DURABLE_ACCOUNT_ID,
+            preserveExistingPrefs: true,
           }
         );
         return;
@@ -2695,7 +2808,13 @@ export function ActivationModal({
           parsedAge,
           ageLock,
           "trial",
-          trialResult.serverNowMs || Date.now()
+          trialResult.serverNowMs || Date.now(),
+          {
+            durableAccountId: trialResult.recoveredAccountId,
+            preserveExistingPrefs: Boolean(
+              trialResult.recoveredAccountId && localStorage.getItem("rabtv_profile_name")
+            ),
+          }
         );
         return;
       }
@@ -2710,11 +2829,18 @@ export function ActivationModal({
       );
       if (verification.valid) {
         sendPermanentActivationAlert(cleanName);
+        const keyAcctHash = (
+          await sha256Hex(`key:${enteredCode.trim().toUpperCase()}`)
+        ).slice(0, 16);
         await applySelectedPreferences(
           cleanName,
           parsedAge,
           ageLock,
-          "permanent"
+          "permanent",
+          undefined,
+          {
+            durableAccountId: `acct_key_${keyAcctHash}`,
+          }
         );
         return;
       }
