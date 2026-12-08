@@ -90,7 +90,9 @@ export type ClearHistoryScope =
 const WATCH_HISTORY_KEY = "rabtv_watch_history";
 const DISLIKED_TITLES_KEY = "rabbit_tv_disliked_titles";
 const RECENT_LIVE_CHANNELS_KEY = "rabtv_recent_live_channels";
+export const WATCH_HISTORY_TOMBSTONES_KEY = "rabtv_watch_history_tombstones_v1";
 const MAX_DISLIKED_ITEMS = 150;
+const MAX_TOMBSTONE_ENTRIES = 300;
 
 const TMDB_GENRE_NAMES: Record<number, string> = {
   28: "Action",
@@ -123,11 +125,40 @@ let watchHistoryMapCache: Record<string, ShowWatchHistory> | null = null;
 let dislikedCache: DislikedTitle[] | null = null;
 let recentLiveCache: RecentLiveChannel[] | null = null;
 
-function invalidateCaches() {
+export function invalidateWatchHistoryCaches(): void {
   rawHistoryCache = null;
   watchHistoryMapCache = null;
   dislikedCache = null;
   recentLiveCache = null;
+}
+
+function invalidateCaches() {
+  invalidateWatchHistoryCaches();
+}
+
+function recordWatchHistoryTombstones(ids: string[], ts = Date.now()): void {
+  if (typeof window === "undefined" || ids.length === 0) return;
+  try {
+    const raw = localStorage.getItem(WATCH_HISTORY_TOMBSTONES_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const map: Record<string, number> =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    for (const id of ids) {
+      if (id) map[id] = ts;
+    }
+    const entries = Object.entries(map);
+    const trimmed =
+      entries.length > MAX_TOMBSTONE_ENTRIES
+        ? Object.fromEntries(
+            entries
+              .sort((a, b) => Number(b[1]) - Number(a[1]))
+              .slice(0, MAX_TOMBSTONE_ENTRIES)
+          )
+        : map;
+    localStorage.setItem(WATCH_HISTORY_TOMBSTONES_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 if (typeof window !== "undefined") {
@@ -141,6 +172,10 @@ if (typeof window !== "undefined") {
       invalidateCaches();
     }
   });
+  // Same-tab cloud sync / profile switch cache invalidation so restored history renders immediately
+  window.addEventListener("rabtv_watch_history_updated", invalidateCaches);
+  window.addEventListener("rabtv_cloud_sync_updated", invalidateCaches);
+  window.addEventListener("rabtv_profiles_updated", invalidateCaches);
 }
 
 function cleanMediaId(raw: string | number | undefined): string {
@@ -654,11 +689,20 @@ export function markEntireShowCompleted(
 export function removeFromWatchHistory(id: string): void {
   if (typeof window === "undefined") return;
   const cleanTarget = cleanMediaId(id);
-  const history = getRawWatchHistory().filter(
-    (h) =>
-      String(h.id) !== String(id) &&
-      cleanMediaId(h.mediaId ?? h.id) !== cleanTarget
-  );
+  const current = getRawWatchHistory();
+  const removedKeys: string[] = [];
+  const history = current.filter((h) => {
+    const isMatch =
+      String(h.id) === String(id) ||
+      cleanMediaId(h.mediaId ?? h.id) === cleanTarget;
+    if (isMatch) {
+      removedKeys.push(`wh:${cleanMediaId(h.mediaId ?? h.id)}`);
+      removedKeys.push(`wh_id:${String(h.id)}`);
+    }
+    return !isMatch;
+  });
+  if (cleanTarget) removedKeys.push(`wh:${cleanTarget}`);
+  recordWatchHistoryTombstones(removedKeys);
   safeWriteJson(WATCH_HISTORY_KEY, history.slice(0, getHistoryCap()));
   invalidateCaches();
   window.dispatchEvent(new Event("rabtv_watch_history_updated"));
@@ -799,6 +843,7 @@ export function removeDislikedTitle(id: number | string): void {
   if (typeof window === "undefined") return;
   try {
     const cleanId = cleanMediaId(id);
+    if (cleanId) recordWatchHistoryTombstones([`disliked:${cleanId}`]);
     const disliked = getDislikedTitles().filter(
       (item) => cleanMediaId(item.id) !== cleanId
     );
@@ -869,6 +914,7 @@ export function logLiveChannelWatch(channel: {
 export function removeRecentLiveChannel(channelId: string) {
   if (typeof window === "undefined") return;
   try {
+    if (channelId) recordWatchHistoryTombstones([`live:${channelId}`]);
     const currentList = getRecentLiveChannels();
     const updated = currentList.filter((c) => c.channelId !== channelId);
     safeWriteJson(RECENT_LIVE_CHANNELS_KEY, updated);
@@ -944,22 +990,39 @@ export function getWatchActivityStats(): WatchActivityStats {
 
 export function clearWatchHistoryScope(scope: ClearHistoryScope): void {
   if (typeof window === "undefined") return;
+  const now = Date.now();
+  const tombstones: string[] = [];
 
   if (scope === "all" || scope === "media") {
+    for (const h of getRawWatchHistory()) {
+      tombstones.push(`wh:${cleanMediaId(h.mediaId ?? h.id)}`);
+    }
     localStorage.removeItem(WATCH_HISTORY_KEY);
   } else if (scope === "completed") {
-    const remaining = getRawWatchHistory().filter(
-      (h) => !h.confirmedCompleted && (h.progressPercent ?? 0) < 100
-    );
+    const remaining = getRawWatchHistory().filter((h) => {
+      const done = Boolean(h.confirmedCompleted) || (h.progressPercent ?? 0) >= 100;
+      if (done) tombstones.push(`wh:${cleanMediaId(h.mediaId ?? h.id)}`);
+      return !done;
+    });
     safeWriteJson(WATCH_HISTORY_KEY, remaining);
   }
 
   if (scope === "all" || scope === "live") {
+    for (const c of getRecentLiveChannels()) {
+      tombstones.push(`live:${c.channelId}`);
+    }
     localStorage.removeItem(RECENT_LIVE_CHANNELS_KEY);
   }
 
   if (scope === "all" || scope === "disliked") {
+    for (const d of getDislikedTitles()) {
+      tombstones.push(`disliked:${cleanMediaId(d.id)}`);
+    }
     localStorage.removeItem(DISLIKED_TITLES_KEY);
+  }
+
+  if (tombstones.length > 0) {
+    recordWatchHistoryTombstones(tombstones, now);
   }
 
   invalidateCaches();
