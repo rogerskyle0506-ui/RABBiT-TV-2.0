@@ -24,10 +24,13 @@ import {
 import {
   readTmdbCatalogCache,
   saveTmdbCatalogCache,
+  getCachedArtworkSrcSync,
+  queueArtworkBatch,
 } from "./device-vault";
 import {
   getCachedTmdbCatalogSnapshot,
   syncTmdbCatalogToDevice,
+  indexMediaItemsToDevice,
 } from "./tmdb-catalog-sync";
 import {
   getActiveRegionProfile,
@@ -569,12 +572,19 @@ async function tryServeFromDeviceSnapshot(params: {
         }))
       : matchedItems;
 
+  const sliceRaw = adjustedItems.slice(0, ITEMS_PER_PAGE);
+  queueArtworkBatch(sliceRaw.map((it) => it.image), 18, false);
+  const pageItems = sliceRaw.map((it) => ({
+    ...it,
+    image: getCachedArtworkSrcSync(it.image) || it.image,
+  }));
+
   return {
     source:
       snap.source === "shared_snapshot"
         ? "Device Snapshot (0 TMDB Calls)"
         : "Device Disk Cache",
-    items: adjustedItems.slice(0, ITEMS_PER_PAGE),
+    items: pageItems,
     fetchedAt: new Date(snap.generatedAt || Date.now()).toISOString(),
     message: `Loaded ${adjustedItems.length} titles from saved device catalog.`,
     page,
@@ -976,7 +986,17 @@ export async function scrapeCategoryContent(
 
     const startIndex = (page - 1) * ITEMS_PER_PAGE;
     const endIndex = startIndex + ITEMS_PER_PAGE;
-    const pageSlice = catalogItems.slice(startIndex, endIndex);
+    const rawPageSlice = catalogItems.slice(startIndex, endIndex);
+    // Passively index every viewed page into `tmdb_cache/catalog_index.json` + download cover art
+    void indexMediaItemsToDevice(rawPageSlice, {
+      queueArtwork: true,
+      maxArtwork: 20,
+      priorityArtwork: false,
+    });
+    const pageSlice = rawPageSlice.map((it) => ({
+      ...it,
+      image: getCachedArtworkSrcSync(it.image) || it.image,
+    }));
 
     const totalPages = Math.max(
       1,
