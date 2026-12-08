@@ -43,6 +43,11 @@ import {
   type ClearHistoryScope,
 } from "@/lib/watch-history";
 import { AppWallpaper } from "@/components/AppWallpaper";
+import {
+  getCachedArtworkSrcSync,
+  queueArtworkDownload,
+  evictBrokenLocalArtwork,
+} from "@/lib/device-vault";
 import { buildStreamStatusKey, fetchStreamStatusMap } from "@/lib/stream-status";
 import { CoverArtStatusTint } from "@/components/StreamStatusOverlay";
 import { bgAudio } from "@/lib/background-audio";
@@ -662,7 +667,7 @@ function getWatchHistoryThemeTokens(theme: AppTheme): WatchHistoryThemeTokens {
   }
 }
 
-function resolvePosterSrc(
+function resolveRemotePosterUrl(
   path: string | null | undefined,
   width: "w342" | "w500"
 ): string | null {
@@ -673,6 +678,18 @@ function resolvePosterSrc(
       : path;
   }
   return `https://image.tmdb.org/t/p/${width}${path}`;
+}
+
+function resolvePosterSrc(
+  path: string | null | undefined,
+  width: "w342" | "w500"
+): string | null {
+  const remote = resolveRemotePosterUrl(path, width);
+  if (!remote) return null;
+  const cached = getCachedArtworkSrcSync(remote);
+  if (cached && cached !== remote) return cached;
+  queueArtworkDownload(remote, false);
+  return remote;
 }
 
 function formatWatchedAgo(timestamp: number, clockFormat: "12h" | "24h"): string {
@@ -2152,6 +2169,13 @@ const MovieCard = React.memo(function MovieCard({
               src={posterUrl}
               alt={movie.title}
               loading="lazy"
+              onError={(e) => {
+                const fallback = resolveRemotePosterUrl(movie.posterPath, posterWidth);
+                if (fallback && e.currentTarget.src !== fallback) {
+                  evictBrokenLocalArtwork(fallback);
+                  e.currentTarget.src = fallback;
+                }
+              }}
               decoding="async"
               className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-500 group-hover:scale-105"
             />
@@ -2351,6 +2375,13 @@ const TvShowCard = React.memo(function TvShowCard({
               src={posterUrl}
               alt={show.title}
               loading="lazy"
+              onError={(e) => {
+                const fallback = resolveRemotePosterUrl(show.posterPath, posterWidth);
+                if (fallback && e.currentTarget.src !== fallback) {
+                  evictBrokenLocalArtwork(fallback);
+                  e.currentTarget.src = fallback;
+                }
+              }}
               decoding="async"
               className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-500 group-hover:scale-105"
             />
