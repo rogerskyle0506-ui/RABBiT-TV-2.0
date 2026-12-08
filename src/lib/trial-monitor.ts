@@ -103,6 +103,8 @@ export type TrialLifecycleStatus =
 
 export interface NormalizedTrialRecord {
   recordId: string;
+  scope?: "web" | "android";
+  accountId?: string;
   rawIndex: number;
   isLegacyFormat: boolean;
   name: string;
@@ -631,8 +633,24 @@ function normalizeRawTrialEntry(
     status = "expired";
   }
 
+  const rawSrc = typeof raw === "object" && raw !== null ? String(raw.source || "").toLowerCase() : "";
+  const inferredScope: "web" | "android" =
+    typeof raw === "object" && raw !== null && raw.scope === "web"
+      ? "web"
+      : typeof raw === "object" && raw !== null && raw.scope === "android"
+        ? "android"
+        : rawSrc === "web_trial" || appVersion.toLowerCase() === "web" || deviceId.startsWith("web_")
+          ? "web"
+          : "android";
+  const accountId =
+    typeof raw === "object" && raw !== null && typeof raw.accountId === "string"
+      ? sanitizeChatText(raw.accountId, 48)
+      : undefined;
+
   return {
     recordId,
+    scope: inferredScope,
+    accountId: accountId || undefined,
     rawIndex: index,
     isLegacyFormat,
     name,
@@ -1038,6 +1056,10 @@ export async function syncActiveTrialTelemetry(): Promise<{
     return { revoked: false, synced: false };
   }
   const accessStatus = localStorage.getItem("rabtv_access_status");
+  // Lifetime / permanent access can NEVER be downgraded by stale trial telemetry
+  if (accessStatus === "permanent") {
+    return { revoked: false, synced: false };
+  }
   const hasTrialStart = Number(localStorage.getItem("rabtv_trial_start_timestamp") || 0) > 0;
   if (accessStatus !== "trial" && !(accessStatus === "expired" && hasTrialStart)) {
     return { revoked: false, synced: false };
@@ -1071,6 +1093,10 @@ export async function syncActiveTrialTelemetry(): Promise<{
           return entry === deviceId || (hwFingerprint && entry === hwFingerprint);
         }
         if (entry && typeof entry === "object") {
+          // Android telemetry strictly matches Android-scoped records (never alters Web trials)
+          const eScope = String(entry.scope || "").toLowerCase();
+          const eSrc = String(entry.source || "").toLowerCase();
+          if (eScope === "web" || eSrc === "web_trial") return false;
           const eDev = String(entry.deviceId || entry.device_id || "").trim();
           const eAid = String(entry.androidIdHash || entry.deviceProfile?.androidIdHash || "").trim();
           const eFp = String(
@@ -1087,6 +1113,12 @@ export async function syncActiveTrialTelemetry(): Promise<{
 
       if (matchIdx !== -1) {
         const prev = list[matchIdx];
+        if (typeof prev === "object" && prev !== null && prev.upgradedKey) {
+          localStorage.setItem("rabtv_access_status", "permanent");
+          localStorage.removeItem("rabtv_trial_start_timestamp");
+          window.dispatchEvent(new Event("rabtv_settings_updated"));
+          return { revoked: false, synced: true };
+        }
         if (typeof prev === "object" && prev !== null && prev.revoked === true) {
           localStorage.setItem("rabtv_access_status", "expired");
           window.dispatchEvent(new Event(TRIAL_REVOKED_EVENT));
@@ -1126,6 +1158,8 @@ export async function syncActiveTrialTelemetry(): Promise<{
         list[matchIdx] = {
           ...prevObj,
           recordId: prevObj.recordId || generateSecureId("trl", 5),
+          scope: "android",
+          accountId: prevObj.accountId || localStorage.getItem("rabtv_account_id_v1") || undefined,
           name: profileName || prevObj.name,
           age: age || prevObj.age || 0,
           deviceId,
