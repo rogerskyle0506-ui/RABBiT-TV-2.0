@@ -242,8 +242,11 @@ export function WebAuthGate({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [suggestSignInUser, setSuggestSignInUser] = useState<string | null>(null);
+  const [suggestedUsernames, setSuggestedUsernames] = useState<string[]>([]);
   const [pwPreview, setPwPreview] = useState("");
   const [expiredTrialUsername, setExpiredTrialUsername] = useState<string>("");
+  const pendingLoginUsernameRef = useRef<string | null>(null);
 
   // Live theme customization right on the web gate & dock
   const [activeTheme, setActiveTheme] = useState<AppTheme>(() => getSavedTheme());
@@ -301,6 +304,21 @@ export function WebAuthGate({
   useEffect(() => {
     onAuthChange?.(!enforced || (verified && !checking));
   }, [enforced, verified, checking, onAuthChange]);
+
+  // Apply prefilled username safely after React mounts the Sign In input branch
+  useEffect(() => {
+    if (mode !== "login" || pendingLoginUsernameRef.current === null) return;
+    const targetUser = pendingLoginUsernameRef.current;
+    pendingLoginUsernameRef.current = null;
+    if (userRef.current) {
+      userRef.current.value = targetUser;
+    }
+    if (targetUser && passRef.current) {
+      passRef.current.focus();
+    } else if (userRef.current) {
+      userRef.current.focus();
+    }
+  }, [mode]);
 
   // Inject mobile web-app meta tags + capture PWA beforeinstallprompt + resolve Latest APK
   useEffect(() => {
@@ -1002,6 +1020,8 @@ export function WebAuthGate({
     if (submitting) return;
     setErrorMsg(null);
     setErrorCode(null);
+    setSuggestSignInUser(null);
+    setSuggestedUsernames([]);
 
     const username = (userRef.current?.value || "").trim();
     const password = passRef.current?.value || "";
@@ -1062,6 +1082,14 @@ export function WebAuthGate({
       if (!res.ok) {
         setErrorCode(res.code || "AUTH_ERROR");
         setErrorMsg(res.error || "Authentication failed.");
+        setSuggestSignInUser(
+          res.suggestSignIn ? (res.username || username || "") : null
+        );
+        setSuggestedUsernames(
+          Array.isArray(res.suggestedUsernames)
+            ? res.suggestedUsernames.slice(0, 3)
+            : []
+        );
         if (res.code === "TRIAL_EXPIRED" && (res.username || username)) {
           setExpiredTrialUsername(res.username || username);
         }
@@ -1398,6 +1426,8 @@ export function WebAuthGate({
                   setMode("login");
                   setErrorMsg(null);
                   setErrorCode(null);
+                  setSuggestSignInUser(null);
+                  setSuggestedUsernames([]);
                 }}
                 className={`h-11 rounded-2xl text-[11px] sm:text-xs font-black transition cursor-pointer border px-1.5 ${
                   mode === "login"
@@ -1413,6 +1443,8 @@ export function WebAuthGate({
                   setMode("trial");
                   setErrorMsg(null);
                   setErrorCode(null);
+                  setSuggestSignInUser(null);
+                  setSuggestedUsernames([]);
                 }}
                 className={`h-11 rounded-2xl text-[11px] sm:text-xs font-black transition cursor-pointer border px-1.5 ${
                   mode === "trial"
@@ -1428,6 +1460,8 @@ export function WebAuthGate({
                   setMode("register");
                   setErrorMsg(null);
                   setErrorCode(null);
+                  setSuggestSignInUser(null);
+                  setSuggestedUsernames([]);
                 }}
                 className={`h-11 rounded-2xl text-[11px] sm:text-xs font-black transition cursor-pointer border px-1.5 ${
                   mode === "register"
@@ -1439,20 +1473,81 @@ export function WebAuthGate({
               </button>
             </div>
 
-            {/* Error Banner (+ Automatic In-Place Upgrade Box if Trial Expired!) */}
+            {/* Error Banner (+ 1-Tap Sign-In Recovery, 3 Available Similar Usernames & Trial Upgrade!) */}
             {errorMsg && (
               <div
                 role="alert"
-                className="rounded-2xl border-2 border-red-400/75 bg-red-950/90 px-3.5 py-3 text-xs font-bold text-red-100 leading-relaxed space-y-2"
+                className="rounded-2xl border-2 border-red-400/75 bg-red-950/90 px-3.5 py-3 text-xs font-bold text-red-100 leading-relaxed space-y-2.5"
               >
                 <p>
                   {errorCode === "DEVICE_BOUND_ELSEWHERE"
                     ? "🔒 Device Lock Active"
                     : errorCode === "TRIAL_EXPIRED"
                       ? "⏳ 7-Day Trial Ended"
-                      : "⚠️ Access Denied"}
+                      : errorCode === "USERNAME_TAKEN"
+                        ? "👤 Username Already Taken"
+                        : errorCode === "RESERVED_USERNAME"
+                          ? "🛡️ Reserved Username"
+                          : errorCode === "KEY_ALREADY_REGISTERED" ||
+                              errorCode === "ACCOUNT_ALREADY_LIFETIME" ||
+                              errorCode === "TRIAL_ALREADY_ACTIVE"
+                            ? "🔑 Existing Account Found"
+                            : "⚠️ Access Denied"}
                 </p>
                 <p className="font-semibold text-white/95">{errorMsg}</p>
+
+                {suggestSignInUser !== null && mode !== "login" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prefill = suggestSignInUser || (userRef.current?.value || "").trim();
+                      pendingLoginUsernameRef.current = prefill;
+                      setErrorMsg(null);
+                      setErrorCode(null);
+                      setSuggestSignInUser(null);
+                      setSuggestedUsernames([]);
+                      setMode("login");
+                    }}
+                    className="w-full h-10 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:brightness-110 text-xs font-black text-white shadow-lg cursor-pointer transition active:scale-[0.98]"
+                  >
+                    {suggestSignInUser
+                      ? `🔑 Sign In as "${suggestSignInUser}" Instead`
+                      : "🔑 Switch to Sign In"}
+                  </button>
+                )}
+
+                {suggestedUsernames.length > 0 && mode !== "login" && (
+                  <div className="pt-2 border-t border-white/15 space-y-1.5">
+                    <p className="text-[10.5px] font-extrabold uppercase tracking-wider text-amber-200">
+                      ✨ Available similar usernames (tap to use):
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {suggestedUsernames.map((cand) => (
+                        <button
+                          key={cand}
+                          type="button"
+                          onClick={() => {
+                            if (userRef.current) {
+                              userRef.current.value = cand;
+                            }
+                            setErrorMsg(null);
+                            setErrorCode(null);
+                            setSuggestSignInUser(null);
+                            setSuggestedUsernames([]);
+                            flashDockToast(`✓ Username set to "${cand}" — tap submit to continue!`);
+                            if (passRef.current && !passRef.current.value) {
+                              passRef.current.focus();
+                            }
+                          }}
+                          className="truncate rounded-xl border border-emerald-400/55 bg-emerald-950/75 hover:bg-emerald-700/80 px-2 py-2 text-[11px] font-black text-emerald-100 hover:text-white cursor-pointer transition active:scale-95"
+                          title={`Use ${cand}`}
+                        >
+                          {cand}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {errorCode === "TRIAL_EXPIRED" && expiredTrialUsername && (
                   <div className="pt-1.5 border-t border-white/15 flex gap-1.5">
