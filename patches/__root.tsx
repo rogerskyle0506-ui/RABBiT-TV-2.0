@@ -136,9 +136,13 @@ import {
   getDeviceStoragePermissionStatus,
   requestDeviceStoragePermission,
   runDeviceVaultMaintenance,
+  initArtworkCacheIndex,
   DEVICE_VAULT_UPDATED_EVENT,
 } from "@/lib/device-vault";
-import { syncTmdbCatalogToDevice } from "@/lib/tmdb-catalog-sync";
+import {
+  syncTmdbCatalogToDevice,
+  loadDeviceCatalogIndex,
+} from "@/lib/tmdb-catalog-sync";
 import {
   initDeviceCastController,
   triggerDeviceCastPicker,
@@ -1731,23 +1735,24 @@ function RootComponent() {
 
     const checkStorageAndSync = async (isReturnFromSettings = false) => {
       try {
+        // Hydrate on-device cover-art & catalog index IMMEDIATELY (works with ZERO permissions!)
+        void initArtworkCacheIndex();
+        void loadDeviceCatalogIndex();
+        void runDeviceVaultMaintenance();
+        void syncTmdbCatalogToDevice({ force: false });
+
         const st = await getDeviceStoragePermissionStatus();
         if (cancelled) return;
 
         if (st.nativeAvailable) {
           if (st.storageGranted) {
             setShowStoragePrompt(false);
-            void runDeviceVaultMaintenance();
-            void syncTmdbCatalogToDevice({ force: false });
           } else if (
             !isReturnFromSettings &&
             sessionStorage.getItem(SESSION_DISMISS_KEY) !== "1"
           ) {
             setShowStoragePrompt(true);
           }
-        } else {
-          // Web browser: IndexedDB needs no OS popup, sync catalog quietly
-          void syncTmdbCatalogToDevice({ force: false });
         }
       } catch {
         // non-fatal
