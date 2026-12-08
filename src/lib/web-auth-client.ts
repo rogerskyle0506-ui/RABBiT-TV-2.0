@@ -37,8 +37,15 @@ import {
   computeHardwareAttestationHash,
 } from "./web-device-crypto";
 import { collectFullDeviceHardwareProfile } from "./trial-monitor";
+import { runSerializedGistTransaction } from "./gist-client";
 
 export const WEB_AUTH_UPDATED_EVENT = "rabtv_web_auth_updated";
+const DURABLE_ACCOUNT_ID_KEY = "rabtv_account_id_v1";
+const ADMIN_DURABLE_ACCOUNT_ID = "acct_admin_rabbit";
+
+// In-flight client mutex prevents double-tap / concurrent Web trial & account registrations
+let webTrialClaimInFlight: Promise<WebAuthActionResult> | null = null;
+let webRegisterInFlight: Promise<WebAuthActionResult> | null = null;
 
 const SESSION_STORE_KEY = "rabtv_web_gh_session_v2";
 const ADMIN_LOCKOUT_STORE_KEY = "rabtv_web_admin_lockout_v1";
@@ -68,10 +75,14 @@ export interface WebDeviceBinding {
 
 export interface StoredWebAccount {
   v: 2;
+  /** Durable person/account identity (preserved across display-name & device changes) */
+  accountId?: string;
   username: string;
   usernameLower: string;
   age?: number;
   accessType?: WebAccessType;
+  /** Persistent marker that this account previously claimed a free trial (even if later upgraded) */
+  hadTrialClaim?: boolean;
   trialCode?: string;
   trialStartedAt?: number;
   trialExpiresAt?: number;
@@ -100,6 +111,8 @@ interface EncryptedVaultSchema {
 export interface WebSessionState {
   authenticated: boolean;
   isAdmin?: boolean;
+  /** Durable person/account identity bound to cloud sync & eligibility */
+  accountId?: string;
   username: string;
   age?: number;
   accessType?: WebAccessType;
@@ -349,12 +362,33 @@ async function verifyEcdsaProof(
   }
 }
 
+export function deriveStableWebAccountId(usernameLower: string, isAdmin = false): string {
+  if (isAdmin) return ADMIN_DURABLE_ACCOUNT_ID;
+  const clean = String(usernameLower || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, "")
+    .slice(0, 32);
+  return clean ? `acct_web_${clean}` : "";
+}
+
+function isWebScopedTrialEntry(entry: any): boolean {
+  if (!entry || typeof entry !== "object") return false;
+  const scope = String(entry.scope || "").toLowerCase();
+  if (scope === "web") return true;
+  if (scope === "android") return false;
+  const source = String(entry.source || "").toLowerCase();
+  const appVer = String(entry.appVersion || "").toLowerCase();
+  const devId = String(entry.deviceId || entry.device_id || "").toLowerCase();
+  return source === "web_trial" || appVer === "web" || devId.startsWith("web_");
+}
+
 async function signSessionEnvelope(
   session: Omit<WebSessionState, "signature">,
   vaultSecret: string
 ): Promise<string> {
   const key = await importHmacKey(`sess-sign-v2:${vaultSecret}`);
-  const canonical = `${session.username}|${session.isAdmin ? "1" : "0"}|${session.accessType || "lifetime"}|${session.trialExpiresAt || 0}|${session.sessionEpoch}|${session.deviceKeyThumbprint}|${session.deviceTokenHash}|${session.issuedAt}|${session.expiresAtMs}`;
+  const canonical = `${session.accountId || ""}|${session.username}|${session.isAdmin ? "1" : "0"}|${session.accessType || "lifetime"}|${session.trialExpiresAt || 0}|${session.sessionEpoch}|${session.deviceKeyThumbprint}|${session.deviceTokenHash}|${session.issuedAt}|${session.expiresAtMs}`;
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, te.encode(canonical)));
   return b64uEncode(sig);
 }
@@ -548,29 +582,74 @@ async function writeVaultToGist(
   }
 }
 
-async function readTrialsArrayFromGist(gist: any): Promise<any[]> {
+async function readTrialsArrayFromGistStrict(gist: any): Promise<{
+  ok: boolean;
+  list: any[];
+  error?: string;
+}> {
+  const fileEntry = gist?.files?.[TRIAL_DEVICES_FILENAME];
+  // Brand-new Gist that has never created trial_devices.json yet -> valid empty registry
+  if (!fileEntry) return { ok: true, list: [] };
+
   const txt = await readHydratedGistFile(gist, TRIAL_DEVICES_FILENAME);
-  if (!txt) return [];
+  if (txt === null) {
+    return {
+      ok: false,
+      list: [],
+      error: "Could not read trial eligibility registry. Please check your connection and try again.",
+    };
+  }
+  if (!txt.trim()) return { ok: true, list: [] };
   try {
     const parsed = JSON.parse(txt);
-    if (Array.isArray(parsed)) return parsed;
+    if (Array.isArray(parsed)) return { ok: true, list: parsed };
     if (parsed && typeof parsed === "object" && Array.isArray(parsed.devices)) {
-      return parsed.devices;
+      return { ok: true, list: parsed.devices };
     }
-    return [];
+    return {
+      ok: false,
+      list: [],
+      error: "Trial eligibility data is malformed. Please retry shortly or contact Rabbit.",
+    };
   } catch {
-    return [];
+    return {
+      ok: false,
+      list: [],
+      error: "Trial eligibility registry could not be parsed. Please retry shortly.",
+    };
   }
 }
 
-async function isTrialsAllowedByAdminConfig(gist: any): Promise<boolean> {
+async function readTrialsArrayFromGist(gist: any): Promise<any[]> {
+  const res = await readTrialsArrayFromGistStrict(gist);
+  return res.ok ? res.list : [];
+}
+
+async function isTrialsAllowedByAdminConfigStrict(gist: any): Promise<{
+  ok: boolean;
+  allowed: boolean;
+  error?: string;
+}> {
+  const fileEntry = gist?.files?.["admin_config.json"];
+  if (!fileEntry) return { ok: true, allowed: true };
   const txt = await readHydratedGistFile(gist, "admin_config.json");
-  if (!txt) return true;
+  if (txt === null) {
+    return {
+      ok: false,
+      allowed: false,
+      error: "Could not verify trial availability right now. Please retry in a moment.",
+    };
+  }
+  if (!txt.trim()) return { ok: true, allowed: true };
   try {
     const parsed = JSON.parse(txt);
-    return parsed?.allowTrials !== false;
+    return { ok: true, allowed: parsed?.allowTrials !== false };
   } catch {
-    return true;
+    return {
+      ok: false,
+      allowed: false,
+      error: "Trial configuration could not be verified. Please retry shortly.",
+    };
   }
 }
 
@@ -813,39 +892,57 @@ function persistSession(next: WebSessionState | null): void {
       sessionStorage.removeItem(SESSION_STORE_KEY);
       localStorage.removeItem(SESSION_STORE_KEY);
       localStorage.removeItem("rabtv_is_admin");
+      localStorage.removeItem(DURABLE_ACCOUNT_ID_KEY);
     } else {
-      const serialized = JSON.stringify(next);
+      const resolvedAccountId =
+        next.accountId ||
+        deriveStableWebAccountId(next.username, Boolean(next.isAdmin));
+      const enriched: WebSessionState = {
+        ...next,
+        accountId: resolvedAccountId,
+      };
+      memorySession = enriched;
+
+      const serialized = JSON.stringify(enriched);
       sessionStorage.setItem(SESSION_STORE_KEY, serialized);
       localStorage.setItem(SESSION_STORE_KEY, serialized);
+      if (resolvedAccountId) {
+        localStorage.setItem(DURABLE_ACCOUNT_ID_KEY, resolvedAccountId);
+      }
 
-      if (next.isAdmin) {
+      if (enriched.isAdmin) {
         localStorage.setItem("rabtv_is_admin", "true");
-        localStorage.setItem("rabtv_profile_name", next.username);
-        localStorage.setItem(
-          "rabtv_user_age",
-          String(Math.floor(next.age || new Date().getFullYear() - ADMIN_BIRTH_YEAR))
-        );
+        // Preserve Rabbit's existing saved display name & age — NEVER clobber with hard-coded defaults!
+        if (!localStorage.getItem("rabtv_profile_name")) {
+          localStorage.setItem("rabtv_profile_name", enriched.username);
+        }
+        if (!localStorage.getItem("rabtv_user_age")) {
+          localStorage.setItem(
+            "rabtv_user_age",
+            String(Math.floor(enriched.age || new Date().getFullYear() - ADMIN_BIRTH_YEAR))
+          );
+        }
         localStorage.setItem("rabtv_access_status", "permanent");
         localStorage.removeItem("rabtv_trial_start_timestamp");
       } else {
         localStorage.removeItem("rabtv_is_admin");
         if (!localStorage.getItem("rabtv_profile_name")) {
-          localStorage.setItem("rabtv_profile_name", next.username);
+          localStorage.setItem("rabtv_profile_name", enriched.username);
         }
         if (
-          typeof next.age === "number" &&
-          next.age >= 1 &&
-          next.age <= 120 &&
+          typeof enriched.age === "number" &&
+          enriched.age >= 1 &&
+          enriched.age <= 120 &&
           !localStorage.getItem("rabtv_user_age")
         ) {
-          localStorage.setItem("rabtv_user_age", String(Math.floor(next.age)));
+          localStorage.setItem("rabtv_user_age", String(Math.floor(enriched.age)));
         }
-        // Keep global app header/sidebar trial badges & upgrade chat 100% synced!
-        if (next.accessType === "trial" && next.trialExpiresAt) {
+        // Keep global app header/sidebar trial badges & upgrade chat synced cleanly
+        if (enriched.accessType === "trial" && enriched.trialExpiresAt) {
           localStorage.setItem("rabtv_access_status", "trial");
           localStorage.setItem(
             "rabtv_trial_start_timestamp",
-            String(next.trialStartedAt || Math.max(0, next.trialExpiresAt - TRIAL_DURATION_MS))
+            String(enriched.trialStartedAt || Math.max(0, enriched.trialExpiresAt - TRIAL_DURATION_MS))
           );
         } else {
           localStorage.setItem("rabtv_access_status", "permanent");
@@ -896,6 +993,21 @@ async function generateDeviceProofAndThumbprint() {
  * First-Time Web Setup using EITHER a Lifetime Activation Key OR an existing Trial Code!
  */
 export async function registerWebAccount(input: {
+  username: string;
+  password: string;
+  activationKey: string;
+  age?: number;
+}): Promise<WebAuthActionResult> {
+  if (webRegisterInFlight) return webRegisterInFlight;
+  webRegisterInFlight = runSerializedGistTransaction(() =>
+    registerWebAccountInternal(input)
+  ).finally(() => {
+    webRegisterInFlight = null;
+  });
+  return webRegisterInFlight;
+}
+
+async function registerWebAccountInternal(input: {
   username: string;
   password: string;
   activationKey: string;
@@ -973,12 +1085,15 @@ export async function registerWebAccount(input: {
       ? Math.min(now + SESSION_TTL_MS, keyOrTrial.trialExpiresAt)
       : now + SESSION_TTL_MS;
 
+  const accountId = deriveStableWebAccountId(usernameLower, false);
   const newAcct: StoredWebAccount = {
     v: 2,
+    accountId,
     username,
     usernameLower,
     age: cleanAge,
     accessType,
+    hadTrialClaim: accessType === "trial",
     trialCode: keyOrTrial.trialCode,
     trialStartedAt: keyOrTrial.trialStartedAt,
     trialExpiresAt: keyOrTrial.trialExpiresAt,
@@ -1014,6 +1129,7 @@ export async function registerWebAccount(input: {
 
   const baseSess = {
     authenticated: true,
+    accountId,
     username: newAcct.username,
     age: cleanAge,
     accessType,
@@ -1044,7 +1160,34 @@ export async function registerWebAccount(input: {
  * 1-device Web Account atomically — logs the trial in `trial_devices.json` so
  * it immediately appears in Admin's Live Trials & Anti-Bypass Watchdog!
  */
+/**
+ * Web Trial Eligibility Rule:
+ *  - 1 Web 7-day trial per physical Web device / account (`scope: "web"`).
+ *  - Fails CLOSED when eligibility data (`web_users_vault.json`, `trial_devices.json`,
+ *    or `admin_config.json`) is unreachable or malformed.
+ *  - Serialized & idempotent against double-taps / concurrent retries.
+ *  - Strictly scoped to Web (`scope: "web"`) so a Web trial NEVER invalidates an
+ *    Android APK license and an Android trial NEVER invalidates a Web license.
+ *  - Architectural Limitation: In this client-only Gist build (prior to the planned
+ *    server migration), trial-abuse prevention is hardened against cleared storage,
+ *    reinstalls, and duplicate submissions, but cannot be made tamper-proof against
+ *    a determined user who spoofs browser hardware signals.
+ */
 export async function startWebTrialAndRegister(input: {
+  username: string;
+  password: string;
+  age: number;
+}): Promise<WebAuthActionResult> {
+  if (webTrialClaimInFlight) return webTrialClaimInFlight;
+  webTrialClaimInFlight = runSerializedGistTransaction(() =>
+    startWebTrialAndRegisterInternal(input)
+  ).finally(() => {
+    webTrialClaimInFlight = null;
+  });
+  return webTrialClaimInFlight;
+}
+
+async function startWebTrialAndRegisterInternal(input: {
   username: string;
   password: string;
   age: number;
@@ -1073,8 +1216,15 @@ export async function startWebTrialAndRegister(input: {
     return { ok: false, code: "GIST_ERROR", error: vaultRes.error || "Could not load vault." };
   }
 
-  const trialsAllowed = await isTrialsAllowedByAdminConfig(vaultRes.gist);
-  if (!trialsAllowed) {
+  const trialsAllowedRes = await isTrialsAllowedByAdminConfigStrict(vaultRes.gist);
+  if (!trialsAllowedRes.ok) {
+    return {
+      ok: false,
+      code: "ELIGIBILITY_UNAVAILABLE",
+      error: trialsAllowedRes.error || "Could not verify trial eligibility. Please retry.",
+    };
+  }
+  if (!trialsAllowedRes.allowed) {
     return {
       ok: false,
       code: "TRIALS_DISABLED",
@@ -1083,11 +1233,12 @@ export async function startWebTrialAndRegister(input: {
   }
 
   const vault = vaultRes.vault;
+  const accountId = deriveStableWebAccountId(usernameLower, false);
   if (vault.accounts[usernameLower]) {
     return {
       ok: false,
       code: "USERNAME_TAKEN",
-      error: "That username is already taken. Pick another one or Sign In.",
+      error: "That username already exists. Switch to Sign In to recover your existing account & watch history!",
     };
   }
 
@@ -1101,25 +1252,37 @@ export async function startWebTrialAndRegister(input: {
   const shortHwFp = proof.hardwareHash.slice(0, 24);
   const webDeviceId = `web_${deviceTokenHash.slice(0, 16)}`;
 
-  // Anti-Bypass Check 1: Did this physical device already create a trial account in Web Vault?
+  // Anti-Bypass Check 1: Did this Web device already claim a trial in Web Vault
+  // (whether currently active, expired, disabled, OR already upgraded to lifetime)?
   const existingDeviceTrialAcct = Object.values(vault.accounts).find(
     (a) =>
       a &&
-      a.accessType === "trial" &&
+      (a.accessType === "trial" || a.hadTrialClaim || Boolean(a.trialStartedAt)) &&
       a.webSlot &&
       (constantTimeEqualStr(a.webSlot.hardwareHash, hwHash) ||
-        constantTimeEqualStr(a.webSlot.deviceTokenHash, deviceTokenHash))
+        constantTimeEqualStr(a.webSlot.deviceTokenHash, deviceTokenHash) ||
+        (thumbprint &&
+          a.webSlot.publicKeyThumbprint &&
+          constantTimeEqualStr(a.webSlot.publicKeyThumbprint, thumbprint)))
   );
   if (existingDeviceTrialAcct) {
+    const isLifetimeNow = existingDeviceTrialAcct.accessType === "lifetime";
     const stillActive =
+      existingDeviceTrialAcct.accessType === "trial" &&
       existingDeviceTrialAcct.trialExpiresAt &&
       Date.now() < existingDeviceTrialAcct.trialExpiresAt;
     return {
       ok: false,
-      code: stillActive ? "TRIAL_ALREADY_ACTIVE" : "TRIAL_ALREADY_USED",
-      error: stillActive
-        ? `This device already has an active 7-day trial under username "${existingDeviceTrialAcct.username}". Switch to Sign In to continue watching!`
-        : `This device has already used its 7-day free trial (account "${existingDeviceTrialAcct.username}"). Enter a Lifetime Key to unlock permanent access!`,
+      code: isLifetimeNow
+        ? "ACCOUNT_ALREADY_LIFETIME"
+        : stillActive
+          ? "TRIAL_ALREADY_ACTIVE"
+          : "TRIAL_ALREADY_USED",
+      error: isLifetimeNow
+        ? `This device already has a Lifetime account ("${existingDeviceTrialAcct.username}"). Switch to Sign In to recover your account!`
+        : stillActive
+          ? `This device already has an active 7-day trial under username "${existingDeviceTrialAcct.username}". Switch to Sign In to continue watching!`
+          : `This device has already used its 7-day free trial (account "${existingDeviceTrialAcct.username}"). Sign In and enter a Lifetime Key to unlock permanent access!`,
     };
   }
 
@@ -1129,18 +1292,26 @@ export async function startWebTrialAndRegister(input: {
   );
   const shortSigHash = profileSigHash.slice(0, 24);
 
-  // Anti-Bypass Check 2: Did this physical hardware already claim a trial in `trial_devices.json`?
-  const existingTrials = await readTrialsArrayFromGist(vaultRes.gist);
+  // Anti-Bypass Check 2 (Fail-Closed): Check Web-scoped records in `trial_devices.json`
+  const trialsRes = await readTrialsArrayFromGistStrict(vaultRes.gist);
+  if (!trialsRes.ok) {
+    return {
+      ok: false,
+      code: "ELIGIBILITY_UNAVAILABLE",
+      error: trialsRes.error || "Could not verify trial eligibility. Please retry in a moment.",
+    };
+  }
+  const existingTrials = trialsRes.list;
   const existingGistTrial = existingTrials.find((entry: any) => {
-    if (!entry || typeof entry !== "object") return false;
+    if (!isWebScopedTrialEntry(entry)) return false;
+    const eAcct = String(entry.accountId || "").trim().toLowerCase();
     const eDev = String(entry.deviceId || entry.device_id || "").trim();
     const eFp = String(entry.hwFingerprint || entry.fingerprint || entry.fpHash || "").trim();
-    const eAid = String(entry.androidIdHash || entry.deviceProfile?.androidIdHash || "").trim();
     const eSigH = String(entry.webHwSigHash || "").trim();
     return (
+      (eAcct && eAcct === accountId) ||
       (eDev && eDev === webDeviceId) ||
       (eFp && eFp === shortHwFp) ||
-      (fullHwProfile.androidIdHash && eAid && eAid === fullHwProfile.androidIdHash) ||
       (eSigH && eSigH === shortSigHash)
     );
   });
@@ -1149,7 +1320,7 @@ export async function startWebTrialAndRegister(input: {
       ok: false,
       code: "TRIAL_ALREADY_USED",
       error:
-        "A 7-day free trial was already claimed on this device. Sign In with your existing account or enter a Lifetime Activation Key!",
+        "A 7-day free web trial was already claimed on this device. Switch to Sign In to recover your existing account, or enter a Lifetime Activation Key!",
     };
   }
 
@@ -1169,10 +1340,12 @@ export async function startWebTrialAndRegister(input: {
   const cleanAge = Math.floor(input.age);
   const newAcct: StoredWebAccount = {
     v: 2,
+    accountId,
     username,
     usernameLower,
     age: cleanAge,
     accessType: "trial",
+    hadTrialClaim: true,
     trialCode,
     trialStartedAt: now,
     trialExpiresAt: expiresAt,
@@ -1204,16 +1377,18 @@ export async function startWebTrialAndRegister(input: {
   // Record FULL device hardware telemetry in `trial_devices.json` in the SAME atomic PATCH!
   const newTrialRecord = {
     recordId: `trl_${now.toString(36)}_${trialCode.slice(-4).toLowerCase()}`,
+    scope: "web",
+    accountId,
     trialCode,
     name: username,
     age: cleanAge,
     deviceId: webDeviceId,
-    androidIdHash: fullHwProfile.androidIdHash || undefined,
     hwFingerprint: shortHwFp,
     webHwSigHash: shortSigHash,
     deviceSignature: fullHwProfile.signature || proof.platformLabel,
     deviceProfile: fullHwProfile,
     appVersion: "Web",
+    startedAt: now,
     claimedAt: new Date(now).toISOString(),
     expiresAt: new Date(expiresAt).toISOString(),
     lastSeenAt: new Date(now).toISOString(),
@@ -1232,6 +1407,7 @@ export async function startWebTrialAndRegister(input: {
 
   const baseSess = {
     authenticated: true,
+    accountId,
     username: newAcct.username,
     age: cleanAge,
     accessType: "trial" as WebAccessType,
@@ -1297,6 +1473,8 @@ export async function upgradeWebTrialWithKey(input: {
   }
 
   const now = Date.now();
+  acct.accountId = acct.accountId || deriveStableWebAccountId(usernameLower, false);
+  if (acct.accessType === "trial" || acct.trialStartedAt) acct.hadTrialClaim = true;
   acct.accessType = "lifetime";
   acct.keyHash = newKeyHash;
   acct.keyHint = input.activationKey.trim().slice(-4).toUpperCase();
@@ -1313,9 +1491,10 @@ export async function upgradeWebTrialWithKey(input: {
       if (!t || typeof t !== "object") return t;
       const tName = String(t.name || "").trim().toLowerCase();
       const tCode = String(t.trialCode || "").trim().toUpperCase();
+      const tAcct = String(t.accountId || "").trim().toLowerCase();
       if (
         (acct.trialCode && tCode === acct.trialCode.toUpperCase()) ||
-        (tName && tName === usernameLower)
+        (acct.accountId && tAcct && tAcct === acct.accountId.toLowerCase())
       ) {
         trialChanged = true;
         return {
@@ -1345,6 +1524,7 @@ export async function upgradeWebTrialWithKey(input: {
   if (cur && cur.username.toLowerCase() === usernameLower) {
     const baseSess = {
       authenticated: true,
+      accountId: acct.accountId || deriveStableWebAccountId(usernameLower, false),
       username: acct.username,
       age: acct.age,
       accessType: "lifetime" as WebAccessType,
@@ -1392,6 +1572,8 @@ export async function promoteCurrentWebSessionToLifetime(input: {
       const acct = vault.accounts[usernameLower];
       if (acct) {
         const newKeyHash = await sha256B64u(cleanKey.toUpperCase());
+        acct.accountId = acct.accountId || deriveStableWebAccountId(usernameLower, false);
+        if (acct.accessType === "trial" || acct.trialStartedAt) acct.hadTrialClaim = true;
         acct.accessType = "lifetime";
         acct.keyHash = newKeyHash;
         acct.keyHint = cleanKey.slice(-4).toUpperCase();
@@ -1409,6 +1591,7 @@ export async function promoteCurrentWebSessionToLifetime(input: {
   if (cur) {
     const baseSess = {
       authenticated: true,
+      accountId: cur.accountId || deriveStableWebAccountId(usernameLower, Boolean(cur.isAdmin)),
       username: cur.username,
       age: cur.age,
       accessType: "lifetime" as WebAccessType,
@@ -1499,6 +1682,7 @@ export async function loginWebAdmin(input: {
   const baseSess = {
     authenticated: true,
     isAdmin: true,
+    accountId: ADMIN_DURABLE_ACCOUNT_ID,
     username: ADMIN_USERNAME,
     age: adminAge,
     accessType: "lifetime" as WebAccessType,
@@ -1664,6 +1848,7 @@ export async function loginWebAccount(input: {
     acct.webSlot.lastSeenAt = now;
   }
 
+  acct.accountId = acct.accountId || deriveStableWebAccountId(usernameLower, false);
   acct.failedAttempts = 0;
   acct.lockedUntil = 0;
   acct.sessionEpoch = (acct.sessionEpoch || 1) + 1;
@@ -1681,6 +1866,7 @@ export async function loginWebAccount(input: {
 
   const baseSess = {
     authenticated: true,
+    accountId: acct.accountId,
     username: acct.username,
     age: acct.age,
     accessType,
@@ -1743,6 +1929,7 @@ export async function verifyWebSessionLive(forceGist = false): Promise<boolean> 
       try {
         localStorage.setItem("rabtv_is_admin", "true");
         localStorage.setItem("rabtv_access_status", "permanent");
+        localStorage.setItem(DURABLE_ACCOUNT_ID_KEY, ADMIN_DURABLE_ACCOUNT_ID);
       } catch {
         // ignore
       }
@@ -1784,11 +1971,30 @@ export async function verifyWebSessionLive(forceGist = false): Promise<boolean> 
     }
   }
 
+  // Re-check revocation for active trial sessions when Gist was freshly fetched
+  if (acct.accessType === "trial" && vaultRes.gist && acct.trialCode) {
+    const trialsRes = await readTrialsArrayFromGistStrict(vaultRes.gist);
+    if (trialsRes.ok) {
+      const matchedTrial = trialsRes.list.find(
+        (t: any) =>
+          t &&
+          typeof t === "object" &&
+          ((t.trialCode && String(t.trialCode).toUpperCase() === acct.trialCode!.toUpperCase()) ||
+            (t.recordId && String(t.recordId).toUpperCase() === acct.trialCode!.toUpperCase()))
+      );
+      if (matchedTrial?.revoked) {
+        persistSession(null);
+        return false;
+      }
+    }
+  }
+
   // Auto-sync if account was promoted from trial -> lifetime on the vault
   if (cur.accessType === "trial" && acct.accessType === "lifetime") {
     const now = Date.now();
     const upgradedSess = {
       authenticated: true,
+      accountId: acct.accountId || deriveStableWebAccountId(acct.usernameLower, false),
       username: acct.username,
       age: acct.age ?? cur.age,
       accessType: "lifetime" as WebAccessType,
