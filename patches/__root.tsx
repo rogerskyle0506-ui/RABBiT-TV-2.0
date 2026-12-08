@@ -1868,7 +1868,9 @@ function RootComponent() {
 
     void hydrateCloudProfileBeforeInit().finally(() => {
       if (cancelled) return;
-      // Household primary profile initializes AFTER pull-before-push cloud hydration completes
+      if (platformCaps.showHouseholdProfileSwitcher) {
+        ensurePrimaryProfileInitialized();
+      }
       teardownSync = initCloudProfileSync();
     });
 
@@ -2044,9 +2046,7 @@ function RootComponent() {
     if (typeof window !== "undefined") {
       applyPlatformAttributesToDocument();
       getOrCreateDeviceId();
-      if (platformCaps.showHouseholdProfileSwitcher) {
-        ensurePrimaryProfileInitialized();
-      }
+      // Household primary profile initializes AFTER pull-before-push cloud hydration completes
       applyAllSettingsToDocument();
 
       const ua = navigator.userAgent.toLowerCase();
