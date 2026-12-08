@@ -3566,16 +3566,23 @@ export function Sidebar({
                               ? "bg-amber-500/20 border-amber-400/50 text-amber-200"
                               : cloudSyncStatus.state === "error"
                                 ? "bg-red-500/20 border-red-400/50 text-red-200"
-                                : "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
+                                : cloudSyncStatus.state === "cached_offline" ||
+                                    cloudSyncStatus.hasPendingChanges
+                                  ? "bg-amber-500/20 border-amber-400/50 text-amber-200"
+                                  : "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
                           }`}
                         >
                           {cloudSyncStatus.state === "syncing"
                             ? "Syncing..."
                             : cloudSyncStatus.state === "error"
-                              ? "Retry"
-                              : cloudSyncStatus.lastSyncedAt
-                                ? "✓ Synced"
-                                : "Ready"}
+                              ? "Unsaved • Retry"
+                              : cloudSyncStatus.state === "cached_offline"
+                                ? "Offline (Cached)"
+                                : cloudSyncStatus.hasPendingChanges
+                                  ? "Saving..."
+                                  : cloudSyncStatus.confirmedCloudSavedAt || cloudSyncStatus.lastSyncedAt
+                                    ? "✓ Cloud Saved"
+                                    : "Ready"}
                         </span>
                       </div>
                       <p className={`text-[10px] leading-snug ${tokens.subMutedText}`}>
