@@ -53,13 +53,18 @@ import {
 } from "@/lib/chat-moderation";
 import {
   triggerOpenUserChat,
-  toggleWatchBuddy,
+  getFriendshipStatus,
+  sendFriendRequest,
+  respondToFriendRequest,
+  cancelOutgoingFriendRequest,
+  removeFriend,
+  countIncomingFriendRequests,
   sendUserChatMessage,
   blockChatUserImmediately,
   fetchUserChatNetwork,
   fetchGlobalUserDirectory,
-  getMyChatIdentity,
   USER_CHAT_UPDATED_EVENT,
+  type UserChatNetworkDoc,
   type NetworkUserProfile,
   type ChatMediaContext,
 } from "@/lib/user-chat-service";
@@ -975,8 +980,19 @@ function CommunityPage() {
     getBlockedPublicIds()
   );
 
-  // Messenger Integration: Friends Set + Global Directory Map + Unified Clickable Member Action Hub!
-  const [messengerBuddies, setMessengerBuddies] = useState<Set<string>>(() => new Set());
+  // Messenger Integration: Full Persistent Mutual Friendships & Requests + Directory Map!
+  const [chatNetworkDoc, setChatNetworkDoc] = useState<UserChatNetworkDoc>({
+    v: 1,
+    updatedAt: 0,
+    users: {},
+    threads: {},
+    friendRequests: {},
+    friendships: {},
+  });
+  const incomingFriendReqCount = useMemo(
+    () => countIncomingFriendRequests(chatNetworkDoc),
+    [chatNetworkDoc]
+  );
   const [globalDirUsers, setGlobalDirUsers] = useState<NetworkUserProfile[]>([]);
   const [memberActionTarget, setMemberActionTarget] =
     useState<MemberActionHubTarget | null>(null);
@@ -1054,8 +1070,7 @@ function CommunityPage() {
     try {
       const net = await fetchUserChatNetwork({ force, maxAgeMs: 18_000 });
       if (!isMountedRef.current) return;
-      const me = getMyChatIdentity();
-      setMessengerBuddies(new Set(net.doc.users[me.userId]?.buddies || []));
+      setChatNetworkDoc(net.doc);
       const dir = await fetchGlobalUserDirectory({ force, existingDoc: net.doc });
       if (isMountedRef.current) {
         setGlobalDirUsers(dir);
@@ -1393,27 +1408,59 @@ function CommunityPage() {
     }
     setBusy(true);
     try {
-      const res = await toggleWatchBuddy(targetChatId, {
-        displayName,
-        username: displayName,
-        mascot,
-      });
-      if (!isMountedRef.current) return;
-      if (res.ok) {
-        setMessengerBuddies((prev) => {
-          const next = new Set(prev);
-          if (res.isBuddy) next.add(targetChatId);
-          else next.delete(targetChatId);
-          return next;
-        });
+      const curStatus = getFriendshipStatus(chatNetworkDoc, targetChatId, displayName);
+      if (curStatus === "friends") {
+        const res = await removeFriend(targetChatId, displayName);
+        if (!isMountedRef.current) return;
+        if (res.doc) setChatNetworkDoc(res.doc);
         showToast(
-          true,
-          res.isBuddy
-            ? `⭐ Added ${displayName} as a Friend in Movie Club & Messenger!`
-            : `Removed ${displayName} from Friends.`
+          res.ok,
+          res.ok
+            ? `Removed ${displayName} from Friends.`
+            : res.error || "Could not remove friend."
+        );
+      } else if (curStatus === "outgoing_pending") {
+        const res = await cancelOutgoingFriendRequest(targetChatId, displayName);
+        if (!isMountedRef.current) return;
+        if (res.doc) setChatNetworkDoc(res.doc);
+        showToast(
+          res.ok,
+          res.ok
+            ? `Cancelled friend request to ${displayName}.`
+            : res.error || "Could not cancel request."
+        );
+      } else if (curStatus === "incoming_pending") {
+        const res = await respondToFriendRequest({
+          fromUserId: targetChatId,
+          fromName: displayName,
+          fromMascot: mascot,
+          decision: "accept",
+        });
+        if (!isMountedRef.current) return;
+        if (res.doc) setChatNetworkDoc(res.doc);
+        showToast(
+          res.ok,
+          res.ok
+            ? `✓ Accepted! You and ${displayName} are now Friends!`
+            : res.error || "Could not accept request."
         );
       } else {
-        showToast(false, "Could not update friend status.");
+        const res = await sendFriendRequest({
+          userId: targetChatId,
+          displayName,
+          username: displayName,
+          mascot,
+        });
+        if (!isMountedRef.current) return;
+        if (res.doc) setChatNetworkDoc(res.doc);
+        showToast(
+          res.ok,
+          res.ok
+            ? res.status === "friends"
+              ? `✓ You and ${displayName} are now Friends!`
+              : `📩 Friend request sent to ${displayName}!`
+            : res.error || "Could not send friend request."
+        );
       }
     } finally {
       if (isMountedRef.current) setBusy(false);
@@ -1838,6 +1885,19 @@ function CommunityPage() {
           </Link>
 
           <div className="relative z-10 flex items-center gap-2">
+            {chatVisible && !kidsLocked && incomingFriendReqCount > 0 && (
+              <ClubArmoredBtn
+                variant="active"
+                compact
+                onClick={() =>
+                  triggerOpenUserChat({ initialTab: "chats", openFriendRequests: true })
+                }
+                title="Open incoming Friend Requests"
+                className="rounded-full py-2 text-xs whitespace-nowrap"
+              >
+                👤+ {incomingFriendReqCount}
+              </ClubArmoredBtn>
+            )}
             {chatVisible && !kidsLocked && (
               <ClubArmoredBtn
                 variant="primary"
@@ -2497,7 +2557,12 @@ function CommunityPage() {
                     prof.publicId,
                     prof.handle
                   );
-                  const isFriend = messengerBuddies.has(resolvedId);
+                  const friendState = getFriendshipStatus(
+                    chatNetworkDoc,
+                    resolvedId,
+                    prof.handle
+                  );
+                  const isFriend = friendState === "friends";
 
                   return (
                     <div
@@ -2616,7 +2681,11 @@ function CommunityPage() {
                               </ClubArmoredBtn>
                             )}
                             <ClubArmoredBtn
-                              variant={isFriend ? "active" : "idle"}
+                              variant={
+                                isFriend || friendState === "incoming_pending"
+                                  ? "active"
+                                  : "idle"
+                              }
                               compact
                               disabled={busy}
                               onClick={() =>
@@ -2628,7 +2697,13 @@ function CommunityPage() {
                               }
                               className="py-2 text-[10.5px] whitespace-nowrap"
                             >
-                              {isFriend ? "★ Friend" : "+ Friend"}
+                              {isFriend
+                                ? "✓ Friends"
+                                : friendState === "outgoing_pending"
+                                  ? "⏳ Sent"
+                                  : friendState === "incoming_pending"
+                                    ? "✓ Accept"
+                                    : "+ Friend"}
                             </ClubArmoredBtn>
                             <ClubArmoredBtn
                               variant="idle"
@@ -3578,26 +3653,39 @@ function CommunityPage() {
                   </ClubArmoredBtn>
                 )}
 
-                <ClubArmoredBtn
-                  variant={
-                    messengerBuddies.has(memberActionTarget.resolvedChatUserId)
-                      ? "active"
-                      : "idle"
-                  }
-                  disabled={busy}
-                  onClick={() =>
-                    void handleToggleMessengerFriend(
-                      memberActionTarget.resolvedChatUserId,
-                      memberActionTarget.profile.handle,
-                      memberActionTarget.profile.mascot
-                    )
-                  }
-                  className="py-2.5 text-xs whitespace-nowrap"
-                >
-                  {messengerBuddies.has(memberActionTarget.resolvedChatUserId)
-                    ? "★ Friend Added"
-                    : "⭐ Add Friend"}
-                </ClubArmoredBtn>
+                {(() => {
+                  const hubFStatus = getFriendshipStatus(
+                    chatNetworkDoc,
+                    memberActionTarget.resolvedChatUserId,
+                    memberActionTarget.profile.handle
+                  );
+                  return (
+                    <ClubArmoredBtn
+                      variant={
+                        hubFStatus === "friends" || hubFStatus === "incoming_pending"
+                          ? "active"
+                          : "idle"
+                      }
+                      disabled={busy}
+                      onClick={() =>
+                        void handleToggleMessengerFriend(
+                          memberActionTarget.resolvedChatUserId,
+                          memberActionTarget.profile.handle,
+                          memberActionTarget.profile.mascot
+                        )
+                      }
+                      className="py-2.5 text-xs whitespace-nowrap"
+                    >
+                      {hubFStatus === "friends"
+                        ? "✓ Friends (Remove)"
+                        : hubFStatus === "outgoing_pending"
+                          ? "⏳ Request Sent"
+                          : hubFStatus === "incoming_pending"
+                            ? "✓ Accept Friend"
+                            : "+ Add Friend"}
+                    </ClubArmoredBtn>
+                  );
+                })()}
 
                 <ClubArmoredBtn
                   variant="idle"
