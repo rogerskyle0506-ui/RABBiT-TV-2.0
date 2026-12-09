@@ -8,6 +8,12 @@ import {
   getLargeButtons,
 } from "@/lib/settings";
 import { AppWallpaper } from "@/components/AppWallpaper";
+import {
+  getCachedArtworkSrcSync,
+  queueArtworkDownload,
+  readTmdbDetailsDiskCache,
+} from "@/lib/device-vault";
+import { getIndexedTitleFromDevice } from "@/lib/tmdb-catalog-sync";
 import { MascotAvatar } from "@/components/MascotAvatar";
 import { getActiveMascotBadge, MASCOT_UPDATED_EVENT } from "@/lib/mascots";
 import {
@@ -214,8 +220,47 @@ const COMMUNITY_PAGE_STYLES = `
     position: relative;
     overflow: hidden;
     box-sizing: border-box;
-    padding: clamp(28px, 6.2%, 48px) clamp(26px, 6.8%, 50px) !important;
+    padding: clamp(32px, 6.4%, 52px) clamp(32px, 7.8%, 58px) clamp(38px, 7.6%, 58px) !important;
     background-color: #0c0a09;
+  }
+
+  .rabtv-club-review-art {
+    position: absolute;
+    inset: 14px 16px;
+    border-radius: 16px;
+    background-size: cover;
+    background-position: center 25%;
+    background-repeat: no-repeat;
+    opacity: 0.34;
+    pointer-events: none;
+    z-index: 1;
+    transition: opacity 280ms ease;
+    -webkit-mask-image: radial-gradient(
+      ellipse 94% 90% at 50% 42%,
+      rgba(0, 0, 0, 1) 48%,
+      rgba(0, 0, 0, 0.65) 78%,
+      transparent 100%
+    );
+    mask-image: radial-gradient(
+      ellipse 94% 90% at 50% 42%,
+      rgba(0, 0, 0, 1) 48%,
+      rgba(0, 0, 0, 0.65) 78%,
+      transparent 100%
+    );
+  }
+
+  .rabtv-club-review-scrim {
+    position: absolute;
+    inset: 14px 16px;
+    border-radius: 16px;
+    background: linear-gradient(
+      180deg,
+      rgba(12, 10, 9, 0.56) 0%,
+      rgba(12, 10, 9, 0.72) 55%,
+      rgba(12, 10, 9, 0.86) 100%
+    );
+    pointer-events: none;
+    z-index: 2;
   }
 
   .rabtv-club-9slice-card {
@@ -287,15 +332,26 @@ const COMMUNITY_PAGE_STYLES = `
 
   .rabtv-club-9slice-banner {
     position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
+    inset: -3px -14px;
     background-image: url("${IMG_COMM_SECTION_BANNER}");
-    background-size: 100% 100%;
+    background-size: 104% 106%;
     background-position: center center;
     background-repeat: no-repeat;
     filter: var(--rabtv-club-plate-filter);
+    -webkit-mask-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      black 3.5%,
+      black 96.5%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      black 3.5%,
+      black 96.5%,
+      transparent 100%
+    );
     pointer-events: none;
     z-index: 0;
   }
@@ -522,6 +578,29 @@ type ClubBtnVariant = "primary" | "active" | "idle" | "danger" | "home";
 type BuffSort = "match" | "watched" | "recent";
 type BuddyFilter = "all" | "pending" | "active";
 type ReviewFilter = "all" | "liked" | "disliked" | "top" | "movie" | "tv";
+
+interface ReviewMediaEnrichment {
+  artUrl: string | null;
+  year?: string;
+  genres?: string;
+  runtimeLabel?: string;
+  tmdbRating?: string;
+}
+
+const TMDB_API_KEY_COMM = String(
+  ((import.meta as any)?.env?.VITE_TMDB_API_KEY as string) || ""
+).trim();
+
+function pickDeterministicRandomArt(seed: string, urls: string[]): string | null {
+  const clean = urls.filter(Boolean);
+  if (clean.length === 0) return null;
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return clean[(h >>> 0) % clean.length] || clean[0];
+}
 
 interface MemberActionHubTarget {
   profile: CommunityProfile;
@@ -915,6 +994,9 @@ function CommunityPage() {
 
   const [profiles, setProfiles] = useState<CommunityProfile[]>([]);
   const [reviews, setReviews] = useState<CommunityReview[]>([]);
+  const [reviewMediaMeta, setReviewMediaMeta] = useState<
+    Record<string, ReviewMediaEnrichment>
+  >({});
   const [threads, setThreads] = useState<WatchBuddyThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [chatSpoiler, setChatSpoiler] = useState<boolean>(false);
@@ -1041,6 +1123,189 @@ function CommunityPage() {
       window.removeEventListener(USER_CHAT_UPDATED_EVENT, onChatUpdate);
     };
   }, [refreshAll, syncMessengerDirectoryAndFriends]);
+
+  // Enrich Movie Club review cards with random movie art (backdrops/stills), release year, genres & runtime
+  useEffect(() => {
+    if (reviews.length === 0) return;
+    let cancelled = false;
+
+    const uniqueTargets = Array.from(
+      new Map(
+        reviews
+          .filter((r) => r.mediaId)
+          .map((r) => [`${r.mediaType}:${r.mediaId}`, r])
+      ).values()
+    ).slice(0, 20);
+
+    async function enrichOne(rev: CommunityReview) {
+      const key = `${rev.mediaType}:${rev.mediaId}`;
+      const mType: "movie" | "tv" = rev.mediaType === "tv" ? "tv" : "movie";
+      const cleanId = String(rev.mediaId).replace(/^(movie|tv)-/i, "").trim();
+      if (!cleanId) return;
+
+      // 1. Check on-device disk caches first (0 TMDB calls!)
+      const [diskBundle, indexed] = await Promise.all([
+        readTmdbDetailsDiskCache<{ details: any }>(mType, cleanId, true).catch(() => null),
+        getIndexedTitleFromDevice(mType, cleanId).catch(() => null),
+      ]);
+
+      const d = diskBundle?.details;
+      if (d) {
+        const candidates: string[] = [];
+        if (d.backdrop_path) candidates.push(`https://image.tmdb.org/t/p/w780${d.backdrop_path}`);
+        if (d.poster_path) candidates.push(`https://image.tmdb.org/t/p/w500${d.poster_path}`);
+        if (rev.posterPath) {
+          candidates.push(
+            rev.posterPath.startsWith("http")
+              ? rev.posterPath
+              : `https://image.tmdb.org/t/p/w500${rev.posterPath}`
+          );
+        }
+        const chosen = pickDeterministicRandomArt(rev.reviewId || key, candidates);
+        if (chosen) queueArtworkDownload(chosen, false);
+
+        const rel = String(d.release_date || d.first_air_date || "");
+        const mins =
+          mType === "movie"
+            ? Number(d.runtime || 0)
+            : Number(d.episode_run_time?.[0] || 0);
+        const runtimeLabel =
+          mins > 0
+            ? mins >= 60
+              ? `${Math.floor(mins / 60)}h ${mins % 60}m`
+              : `${mins}m`
+            : mType === "tv" && Number(d.number_of_seasons) > 0
+              ? `${d.number_of_seasons} Season${Number(d.number_of_seasons) === 1 ? "" : "s"}`
+              : undefined;
+        const genresStr = Array.isArray(d.genres)
+          ? d.genres.slice(0, 2).map((g: any) => g.name).filter(Boolean).join(" • ")
+          : undefined;
+
+        if (!cancelled) {
+          setReviewMediaMeta((prev) => ({
+            ...prev,
+            [key]: {
+              artUrl: chosen ? getCachedArtworkSrcSync(chosen) || chosen : null,
+              year: rel.slice(0, 4) || undefined,
+              genres: genresStr,
+              runtimeLabel,
+              tmdbRating:
+                typeof d.vote_average === "number" && d.vote_average > 0
+                  ? d.vote_average.toFixed(1)
+                  : undefined,
+            },
+          }));
+        }
+        return;
+      }
+
+      if (indexed) {
+        const candidates: string[] = [];
+        if (indexed.backdropPath) {
+          candidates.push(`https://image.tmdb.org/t/p/w780${indexed.backdropPath}`);
+        }
+        if (indexed.posterPath) {
+          candidates.push(`https://image.tmdb.org/t/p/w500${indexed.posterPath}`);
+        }
+        const chosen = pickDeterministicRandomArt(rev.reviewId || key, candidates);
+        if (chosen) queueArtworkDownload(chosen, false);
+        if (!cancelled) {
+          setReviewMediaMeta((prev) => ({
+            ...prev,
+            [key]: {
+              artUrl: chosen ? getCachedArtworkSrcSync(chosen) || chosen : null,
+              year: indexed.year,
+              genres: indexed.genre,
+              runtimeLabel:
+                indexed.runtime && indexed.runtime > 0
+                  ? indexed.runtime >= 60
+                    ? `${Math.floor(indexed.runtime / 60)}h ${indexed.runtime % 60}m`
+                    : `${indexed.runtime}m`
+                  : undefined,
+              tmdbRating: indexed.rating,
+            },
+          }));
+        }
+      }
+
+      // 2. Fetch TMDB details + images so we can pick a random backdrop/still for each review card
+      if (!TMDB_API_KEY_COMM) return;
+      try {
+        const res = await fetch(
+          `https://api.themoviedb.org/3/${mType}/${encodeURIComponent(
+            cleanId
+          )}?api_key=${encodeURIComponent(TMDB_API_KEY_COMM)}&append_to_response=images&include_image_language=en,null`
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled || !data || data.success === false) return;
+
+        const artPool: string[] = [];
+        const backdrops = Array.isArray(data?.images?.backdrops)
+          ? data.images.backdrops.slice(0, 8)
+          : [];
+        for (const b of backdrops) {
+          if (b?.file_path) artPool.push(`https://image.tmdb.org/t/p/w780${b.file_path}`);
+        }
+        if (data.backdrop_path) {
+          artPool.push(`https://image.tmdb.org/t/p/w780${data.backdrop_path}`);
+        }
+        if (data.poster_path) {
+          artPool.push(`https://image.tmdb.org/t/p/w500${data.poster_path}`);
+        }
+
+        const chosen = pickDeterministicRandomArt(rev.reviewId || key, artPool);
+        if (chosen) queueArtworkDownload(chosen, false);
+
+        const rel = String(data.release_date || data.first_air_date || "");
+        const mins =
+          mType === "movie"
+            ? Number(data.runtime || 0)
+            : Number(data.episode_run_time?.[0] || 0);
+        const runtimeLabel =
+          mins > 0
+            ? mins >= 60
+              ? `${Math.floor(mins / 60)}h ${mins % 60}m`
+              : `${mins}m`
+            : mType === "tv" && Number(data.number_of_seasons) > 0
+              ? `${data.number_of_seasons} Season${Number(data.number_of_seasons) === 1 ? "" : "s"}`
+              : undefined;
+        const genresStr = Array.isArray(data.genres)
+          ? data.genres.slice(0, 2).map((g: any) => g.name).filter(Boolean).join(" • ")
+          : undefined;
+
+        if (!cancelled) {
+          setReviewMediaMeta((prev) => ({
+            ...prev,
+            [key]: {
+              artUrl: chosen ? getCachedArtworkSrcSync(chosen) || chosen : null,
+              year: rel.slice(0, 4) || undefined,
+              genres: genresStr,
+              runtimeLabel,
+              tmdbRating:
+                typeof data.vote_average === "number" && data.vote_average > 0
+                  ? data.vote_average.toFixed(1)
+                  : undefined,
+            },
+          }));
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    // Gentle batch of 4 at a time to stay light on mobile & TV sticks
+    void (async () => {
+      for (let i = 0; i < uniqueTargets.length; i += 4) {
+        if (cancelled) break;
+        await Promise.all(uniqueTargets.slice(i, i + 4).map(enrichOne));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reviews]);
 
   const isCommunityReadOnly = Boolean(remoteBranding.panicReadOnlyCommunity);
   const isMuted = enforcement?.type === "mute";
@@ -1511,7 +1776,7 @@ function CommunityPage() {
     return reviews.filter((r) => {
       if (reviewFilter === "liked" && !r.liked) return false;
       if (reviewFilter === "disliked" && r.liked) return false;
-      if (reviewFilter === "top" && r.rating < 4) return false;
+      if (reviewFilter === "top" && r.rating < 7) return false;
       if (reviewFilter === "movie" && r.mediaType !== "movie") return false;
       if (reviewFilter === "tv" && r.mediaType !== "tv") return false;
       if (!q) return true;
@@ -1545,7 +1810,7 @@ function CommunityPage() {
 
   return (
     <main
-      className={`min-h-screen w-full max-w-full ${tokens.pageBg} text-white px-2.5 sm:px-6 py-4 pb-16 relative rounded-3xl overflow-x-clip`}
+      className={`min-h-screen w-full max-w-full ${tokens.pageBg} text-white px-2.5 sm:px-6 py-4 pb-24 relative rounded-3xl overflow-x-clip`}
     >
       <style>{COMMUNITY_PAGE_STYLES}</style>
       <AppWallpaper />
@@ -2857,7 +3122,7 @@ function CommunityPage() {
                     <span
                       className={`rounded-full border px-3 py-1.5 text-[11px] font-extrabold whitespace-nowrap ${tokens.badge}`}
                     >
-                      ★ {reviewPulse.avg.toFixed(1)} Avg
+                      ★ {reviewPulse.avg.toFixed(1)} / 10 Avg
                     </span>
                     <span className="rounded-full border border-emerald-500/35 bg-emerald-950/75 px-3 py-1.5 text-[11px] font-extrabold text-emerald-300 whitespace-nowrap">
                       👍 {reviewPulse.likedPct}% Liked
@@ -2871,7 +3136,7 @@ function CommunityPage() {
                       { id: "all", label: "All" },
                       { id: "liked", label: "👍 Liked" },
                       { id: "disliked", label: "👎 Disliked" },
-                      { id: "top", label: "★ 4+ Stars" },
+                      { id: "top", label: "★ 7+ / 10" },
                       { id: "movie", label: "Movies" },
                       { id: "tv", label: "TV Shows" },
                     ] as { id: ReviewFilter; label: string }[]
@@ -2920,31 +3185,101 @@ function CommunityPage() {
                     rev.authorHandle
                   );
 
+                  const mediaKey = `${rev.mediaType}:${rev.mediaId}`;
+                  const meta = reviewMediaMeta[mediaKey];
+                  const fallbackPosterArt = rev.posterPath
+                    ? getCachedArtworkSrcSync(
+                        rev.posterPath.startsWith("http")
+                          ? rev.posterPath
+                          : `https://image.tmdb.org/t/p/w500${rev.posterPath}`
+                      ) ||
+                      (rev.posterPath.startsWith("http")
+                        ? rev.posterPath
+                        : `https://image.tmdb.org/t/p/w500${rev.posterPath}`)
+                    : null;
+                  const cardArtUrl = meta?.artUrl || fallbackPosterArt;
+                  const ratingOutOf10 = Math.max(
+                    1,
+                    Math.min(10, Math.round(Number(rev.rating) || 0))
+                  );
+
                   return (
                     <div
                       key={rev.reviewId}
                       className={`rabtv-club-plate rounded-3xl border text-left ${tokens.panel}`}
                     >
                       <div className="rabtv-club-9slice-card" aria-hidden="true" />
-                      <div className="rabtv-club-plate-scrim" aria-hidden="true" />
+                      {cardArtUrl && (
+                        <div
+                          className="rabtv-club-review-art"
+                          aria-hidden="true"
+                          style={{ backgroundImage: `url(${cardArtUrl})` }}
+                        />
+                      )}
+                      <div
+                        className={
+                          cardArtUrl
+                            ? "rabtv-club-review-scrim"
+                            : "rabtv-club-plate-scrim"
+                        }
+                        aria-hidden="true"
+                      />
 
-                      <div className="relative z-10 space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              navigate({
-                                to: "/details",
-                                search: { id: rev.mediaId, type: rev.mediaType },
-                              })
-                            }
-                            className="text-sm font-black text-white hover:underline truncate text-left cursor-pointer"
+                      <div className="relative z-10 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <Link
+                              to="/details"
+                              search={{ id: rev.mediaId, type: rev.mediaType }}
+                              className="inline-flex items-center gap-1.5 text-sm sm:text-base font-black text-white hover:text-cyan-300 underline decoration-white/30 hover:decoration-cyan-300 underline-offset-2 truncate max-w-full drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
+                              title={`Open ${rev.title} details page`}
+                            >
+                              <span className="truncate">{rev.title}</span>
+                              <span className="text-[11px] shrink-0 opacity-80">↗</span>
+                            </Link>
+
+                            {/* Rich Movie / Show Metadata Strip (Year, Type, Runtime, Genres, TMDB Score) */}
+                            <div className="flex items-center flex-wrap gap-1.5 text-[10px] font-bold text-zinc-200">
+                              <span className="rounded bg-black/75 border border-white/15 px-1.5 py-0.5 uppercase tracking-wider text-white">
+                                {rev.mediaType === "tv" ? "TV" : "Movie"}
+                              </span>
+                              {meta?.year && (
+                                <span className="rounded bg-black/70 border border-white/15 px-1.5 py-0.5 tabular-nums">
+                                  {meta.year}
+                                </span>
+                              )}
+                              {meta?.runtimeLabel && (
+                                <span className="rounded bg-black/70 border border-white/15 px-1.5 py-0.5">
+                                  ⏱ {meta.runtimeLabel}
+                                </span>
+                              )}
+                              {meta?.tmdbRating && (
+                                <span className="rounded bg-black/70 border border-amber-400/35 px-1.5 py-0.5 text-amber-200">
+                                  TMDB ★ {meta.tmdbRating}
+                                </span>
+                              )}
+                              {meta?.genres && (
+                                <span className="truncate max-w-[180px] text-zinc-300">
+                                  {meta.genres}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div
+                            className="shrink-0 flex flex-col items-end gap-0.5"
+                            title={`Viewer rated ${ratingOutOf10} out of 10 stars`}
                           >
-                            {rev.title}
-                          </button>
-                          <span className="text-xs font-black text-amber-400 shrink-0">
-                            {"★".repeat(rev.rating)}
-                          </span>
+                            <span className="rounded-lg bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 text-[11px] font-black text-amber-300 tabular-nums">
+                              ★ {ratingOutOf10} / 10
+                            </span>
+                            <span className="text-[9px] tracking-tighter text-amber-400/90 leading-none">
+                              {"★".repeat(ratingOutOf10)}
+                              <span className="text-white/20">
+                                {"★".repeat(Math.max(0, 10 - ratingOutOf10))}
+                              </span>
+                            </span>
+                          </div>
                         </div>
 
                         {/* CLICKABLE REVIEWER NAME & AVATAR -> LAUNCHES UNIFIED MEMBER ACTION HUB */}
