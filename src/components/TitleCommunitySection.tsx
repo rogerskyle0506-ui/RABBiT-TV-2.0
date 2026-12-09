@@ -2,6 +2,8 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback, memo } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { AppTheme } from "@/lib/settings";
+import { getRawWatchHistory } from "@/lib/watch-history";
+import { getCachedArtworkSrcSync } from "@/lib/device-vault";
 import { MascotAvatar } from "@/components/MascotAvatar";
 import {
   ADMIN_STORE_UPDATED_EVENT,
@@ -88,13 +90,13 @@ const COMMUNITY_SECTION_STYLES = `
     --rabtv-comm-play-filter: hue-rotate(-150deg) saturate(1.16) brightness(1.06);
   }
 
-  /* Translucent Armored Community Shell & Sub-Panels */
+  /* Translucent Armored Community Shell & Sub-Panels (Safe Inset Inside Steel Rails) */
   .rabtv-comm-plate {
     position: relative;
     overflow: hidden;
     box-sizing: border-box;
-    padding: clamp(28px, 6.8vw, 42px) clamp(32px, 10%, 60px) !important;
-    background-color: rgba(12, 10, 9, 0.74);
+    padding: clamp(32px, 5vw, 48px) clamp(34px, 12.2%, 118px) clamp(34px, 5.2vw, 52px) !important;
+    background-color: rgba(12, 10, 9, 0.80);
     contain: layout paint;
   }
 
@@ -292,8 +294,35 @@ interface TitleCommunityProps {
   mediaType: "movie" | "tv";
   title: string;
   posterPath: string | null;
+  backdropPath?: string | null;
+  releaseYear?: string;
   appTheme: AppTheme;
   isLowRam?: boolean;
+  onWatchNow?: () => void;
+}
+
+function hasUserCompletedTitle(mediaId: string, mediaType: "movie" | "tv"): boolean {
+  if (!mediaId || typeof window === "undefined") return false;
+  const cleanId = String(mediaId).replace(/^(movie|tv)-/i, "").trim();
+  const prefId = `${mediaType}-${cleanId}`;
+  try {
+    const history = getRawWatchHistory();
+    return history.some((h) => {
+      const hId = String(h.id || "").trim();
+      const hClean = String(h.mediaId ?? h.id ?? "").replace(/^(movie|tv)-/i, "").trim();
+      const matchesId = hId === prefId || hId === cleanId || hClean === cleanId;
+      if (!matchesId) return false;
+      return Boolean(h.confirmedCompleted) || (h.progressPercent ?? 0) >= 100;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function normalizeDisplayRatingOutOf10(rawRating: number): number {
+  const n = Number(rawRating);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(1, Math.min(10, Math.round(n)));
 }
 
 type CommBtnVariant = "idle" | "active" | "primary" | "danger";
@@ -453,13 +482,20 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
   mediaType,
   title,
   posterPath,
+  backdropPath = null,
+  releaseYear,
   appTheme,
   isLowRam = false,
+  onWatchNow,
 }: TitleCommunityProps) {
   const navigate = useNavigate();
   const tokens = useMemo(() => getCommunityTokens(appTheme), [appTheme]);
 
-  const [expanded, setExpanded] = useState(false);
+  // Always show hosted ratings & reviews right inside this section on load
+  const [expanded, setExpanded] = useState(true);
+  const [hasCompletedWatch, setHasCompletedWatch] = useState<boolean>(() =>
+    hasUserCompletedTitle(mediaId, mediaType)
+  );
   const [loading, setLoading] = useState(false);
   const [summary, setSummary] = useState<TitleRatingSummary>({
     averageRating: 0,
@@ -480,7 +516,7 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
   );
 
   // Composer state (uncontrolled refs keep Android WebView typing strictly LTR)
-  const [starRating, setStarRating] = useState<number>(5);
+  const [starRating, setStarRating] = useState<number>(8);
   const [liked, setLiked] = useState<boolean>(true);
   const [isSpoiler, setIsSpoiler] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -562,28 +598,30 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
   useEffect(() => {
     setKidsLocked(isCommunityAccessLocked());
     setIdentity(getLocalCommunityIdentity());
-    if (expanded) {
-      void loadSummary(false);
-    }
-  }, [mediaId, mediaType, expanded, loadSummary]);
+    setHasCompletedWatch(hasUserCompletedTitle(mediaId, mediaType));
+    void loadSummary(false);
+  }, [mediaId, mediaType, loadSummary]);
 
   useEffect(() => {
     const onUpdate = () => {
       const nextId = getLocalCommunityIdentity();
       setIdentity(nextId);
       setKidsLocked(isCommunityAccessLocked());
+      setHasCompletedWatch(hasUserCompletedTitle(mediaId, mediaType));
       setRemoteBranding(getCachedBrandingConfig());
       setEnforcement(
         getActiveEnforcementForCurrentUser([nextId.publicHandle || ""])
       );
-      if (expanded) void loadSummary(false);
+      void loadSummary(false);
     };
     window.addEventListener(COMMUNITY_UPDATED_EVENT, onUpdate);
     window.addEventListener("rabtv_settings_updated", onUpdate);
+    window.addEventListener("rabtv_watch_history_updated", onUpdate);
     window.addEventListener(ADMIN_STORE_UPDATED_EVENT, onUpdate);
     return () => {
       window.removeEventListener(COMMUNITY_UPDATED_EVENT, onUpdate);
       window.removeEventListener("rabtv_settings_updated", onUpdate);
+      window.removeEventListener("rabtv_watch_history_updated", onUpdate);
       window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, onUpdate);
     };
   }, [expanded, loadSummary]);
@@ -621,6 +659,14 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
 
   const handleSubmitReview = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasUserCompletedTitle(mediaId, mediaType)) {
+      setHasCompletedWatch(false);
+      showFeedback(
+        false,
+        "🔒 Watch and complete this title first before posting a rating or review."
+      );
+      return;
+    }
     if (isCommunityReadOnly) {
       showFeedback(false, "🛡️ Community reviews are temporarily read-only.");
       return;
@@ -769,7 +815,27 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
     >
       <style>{COMMUNITY_SECTION_STYLES}</style>
 
-      {/* Main Community Backdrop (Movie Club Punk Rabbits in Bottom-Right) */}
+      {/* Subtle Blended Title Artwork Inside Container */}
+      {(backdropPath || posterPath) && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-4 rounded-2xl bg-cover bg-center opacity-20 mix-blend-lighten z-0"
+          style={{
+            backgroundImage: `url(${
+              getCachedArtworkSrcSync(
+                backdropPath
+                  ? `https://image.tmdb.org/t/p/w780${backdropPath}`
+                  : `https://image.tmdb.org/t/p/w500${posterPath}`
+              ) ||
+              (backdropPath
+                ? `https://image.tmdb.org/t/p/w780${backdropPath}`
+                : `https://image.tmdb.org/t/p/w500${posterPath}`)
+            })`,
+          }}
+        />
+      )}
+
+      {/* Main Community Backdrop */}
       <div
         className="rabtv-comm-plate-bg"
         aria-hidden="true"
@@ -782,28 +848,42 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
       <div className="rabtv-comm-plate-scrim" aria-hidden="true" />
 
       <div className="relative z-10 space-y-4">
-        {/* Clean Un-Nested Community Header (Zero Double-Frame Clipping) */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0 space-y-1 text-left">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-base sm:text-lg font-black text-white leading-snug drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
-                RABBiT TV Community Ratings & Reviews
+        {/* Clean, Crisp Community Header Layout (Zero Font Cramping or Rail Clipping) */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1.5 text-left">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h3 className="text-base sm:text-xl font-black tracking-tight text-white leading-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+                RABBiT TV Community Ratings &amp; Reviews
               </h3>
-              {summary.totalRatings > 0 && (
+              {summary.totalRatings > 0 ? (
                 <span
-                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${tokens.badge}`}
+                  className={`inline-flex items-center gap-1 rounded-full border px-3 py-0.5 text-xs font-black tracking-wide ${tokens.badge}`}
                 >
-                  ★ {summary.averageRating.toFixed(1)} / 5 (
-                  {summary.totalRatings})
+                  <span className="text-amber-400">★</span>
+                  <span>
+                    {summary.averageRating.toFixed(1)} / 10
+                  </span>
+                  <span className="opacity-75 font-bold">
+                    ({summary.totalRatings}{" "}
+                    {summary.totalRatings === 1 ? "rating" : "ratings"})
+                  </span>
+                </span>
+              ) : (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold ${tokens.badge}`}
+                >
+                  ☆ Unrated (0 / 10)
                 </span>
               )}
             </div>
-            <p className={`text-[11px] leading-relaxed ${tokens.subMuted}`}>
-              Anonymous handles • Strictly moderated • Async Watch Buddies
+            <p className={`text-xs font-medium leading-relaxed ${tokens.muted}`}>
+              {title}
+              {releaseYear ? ` (${releaseYear})` : ""} • 10-Star Viewer Scores •
+              Anonymous Handles • Strictly Moderated
             </p>
           </div>
 
-          <div className="grid grid-cols-2 sm:flex items-center gap-2.5 w-full sm:w-auto shrink-0">
+          <div className="grid grid-cols-2 sm:flex items-center gap-2.5 w-full md:w-auto shrink-0">
             <CommArmoredBtn
               variant="idle"
               onClick={() => navigate({ to: "/community" as any })}
@@ -816,7 +896,11 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
               onClick={() => setExpanded((v) => !v)}
               className="w-full sm:w-auto py-2.5 text-[11px] whitespace-nowrap"
             >
-              {expanded ? "Hide Reviews ▴" : "Rate & Reviews ▾"}
+              {expanded
+                ? "Collapse ▴"
+                : summary.totalRatings > 0
+                  ? `Reviews (${summary.totalRatings}) ▾`
+                  : "Rate & Review ▾"}
             </CommArmoredBtn>
           </div>
         </div>
@@ -843,13 +927,39 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
               />
             )}
 
-            {/* Kids Safe Lockout */}
+            {/* Kids Safe Lockout OR Watch-Completed Gate (Read-Only Until Watched & Completed!) */}
             {kidsLocked ? (
               <div
                 className={`rounded-2xl border bg-black/65 p-4 text-center text-xs ${tokens.sub} ${tokens.muted}`}
               >
                 🧒 Community ratings, comments, and Watch Buddy invites are
                 locked while Kids Safe Mode is active.
+              </div>
+            ) : !hasCompletedWatch ? (
+              <div
+                className={`rounded-2xl border bg-black/75 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left ${tokens.sub}`}
+              >
+                <div className="space-y-1 min-w-0">
+                  <p className="text-xs sm:text-sm font-black text-white">
+                    🔒 Watch &amp; Complete to Rate or Review (Out of 10 Stars)
+                  </p>
+                  <p className={`text-[11px] sm:text-xs leading-relaxed ${tokens.muted}`}>
+                    You can read all community ratings and reviews for{" "}
+                    <strong className="text-white">{title}</strong> below. Once
+                    you finish watching it (or mark it completed ✓ in Watch
+                    History), you&apos;ll unlock the 10-star rating &amp; review
+                    box!
+                  </p>
+                </div>
+                {onWatchNow && (
+                  <CommArmoredBtn
+                    variant="primary"
+                    onClick={onWatchNow}
+                    className="w-full sm:w-auto py-2.5 text-xs whitespace-nowrap shrink-0"
+                  >
+                    ▶ Watch Now
+                  </CommArmoredBtn>
+                )}
               </div>
             ) : !identity.publicHandle ? (
               /* Quick Anonymous Handle Setup (Protects real name!) */
@@ -917,27 +1027,33 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
                       </span>
                     </span>
 
-                    {/* 1-5 Star Selector */}
-                    <div
-                      className="flex items-center gap-1"
-                      role="radiogroup"
-                      aria-label="Star rating"
-                    >
-                      {[1, 2, 3, 4, 5].map((star) => (
-                        <button
-                          key={star}
-                          type="button"
-                          onClick={() => setStarRating(star)}
-                          className={`text-lg sm:text-xl leading-none transition hover:scale-110 cursor-pointer ${
-                            star <= starRating
-                              ? "text-amber-400"
-                              : "text-white/25"
-                          }`}
-                          aria-label={`Rate ${star} stars`}
-                        >
-                          ★
-                        </button>
-                      ))}
+                    {/* 1-10 Star Rating Selector */}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <div
+                        className="flex items-center gap-0.5 sm:gap-1"
+                        role="radiogroup"
+                        aria-label="Star rating out of 10"
+                      >
+                        {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((star) => (
+                          <button
+                            key={star}
+                            type="button"
+                            onClick={() => setStarRating(star)}
+                            className={`text-base sm:text-lg leading-none transition hover:scale-125 cursor-pointer ${
+                              star <= starRating
+                                ? "text-amber-400 drop-shadow-[0_0_6px_rgba(251,191,36,0.65)]"
+                                : "text-white/25 hover:text-amber-200/70"
+                            }`}
+                            aria-label={`Rate ${star} out of 10 stars`}
+                            title={`${star} / 10`}
+                          >
+                            ★
+                          </button>
+                        ))}
+                      </div>
+                      <span className="rounded-lg bg-amber-500/20 border border-amber-400/45 px-2 py-0.5 text-xs font-black text-amber-300 tabular-nums">
+                        {starRating} / 10
+                      </span>
                     </div>
                   </div>
 
@@ -1028,10 +1144,16 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
               </p>
             ) : summary.reviews.length === 0 ? (
               <div
-                className={`rounded-2xl border bg-black/65 p-4 text-center text-xs leading-relaxed ${tokens.sub} ${tokens.subMuted}`}
+                className={`rounded-2xl border bg-black/70 p-5 text-center space-y-1.5 ${tokens.sub}`}
               >
-                No RABBiT TV reviews for <strong>{title}</strong> yet. Be the
-                first movie buff to rate it!
+                <p className="text-sm font-black text-white">
+                  ⭐ No ratings or reviews for {title} yet!
+                </p>
+                <p className={`text-xs leading-relaxed max-w-lg mx-auto ${tokens.muted}`}>
+                  {hasCompletedWatch
+                    ? `You've finished ${title} — be the first RABBiT TV viewer to drop a 10-star rating and review above!`
+                    : `Watched ${title}? Finish watching it to unlock the 10-star rating & review box and be the first to share your verdict!`}
+                </p>
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -1073,12 +1195,25 @@ export const TitleCommunitySection = memo(function TitleCommunitySection({
                           </button>
 
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="text-xs font-black text-amber-400">
-                              {"★".repeat(rev.rating)}
-                              <span className="text-white/20">
-                                {"★".repeat(5 - rev.rating)}
-                              </span>
-                            </span>
+                            {(() => {
+                              const score10 = normalizeDisplayRatingOutOf10(rev.rating);
+                              return (
+                                <span
+                                  className="inline-flex items-center gap-1.5 text-xs font-black text-amber-400"
+                                  title={`${score10} out of 10 stars`}
+                                >
+                                  <span className="tracking-tight text-[11px] sm:text-xs">
+                                    {"★".repeat(score10)}
+                                    <span className="text-white/20">
+                                      {"★".repeat(Math.max(0, 10 - score10))}
+                                    </span>
+                                  </span>
+                                  <span className="rounded bg-amber-500/20 border border-amber-400/40 px-1.5 py-0.5 text-[10px] text-amber-200 tabular-nums">
+                                    {score10}/10
+                                  </span>
+                                </span>
+                              );
+                            })()}
                             <span
                               className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
                                 rev.liked
