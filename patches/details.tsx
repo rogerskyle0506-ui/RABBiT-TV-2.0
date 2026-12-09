@@ -167,13 +167,35 @@ const DETAILS_VIEWPORT_STYLES = `
     );
   }
 
+  /* Full-Width Cinematic Hero Banner (Matches Index Hero Width Across Mobile, Desktop & TV) */
+  .rabtv-dtl-hero-stage {
+    position: relative;
+    width: 100%;
+    height: clamp(320px, 56dvh, 580px);
+    box-sizing: border-box;
+  }
+
+  @media (max-width: 639px) {
+    .rabtv-dtl-hero-stage {
+      height: auto;
+      aspect-ratio: 2 / 3;
+      max-height: 70dvh;
+    }
+  }
+
+  @media (min-width: 1280px) {
+    .rabtv-dtl-hero-stage {
+      height: clamp(420px, 62dvh, 660px);
+    }
+  }
+
   /* Main Details Panel, Franchise Shelf & Custom Shelf Modal (rabbit-tv-details-panel-background.jpg) */
   .rabtv-dtl-panel {
     position: relative;
     overflow: hidden;
     box-sizing: border-box;
-    padding: clamp(28px, 6.8vw, 44px) clamp(32px, 10%, 62px) !important;
-    background-color: rgba(12, 10, 9, 0.74);
+    padding: clamp(34px, 5.2vw, 56px) clamp(34px, 12.2%, 124px) clamp(38px, 5.8vw, 60px) !important;
+    background-color: rgba(12, 10, 9, 0.78);
     contain: layout paint;
   }
 
@@ -411,7 +433,7 @@ const DETAILS_VIEWPORT_STYLES = `
     position: relative;
     overflow: hidden;
     box-sizing: border-box;
-    padding: clamp(20px, 5.2vw, 26px) clamp(32px, 11%, 48px) !important;
+    padding: clamp(22px, 3.4vw, 30px) clamp(30px, 13.5%, 54px) clamp(24px, 3.8vw, 32px) !important;
     background-color: #0c0a09;
     border: 0 !important;
     contain: layout paint;
@@ -2122,7 +2144,7 @@ export function DetailsPage() {
       )}
       <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-black/20 pointer-events-none z-0" />
 
-      <div className="relative z-10 max-w-5xl mx-auto min-w-0">
+      <div className="relative z-10 max-w-6xl mx-auto min-w-0">
         {/* Top Utility Bar: Compact Theme-Tuned Wrapper — Back to Home Left, IMDb Right */}
         <div className="rabtv-page-top-bar mb-4">
           <div className="rabtv-dual-wrapper rabtv-dtl-action-plate">
@@ -2182,10 +2204,10 @@ export function DetailsPage() {
             isBrokenFallback={isTitleBroken(String(mediaId)) || isTitleBroken(prefixedId)}
           />
 
-          {/* 3D Spin / Flip Cover Art -> Trailer Reveal (Proportional across all viewports) */}
+          {/* 3D Spin / Flip Full-Width Hero Cover Art -> Trailer Reveal (Matches Index Full-Width Banner!) */}
           <div
             data-tour="card-flip"
-            className="relative w-full max-w-[380px] sm:max-w-[430px] aspect-[2/3] max-h-[72dvh] cursor-pointer select-none"
+            className="rabtv-dtl-hero-stage cursor-pointer select-none"
             style={{ perspective: "1500px" }}
             onClick={() => !isFlipped && setIsFlipped(true)}
           >
@@ -2196,13 +2218,28 @@ export function DetailsPage() {
                 transform: isFlipped ? "rotateY(180deg)" : "rotateY(0deg)",
               }}
             >
-              {/* Front: Cover Art with Floating Bottom Metadata Pill & Theme-Matched Trailer Badge */}
+              {/* Front: Full-Width Widescreen Backdrop (Desktop/TV) + Crisp Poster Fallback (Mobile/Missing Backdrop) */}
               <div
                 className={`absolute inset-0 h-full w-full ${heroPosterRadius} overflow-hidden border bg-black ${
                   glowOff ? "shadow-2xl" : activeTheme.posterShadow
                 }`}
                 style={{ backfaceVisibility: "hidden" }}
               >
+                {/* Full-width widescreen artwork on sm+ screens; full-width poster on portrait phones */}
+                <img
+                  src={backdropUrl || poster}
+                  alt={title}
+                  decoding="async"
+                  onError={(e) => {
+                    const imgEl = e.currentTarget;
+                    const fb = remoteBackdrop || remotePoster;
+                    if (imgEl.src !== fb) {
+                      evictBrokenLocalArtwork(fb);
+                      imgEl.src = fb;
+                    }
+                  }}
+                  className="hidden sm:block h-full w-full object-cover object-center"
+                />
                 <img
                   src={poster}
                   alt={title}
@@ -2214,7 +2251,7 @@ export function DetailsPage() {
                       imgEl.src = remotePoster;
                     }
                   }}
-                  className="h-full w-full object-cover"
+                  className="block sm:hidden h-full w-full object-cover object-center"
                 />
                 <CoverArtStatusTint
                   mediaKey={buildStreamStatusKey({
@@ -2445,7 +2482,7 @@ export function DetailsPage() {
 
             {/* Overview Paragraph */}
             <p
-              className={`max-w-3xl text-xs sm:text-sm md:text-base leading-relaxed ${activeTheme.mutedText}`}
+              className={`w-full max-w-4xl text-xs sm:text-sm md:text-base leading-relaxed break-words ${activeTheme.mutedText}`}
             >
               {overview}
             </p>
@@ -2915,7 +2952,7 @@ export function DetailsPage() {
                   Production
                 </span>
                 <span
-                  className="text-xs sm:text-base font-black text-white leading-snug line-clamp-2 break-words block drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
+                  className="text-xs sm:text-sm font-black text-white leading-snug line-clamp-3 break-words block drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
                   title={productionCompanies}
                 >
                   {productionCompanies}
