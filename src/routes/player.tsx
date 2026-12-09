@@ -83,7 +83,6 @@ const MEMORY_CACHE_MAX_ENTRIES = 32;
 
 const FETCH_TIMEOUT_MS = 8000;
 const PLAYER_SERVER_STORAGE_KEY = "rabtv_preferred_cinema_stream_v4";
-const STRICT_IFRAME_LOCK_STORAGE_KEY = "rabtv_strict_iframe_lock_v2";
 const SILENT_PROBE_TIMEOUT_MS = 2800;
 const SILENT_IFRAME_TIMEOUT_MS = 5600;
 const CURTAIN_SETTLE_MS = 350;
@@ -248,21 +247,6 @@ function getSavedCinemaStream(): CinemaStreamId {
   }
   const healthy = CINEMA_STREAMS.find((s) => !sessionFailedStreams.has(s.id));
   return healthy ? healthy.id : "rabbit-s1";
-}
-
-function getSavedStrictIframeLock(): boolean {
-  if (typeof window === "undefined") return false;
-  const isWeb = getPlatformCapabilities().isWeb;
-  try {
-    const saved = localStorage.getItem(STRICT_IFRAME_LOCK_STORAGE_KEY);
-    if (saved === "1") return true;
-    if (saved === "0") return false;
-    // Default ON for ALL Web browsers (blocks 100% of popups, new tabs & top-page redirects!)
-    // On Native Android APK, MainActivity.java native firewall already blocks redirects & popups.
-    return isWeb;
-  } catch {
-    return isWeb;
-  }
 }
 
 function getNextHealthyStream(
@@ -1556,9 +1540,6 @@ export function PlayerPage() {
   const [iframePausedByUser, setIframePausedByUser] = useState<boolean>(false);
   const playerIframeRef = useRef<HTMLIFrameElement>(null);
   const [playerReloadNonce, setPlayerReloadNonce] = useState<number>(0);
-  const [strictIframeLock, setStrictIframeLock] = useState<boolean>(() =>
-    getSavedStrictIframeLock()
-  );
   const [castActive, setCastActive] = useState<boolean>(() => getCastState().active);
   const [liveProgressPct, setLiveProgressPct] = useState<number | null>(null);
   const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(
@@ -2551,23 +2532,6 @@ export function PlayerPage() {
     }
   };
 
-  const handleToggleStrictLock = () => {
-    const nextLock = !strictIframeLock;
-    iframeLoadedRef.current = false;
-    setStrictIframeLock(nextLock);
-    setPlayerReloadNonce((n) => n + 1);
-    try {
-      localStorage.setItem(STRICT_IFRAME_LOCK_STORAGE_KEY, nextLock ? "1" : "0");
-    } catch {
-      // ignore storage errors
-    }
-    showToast(
-      nextLock
-        ? "🛡️ Clean Sandbox Lock ON — zero popups or redirects can escape."
-        : "🛡️ Clean Sandbox Lock OFF — standard ad-shield active."
-    );
-  };
-
   const handleReturnToDetails = () => {
     navigate({
       to: "/details",
@@ -3192,35 +3156,6 @@ export function PlayerPage() {
 
             <button
               type="button"
-              onClick={handleToggleStrictLock}
-              className={`rabtv-plr-btn shrink-0 rounded-xl text-white ${
-                largeButtons ? "px-3 py-2 text-xs" : "px-2.5 py-1.5 text-[11px]"
-              } font-bold whitespace-nowrap transition hover:scale-[1.03] active:scale-95 cursor-pointer focus:outline-none focus:ring-2 ${themeTokens.ring}`}
-              title="Toggle strict iframe sandbox lock (blocks popups & redirects)"
-            >
-              <span
-                className={`rabtv-plr-btn-art ${
-                  strictIframeLock
-                    ? "rabtv-plr-btn-art--active"
-                    : "rabtv-plr-btn-art--idle"
-                }`}
-                aria-hidden="true"
-                style={{
-                  backgroundImage: `url(${
-                    strictIframeLock
-                      ? RABBIT_TV_PLAYER_ACTION_ACTIVE_URL
-                      : RABBIT_TV_PLAYER_ACTION_IDLE_URL
-                  })`,
-                }}
-              />
-              <span className="rabtv-plr-btn-scrim" aria-hidden="true" />
-              <span className="rabtv-plr-btn-label">
-                🛡️ {strictIframeLock ? "Lock ON" : "Clean Lock"}
-              </span>
-            </button>
-
-            <button
-              type="button"
               onClick={handleSilentRefresh}
               className={`rabtv-plr-btn shrink-0 rounded-xl text-white ${
                 largeButtons ? "px-3.5 py-2 text-xs" : "px-3 py-1.5 text-[11px]"
@@ -3282,17 +3217,11 @@ export function PlayerPage() {
           ) : (
           <iframe
             ref={playerIframeRef}
-            key={`stable-player-${activeStream}-${strictIframeLock ? "locked" : "open"}-${mediaId}-${season}-${episode}-${playerReloadNonce}`}
+            key={`stable-player-${activeStream}-${mediaId}-${season}-${episode}-${playerReloadNonce}`}
             src={embedUrl}
             title={`${title} — Rabbit Cinema`}
             loading="eager"
             referrerPolicy="origin"
-            {...(strictIframeLock
-              ? {
-                  sandbox:
-                    "allow-scripts allow-same-origin allow-forms allow-presentation",
-                }
-              : {})}
             onLoad={() => {
               const loadGen = streamLoadGenRef.current;
               iframeLoadedRef.current = true;
