@@ -917,7 +917,7 @@ const VIEWPORT_HEADER_STYLES = `
     position: relative;
     overflow: hidden;
     box-sizing: border-box;
-    padding: clamp(24px, 5%, 36px) clamp(24px, 6.2%, 46px) !important;
+    padding: clamp(28px, 4.6vw, 40px) clamp(36px, 11.5%, 118px) !important;
     background-color: #0c0a09;
   }
 
