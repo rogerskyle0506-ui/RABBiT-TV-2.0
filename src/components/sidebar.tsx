@@ -250,13 +250,23 @@ export const globalFeedOptions = [
 
 export type GlobalFeedOption = (typeof globalFeedOptions)[number];
 
-// Unified Punk-Neon Console Assets (Reused from Index & Community Overhaul — Zero New Images)
+// Unified Punk-Neon Console Assets (Full Armored Theme Suite across Drawer, Panels, Dropdowns & Buttons)
 const RABBIT_PILL_ACTIVE =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg";
 const RABBIT_PILL_INACTIVE =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg";
 const RABBIT_DRAWER_FRAME =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg";
+const RABBIT_SUBPANEL_BG =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-details-panel-background.jpg";
+const RABBIT_STAT_CARD_BG =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-stat-card-background.jpg";
+const RABBIT_ACTION_BTN_IDLE =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-action-secondary.jpg";
+const RABBIT_ACTION_BTN_PRIMARY =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg";
+const RABBIT_DROPDOWN_BG =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-dropdown-trigger-idle.jpg";
 const RABBIT_DIVIDER =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/main/assets/rabbit-divider.jpg";
 
@@ -1523,7 +1533,7 @@ export function Sidebar({
     reader.readAsText(file);
   };
 
-  const crystalSubPanelClass = `rabtv-sb-drop relative w-full p-3.5 sm:p-4 rounded-2xl mt-2 overflow-hidden box-border backdrop-blur-xl border space-y-3.5 ${tokens.subPanel}`;
+  const crystalSubPanelClass = `rabtv-sb-drop rabtv-sb-armored-subpanel relative w-full px-5 py-4 sm:px-6 sm:py-5 rounded-2xl mt-2 overflow-hidden box-border backdrop-blur-xl border space-y-3.5 ${tokens.subPanel}`;
 
   const toggleSection = (section: ConsolidatedSection) => {
     setActiveSection((prev) => (prev === section ? null : section));
@@ -1555,7 +1565,7 @@ export function Sidebar({
       <button
         type="button"
         onClick={() => toggleSection(sectionId)}
-        className={`crystal-menu-pill w-full max-w-full flex items-center justify-between gap-2 px-3 sm:px-3.5 py-2.5 sm:py-3 text-left text-xs font-extrabold text-white relative overflow-hidden rounded-2xl border cursor-pointer box-border transition-all duration-200 ease-out hover:brightness-110 active:scale-[0.99] focus:outline-none ${
+        className={`crystal-menu-pill w-full max-w-full flex items-center justify-between gap-2 px-5 sm:px-6 py-3 text-left text-xs font-extrabold text-white relative overflow-hidden rounded-2xl border cursor-pointer box-border transition-all duration-200 ease-out hover:brightness-110 active:scale-[0.99] focus:outline-none ${
           isActive ? tokens.accordionActive : tokens.accordionIdle
         }`}
       >
@@ -1621,6 +1631,58 @@ export function Sidebar({
           pointer-events: none;
           z-index: 0;
         }
+        /* Armored Profile Header Card */
+        [data-tour="sidebar-profile-header"] {
+          position: relative;
+          background-color: #0c0a09 !important;
+          background-image: linear-gradient(180deg, rgba(12,10,9,0.52), rgba(12,10,9,0.72)), url("${RABBIT_STAT_CARD_BG}");
+          background-size: 100% 100%;
+          background-position: center center;
+          padding: 16px 20px !important;
+        }
+        /* Armored Expanded Accordion Sub-Panels (Safe Inset Inside Metal Frame!) */
+        .rabtv-sb-armored-subpanel {
+          position: relative;
+          background-color: #0c0a09 !important;
+          background-image: linear-gradient(180deg, rgba(12,10,9,0.72), rgba(12,10,9,0.84)), url("${RABBIT_SUBPANEL_BG}");
+          background-size: 100% 100%;
+          background-position: center center;
+          background-repeat: no-repeat;
+        }
+        /* Armored Dropdown Selects inside Sidebar */
+        [data-tour="sidebar"] select {
+          background-color: #0c0a09 !important;
+          background-image: linear-gradient(180deg, rgba(12,10,9,0.42), rgba(12,10,9,0.62)), url("${RABBIT_DROPDOWN_BG}");
+          background-size: 100% 100%;
+          background-position: center center;
+          padding-left: 16px !important;
+          padding-right: 28px !important;
+        }
+        /* Armored Action Buttons & Links inside Sidebar (Header, Sub-Panels, Support, License & Admin) */
+        [data-tour="sidebar"] .rabtv-sb-armored-subpanel button:not([class*="rounded-full h-6 w-11"]):not([class*="h-6 w-11"]),
+        [data-tour="sidebar"] .rabtv-sb-armored-subpanel a,
+        [data-tour="sidebar-profile-header"] button,
+        [data-tour="sidebar-support"] button,
+        [data-tour="sidebar-updates"] button,
+        [data-tour="sidebar-license"] button,
+        [data-tour="sidebar-referrals"] button,
+        [data-tour="sidebar-messenger"] button {
+          background-image: linear-gradient(180deg, rgba(12,10,9,0.38), rgba(12,10,9,0.58)), url("${RABBIT_ACTION_BTN_IDLE}");
+          background-size: 100% 100%;
+          background-position: center center;
+          text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
+        }
+        /* Active / Primary Highlighted Sidebar Buttons use Crimson/Theme Active Plate */
+        [data-tour="sidebar"] .rabtv-sb-armored-subpanel button[class*="bg-gradient-to-r"],
+        [data-tour="sidebar"] .rabtv-sb-armored-subpanel a[class*="bg-gradient-to-r"],
+        [data-tour="sidebar-support"] button[class*="bg-gradient-to-r"],
+        [data-tour="sidebar-updates"] button[class*="bg-gradient-to-r"],
+        [data-tour="sidebar-license"] button[class*="bg-gradient-to-r"] {
+          background-image: linear-gradient(180deg, rgba(12,10,9,0.22), rgba(12,10,9,0.38)), url("${RABBIT_ACTION_BTN_PRIMARY}") !important;
+          background-size: 100% 100%;
+          background-position: center center;
+          filter: var(--rabtv-sb-filter);
+        }
         @keyframes crystalBladeSwipeIn {
           0% {
             opacity: 0;
@@ -1677,7 +1739,7 @@ export function Sidebar({
       {/* Armored Punk-Neon Console Blade Drawer (9-Sliced — Zero Border Stretch & 100% Safe Inner Bay) */}
       <div
         data-tour="sidebar"
-        className={`relative w-full max-w-[min(420px,calc(100vw-16px))] h-[calc(100dvh-16px)] sm:h-[calc(100dvh-92px)] xl:h-[calc(100dvh-120px)] max-h-[calc(100dvh-16px)] rounded-[28px] bg-[#0c0a09]/96 flex flex-col z-10 animate-crystal-blade-in overflow-hidden pt-14 pb-14 px-9 sm:px-10 pointer-events-auto box-border backdrop-blur-2xl ${tokens.drawerShell}`}
+        className={`relative w-full max-w-[min(420px,calc(100vw-16px))] h-[calc(100dvh-16px)] sm:h-[calc(100dvh-126px)] xl:h-[calc(100dvh-136px)] max-h-[calc(100dvh-16px)] rounded-[28px] bg-[#0c0a09]/96 flex flex-col z-10 animate-crystal-blade-in overflow-hidden pt-14 pb-14 px-9 sm:px-10 pointer-events-auto box-border backdrop-blur-2xl ${tokens.drawerShell}`}
       >
         {/* 9-Sliced Punk-Neon Armored Outer Frame (Reused rabbit-tv-community-card-frame.jpg) */}
         <div className="rabtv-sb-9slice-shell" aria-hidden="true" />
