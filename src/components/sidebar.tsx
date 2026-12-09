@@ -250,6 +250,77 @@ export const globalFeedOptions = [
 
 export type GlobalFeedOption = (typeof globalFeedOptions)[number];
 
+const GLOBAL_FEED_BADGE_ICON: Record<GlobalFeedOption, string> = {
+  "All (Default)": "🌐",
+  "Canada (All)": "🇨🇦",
+  "British": "🇬🇧",
+  "Australian": "🇦🇺",
+  "English": "🇺🇸",
+  "Russian": "🇷🇺",
+  "Ukrainian": "🇺🇦",
+  "Spanish": "🇪🇸",
+  "French": "🇫🇷",
+  "German": "🇩🇪",
+  "Portuguese": "🇧🇷",
+  "Italian": "🇮🇹",
+  "Hungarian": "🇭🇺",
+  "Polish": "🇵🇱",
+  "Dutch": "🇳🇱",
+  "Turkish": "🇹🇷",
+  "Arabic / Islamic": "🇸🇦",
+  "Hindi / Indian": "🇮🇳",
+  "Punjabi": "🇮🇳",
+  "Tagalog / Filipino": "🇵🇭",
+  "Chinese": "🇨🇳",
+  "Japanese": "🇯🇵",
+  "Korean": "🇰🇷",
+  "Vietnamese": "🇻🇳",
+  "Greek": "🇬🇷",
+  "Romanian": "🇷🇴",
+  "Swedish": "🇸🇪",
+  "Hebrew": "🇮🇱",
+  "Urdu": "🇵🇰",
+};
+
+function splitLeadingBadgeAndText(
+  raw: string,
+  fallbackBadge = "🌐"
+): { badge: string; text: string } {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return { badge: fallbackBadge, text: "" };
+  const spaceIdx = trimmed.indexOf(" ");
+  if (spaceIdx > 0 && spaceIdx <= 8) {
+    const first = trimmed.slice(0, spaceIdx);
+    // Treat leading token as a flag/emoji badge if it contains non-ASCII symbols
+    if (/[^ - ]/.test(first)) {
+      return {
+        badge: first,
+        text: trimmed.slice(spaceIdx + 1).trim(),
+      };
+    }
+  }
+  return { badge: fallbackBadge, text: trimmed };
+}
+
+function formatCompactThemeLabel(themeId: AppTheme, fallback: string): string {
+  switch (themeId) {
+    case "violet":
+      return "🟣 Violet";
+    case "red":
+      return "🔴 Red";
+    case "midnight":
+      return "🔵 Midnight";
+    case "emerald":
+      return "🟢 Emerald";
+    case "amber":
+      return "🟠 Amber";
+    case "cyan":
+      return "🔷 Cyan";
+    default:
+      return fallback;
+  }
+}
+
 // Unified Punk-Neon Console Assets (Full Armored Theme Suite across Drawer, Panels, Dropdowns & Buttons)
 const RABBIT_PILL_ACTIVE =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg";
@@ -690,7 +761,9 @@ export function Sidebar({
   getPrimaryAccentColor,
 }: SidebarProps) {
   const sidebarContentRef = useRef<HTMLDivElement>(null);
-  const lastScrollYRef = useRef<number>(0);
+  const openedAtRef = useRef<number>(0);
+  const backdropTouchStartYRef = useRef<number | null>(null);
+  const backdropWheelAccumRef = useRef<number>(0);
 
   const [activeSection, setActiveSection] =
     useState<ConsolidatedSection>(null);
@@ -1091,25 +1164,25 @@ export function Sidebar({
     }
   }, []);
 
-  // Close sidebar if main window scrolls significantly (paused while ReferralModal or Walkthrough is open)
+  // Lock background page scroll while sidebar is open so internal scrolling / touch bounce
+  // can NEVER nudge the background or randomly close the sidebar.
+  // The sidebar ONLY closes when the user taps Close, presses Esc, or clicks/scrolls DIRECTLY on the backdrop behind it!
   useEffect(() => {
-    if (!isOpen || isReferralModalOpen || isAccountManagerOpen || isModeratorModalOpen || typeof window === "undefined") return;
-    lastScrollYRef.current = window.scrollY;
+    if (!isOpen || typeof document === "undefined") return;
+    openedAtRef.current = Date.now();
+    backdropTouchStartYRef.current = null;
+    backdropWheelAccumRef.current = 0;
 
-    const handleWindowScroll = () => {
-      if (document.body?.dataset?.walkthroughActive === "true") {
-        lastScrollYRef.current = window.scrollY;
-        return;
-      }
-      if (Math.abs(window.scrollY - lastScrollYRef.current) > 60) {
-        setActiveSection(null);
-        onClose();
-      }
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverscroll = document.documentElement.style.overscrollBehavior;
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overscrollBehavior = "none";
+
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overscrollBehavior = prevHtmlOverscroll;
     };
-
-    window.addEventListener("scroll", handleWindowScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleWindowScroll);
-  }, [isOpen, isReferralModalOpen, isAccountManagerOpen, onClose]);
+  }, [isOpen]);
 
   // Allow InteractiveWalkthrough to expand specific accordions & scroll them into view
   useEffect(() => {
@@ -1189,7 +1262,67 @@ export function Sidebar({
     setActiveSection(null);
     setIsReferralModalOpen(false);
     setIsAccountManagerOpen(false);
+    backdropTouchStartYRef.current = null;
+    backdropWheelAccumRef.current = 0;
     onClose();
+  };
+
+  const canDismissFromBackdrop = () => {
+    if (isReferralModalOpen || isAccountManagerOpen || isModeratorModalOpen) {
+      return false;
+    }
+    if (typeof document !== "undefined" && document.body?.dataset?.walkthroughActive === "true") {
+      return false;
+    }
+    // 260ms grace window right after opening prevents double-tap / focus bounce self-close
+    return Date.now() - openedAtRef.current > 260;
+  };
+
+  const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (!canDismissFromBackdrop()) return;
+    handleCloseSidebar();
+  };
+
+  const handleBackdropWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (!canDismissFromBackdrop()) return;
+    backdropWheelAccumRef.current += Math.abs(e.deltaY);
+    if (backdropWheelAccumRef.current >= 55) {
+      const scrollDelta = e.deltaY;
+      backdropWheelAccumRef.current = 0;
+      handleCloseSidebar();
+      if (typeof window !== "undefined") {
+        window.requestAnimationFrame(() => {
+          window.scrollBy({ top: scrollDelta, behavior: "auto" });
+        });
+      }
+    }
+  };
+
+  const handleBackdropTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    backdropTouchStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleBackdropTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || backdropTouchStartYRef.current === null) return;
+    if (!canDismissFromBackdrop()) return;
+    const curY = e.touches[0]?.clientY ?? backdropTouchStartYRef.current;
+    const deltaY = backdropTouchStartYRef.current - curY;
+    if (Math.abs(deltaY) >= 55) {
+      backdropTouchStartYRef.current = null;
+      handleCloseSidebar();
+      if (typeof window !== "undefined") {
+        window.requestAnimationFrame(() => {
+          window.scrollBy({ top: deltaY, behavior: "auto" });
+        });
+      }
+    }
+  };
+
+  const handleBackdropTouchEnd = () => {
+    backdropTouchStartYRef.current = null;
   };
 
   const handleScrollSidebar = (direction: "up" | "down") => {
@@ -1533,7 +1666,7 @@ export function Sidebar({
     reader.readAsText(file);
   };
 
-  const crystalSubPanelClass = `rabtv-sb-drop rabtv-sb-armored-subpanel relative w-full px-5 py-4 sm:px-6 sm:py-5 rounded-2xl mt-2 overflow-hidden box-border backdrop-blur-xl border space-y-3.5 ${tokens.subPanel}`;
+  const crystalSubPanelClass = `rabtv-sb-drop rabtv-sb-armored-subpanel relative w-full px-3.5 py-3.5 sm:px-5 sm:py-4 rounded-2xl mt-2 overflow-hidden box-border backdrop-blur-xl border space-y-3.5 ${tokens.subPanel}`;
 
   const toggleSection = (section: ConsolidatedSection) => {
     setActiveSection((prev) => (prev === section ? null : section));
@@ -1565,7 +1698,7 @@ export function Sidebar({
       <button
         type="button"
         onClick={() => toggleSection(sectionId)}
-        className={`crystal-menu-pill w-full max-w-full flex items-center justify-between gap-2 px-5 sm:px-6 py-3 text-left text-xs font-extrabold text-white relative overflow-hidden rounded-2xl border cursor-pointer box-border transition-all duration-200 ease-out hover:brightness-110 active:scale-[0.99] focus:outline-none ${
+        className={`crystal-menu-pill w-full max-w-full flex items-center justify-between gap-1.5 px-4 sm:px-5 py-2.5 sm:py-3 text-left text-[11.5px] sm:text-xs font-extrabold text-white relative overflow-hidden rounded-2xl border cursor-pointer box-border transition-all duration-200 ease-out hover:brightness-110 active:scale-[0.99] focus:outline-none ${
           isActive ? tokens.accordionActive : tokens.accordionIdle
         }`}
       >
@@ -1590,7 +1723,7 @@ export function Sidebar({
         <div className="relative z-10 flex items-center gap-1.5 shrink-0">
           {subtitleBadge && (
             <span
-              className={`rounded-full border px-2 py-0.5 text-[9px] font-bold whitespace-nowrap ${tokens.accordionBadge}`}
+              className={`rounded-full border px-1.5 py-0.5 text-[8.5px] font-bold whitespace-nowrap max-w-[82px] truncate ${tokens.accordionBadge}`}
             >
               {subtitleBadge}
             </span>
@@ -1608,7 +1741,7 @@ export function Sidebar({
   };
 
   return (
-    <div className="rabtv-vidsrc-protected fixed inset-0 z-50 flex justify-end items-center sm:items-start p-2 sm:pt-[76px] xl:pt-[104px] sm:pr-4 sm:pb-3 pointer-events-none">
+    <div className="rabtv-vidsrc-protected rabtv-sb-overlay fixed inset-0 z-[100050] flex justify-end items-center sm:items-start p-2 sm:pt-[76px] xl:pt-[104px] sm:pr-4 sm:pb-3 pointer-events-none">
       <style>{`
         :root, html[data-theme="violet"] { --rabtv-sb-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02); }
         html[data-theme="red"] { --rabtv-sb-filter: hue-rotate(0deg) saturate(1.08) brightness(1.0); }
@@ -1631,6 +1764,44 @@ export function Sidebar({
           pointer-events: none;
           z-index: 0;
         }
+
+        /* Responsive Drawer Sizing — Full, Clear & Easy to Read in Landscape Phones & Tablets! */
+        .rabtv-sb-drawer {
+          width: min(430px, calc(100vw - 14px));
+          height: calc(100dvh - 16px);
+          max-height: calc(100dvh - 16px);
+          padding: 48px 28px 48px 28px;
+        }
+        @media (min-width: 640px) and (min-height: 541px) {
+          .rabtv-sb-drawer {
+            width: min(440px, calc(100vw - 24px));
+            height: calc(100dvh - 104px);
+            max-height: calc(100dvh - 104px);
+            padding: 50px 36px 50px 36px;
+          }
+        }
+        @media (max-height: 540px) {
+          .rabtv-sb-overlay {
+            padding: 6px 10px !important;
+            align-items: stretch !important;
+          }
+          .rabtv-sb-drawer {
+            width: min(560px, calc(100vw - 20px)) !important;
+            max-width: min(560px, calc(100vw - 20px)) !important;
+            height: calc(100dvh - 12px) !important;
+            max-height: calc(100dvh - 12px) !important;
+            padding: 32px 30px 32px 30px !important;
+          }
+          .rabtv-sb-scroll-up {
+            top: 6px !important;
+            height: 20px !important;
+          }
+          .rabtv-sb-scroll-down {
+            bottom: 6px !important;
+            height: 20px !important;
+          }
+        }
+
         /* Armored Profile Header Card */
         [data-tour="sidebar-profile-header"] {
           position: relative;
@@ -1638,42 +1809,127 @@ export function Sidebar({
           background-image: linear-gradient(180deg, rgba(12,10,9,0.52), rgba(12,10,9,0.72)), url("${RABBIT_STAT_CARD_BG}");
           background-size: 100% 100%;
           background-position: center center;
-          padding: 16px 20px !important;
+          padding: 14px 16px !important;
         }
         /* Armored Expanded Accordion Sub-Panels (Safe Inset Inside Metal Frame!) */
         .rabtv-sb-armored-subpanel {
           position: relative;
           background-color: #0c0a09 !important;
-          background-image: linear-gradient(180deg, rgba(12,10,9,0.72), rgba(12,10,9,0.84)), url("${RABBIT_SUBPANEL_BG}");
+          background-image: linear-gradient(180deg, rgba(12,10,9,0.74), rgba(12,10,9,0.86)), url("${RABBIT_SUBPANEL_BG}");
           background-size: 100% 100%;
           background-position: center center;
           background-repeat: no-repeat;
         }
-        /* Armored Dropdown Selects inside Sidebar */
-        [data-tour="sidebar"] select {
-          background-color: #0c0a09 !important;
-          background-image: linear-gradient(180deg, rgba(12,10,9,0.42), rgba(12,10,9,0.62)), url("${RABBIT_DROPDOWN_BG}");
+
+        /* Wide Armored Dropdown with Flag/Globe Inside the Right Black Box (82.5% X) */
+        .rabtv-sb-select-shell {
+          position: relative;
+          width: 100%;
+          height: 44px;
+          border-radius: 12px;
+          overflow: hidden;
+          background-color: #0c0a09;
+        }
+        .rabtv-sb-select-shell-bg {
+          position: absolute;
+          inset: 0;
+          background-image: linear-gradient(180deg, rgba(12,10,9,0.28), rgba(12,10,9,0.48)), url("${RABBIT_DROPDOWN_BG}");
           background-size: 100% 100%;
           background-position: center center;
-          padding-left: 16px !important;
-          padding-right: 28px !important;
+          background-repeat: no-repeat;
+          filter: var(--rabtv-sb-filter);
+          pointer-events: none;
+          z-index: 0;
         }
-        /* Armored Action Buttons & Links inside Sidebar (Header, Sub-Panels, Support, License & Admin) */
-        [data-tour="sidebar"] .rabtv-sb-armored-subpanel button:not([class*="rounded-full h-6 w-11"]):not([class*="h-6 w-11"]),
+        .rabtv-sb-select-armored {
+          position: relative;
+          z-index: 10;
+          width: 100%;
+          height: 100%;
+          background: transparent !important;
+          background-image: none !important;
+          border: 0 !important;
+          padding-left: 16px !important;
+          padding-right: 32% !important;
+          color: #ffffff;
+          font-size: 12px;
+          font-weight: 800;
+          cursor: pointer;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          overflow: hidden;
+          appearance: none;
+          -webkit-appearance: none;
+        }
+        .rabtv-sb-select-armored:focus {
+          outline: none;
+        }
+        .rabtv-sb-select-badge {
+          position: absolute;
+          left: 82.5%;
+          top: 50%;
+          transform: translate(-50%, -50%);
+          z-index: 15;
+          pointer-events: none;
+          font-size: 15px;
+          line-height: 1;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.9));
+        }
+        .rabtv-sb-select-caret {
+          position: absolute;
+          right: 3.2%;
+          top: 50%;
+          transform: translateY(-50%);
+          z-index: 15;
+          pointer-events: none;
+          font-size: 10px;
+          color: rgba(255, 255, 255, 0.85);
+          line-height: 1;
+        }
+
+        /* Compact Selects (Caption/Subtitle 3-Col & Greeting Style) — Clean Readable Text, Zero Squeeze! */
+        .rabtv-sb-select-compact {
+          background-color: rgba(12, 10, 9, 0.90) !important;
+          background-image: none !important;
+          padding-left: 8px !important;
+          padding-right: 20px !important;
+          min-width: 0;
+        }
+
+        /* Multi-Line Option Cards (Poster Frame Style, Poster Info Layout, Messenger/Referral Launchers) */
+        .rabtv-sb-option-card {
+          background-color: rgba(12, 10, 9, 0.84) !important;
+          background-image: linear-gradient(180deg, rgba(12,10,9,0.58), rgba(12,10,9,0.78)), url("${RABBIT_STAT_CARD_BG}") !important;
+          background-size: 100% 100% !important;
+          background-position: center center !important;
+          padding: 11px 16px !important;
+          text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+        }
+        .rabtv-sb-option-card--active {
+          background-image: linear-gradient(180deg, rgba(12,10,9,0.34), rgba(12,10,9,0.56)), url("${RABBIT_STAT_CARD_BG}") !important;
+          box-shadow: 0 0 18px var(--rabtv-neon-glow);
+        }
+
+        /* Standard Single-Line Armored Action Buttons & Links (Excludes Toggles, Multi-Line Cards, Tiles & Mini Chips!) */
+        [data-tour="sidebar"] .rabtv-sb-armored-subpanel button:not([class*="h-6 w-11"]):not(.rabtv-sb-option-card):not(.rabtv-sb-tile-btn):not(.rabtv-sb-chip-btn),
         [data-tour="sidebar"] .rabtv-sb-armored-subpanel a,
+        [data-tour="sidebar"] .rabtv-sb-armored-subpanel label.rabtv-sb-armored-btn,
         [data-tour="sidebar-profile-header"] button,
         [data-tour="sidebar-support"] button,
         [data-tour="sidebar-updates"] button,
-        [data-tour="sidebar-license"] button,
-        [data-tour="sidebar-referrals"] button,
-        [data-tour="sidebar-messenger"] button {
-          background-image: linear-gradient(180deg, rgba(12,10,9,0.38), rgba(12,10,9,0.58)), url("${RABBIT_ACTION_BTN_IDLE}");
+        [data-tour="sidebar-license"] button {
+          background-image: linear-gradient(180deg, rgba(12,10,9,0.36), rgba(12,10,9,0.56)), url("${RABBIT_ACTION_BTN_IDLE}");
           background-size: 100% 100%;
           background-position: center center;
+          padding-left: 14px;
+          padding-right: 14px;
           text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
         }
-        /* Active / Primary Highlighted Sidebar Buttons use Crimson/Theme Active Plate */
-        [data-tour="sidebar"] .rabtv-sb-armored-subpanel button[class*="bg-gradient-to-r"],
+        /* Active / Primary Highlighted Single-Line Sidebar Buttons use Crimson/Theme Active Plate */
+        [data-tour="sidebar"] .rabtv-sb-armored-subpanel button[class*="bg-gradient-to-r"]:not(.rabtv-sb-option-card):not(.rabtv-sb-tile-btn):not(.rabtv-sb-chip-btn),
         [data-tour="sidebar"] .rabtv-sb-armored-subpanel a[class*="bg-gradient-to-r"],
         [data-tour="sidebar-support"] button[class*="bg-gradient-to-r"],
         [data-tour="sidebar-updates"] button[class*="bg-gradient-to-r"],
@@ -1730,18 +1986,26 @@ export function Sidebar({
         }
       `}</style>
 
-      {/* Light Transparent Backdrop so Background Media/Catalog Stays Visible */}
+      {/* Direct Backdrop Behind Sidebar: ONLY clicking OR scrolling directly on this backdrop closes the sidebar */}
       <div
-        className="fixed inset-0 bg-black/30 backdrop-blur-[2px] pointer-events-auto transition-opacity duration-300"
-        onClick={handleCloseSidebar}
+        className="fixed inset-0 bg-black/35 backdrop-blur-[2px] pointer-events-auto transition-opacity duration-300"
+        onClick={handleBackdropClick}
+        onWheel={handleBackdropWheel}
+        onTouchStart={handleBackdropTouchStart}
+        onTouchMove={handleBackdropTouchMove}
+        onTouchEnd={handleBackdropTouchEnd}
       />
 
-      {/* Armored Punk-Neon Console Blade Drawer (9-Sliced — Zero Border Stretch & 100% Safe Inner Bay) */}
+      {/* Armored Punk-Neon Console Blade Drawer (Stops all pointer/wheel/touch bubbling so background never moves!) */}
       <div
         data-tour="sidebar"
-        className={`relative w-full max-w-[min(420px,calc(100vw-16px))] h-[calc(100dvh-16px)] sm:h-[calc(100dvh-126px)] xl:h-[calc(100dvh-136px)] max-h-[calc(100dvh-16px)] rounded-[28px] bg-[#0c0a09]/96 flex flex-col z-10 animate-crystal-blade-in overflow-hidden pt-14 pb-14 px-9 sm:px-10 pointer-events-auto box-border backdrop-blur-2xl ${tokens.drawerShell}`}
+        onClick={(e) => e.stopPropagation()}
+        onWheel={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+        className={`rabtv-sb-drawer relative rounded-[28px] bg-[#0c0a09]/96 flex flex-col z-10 animate-crystal-blade-in overflow-hidden pointer-events-auto box-border backdrop-blur-2xl ${tokens.drawerShell}`}
       >
-        {/* 9-Sliced Punk-Neon Armored Outer Frame (Reused rabbit-tv-community-card-frame.jpg) */}
+        {/* 9-Sliced Punk-Neon Armored Outer Frame */}
         <div className="rabtv-sb-9slice-shell" aria-hidden="true" />
         <div
           className={`absolute inset-0 bg-gradient-to-b pointer-events-none z-0 ${tokens.drawerOverlay}`}
@@ -1751,17 +2015,17 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => handleScrollSidebar("up")}
-          className={`absolute top-4 left-1/2 -translate-x-1/2 z-20 w-14 h-6 border rounded-full flex items-center justify-center text-xs font-bold transition hover:scale-105 cursor-pointer ${tokens.scrollBtn}`}
+          className={`rabtv-sb-scroll-up absolute top-3.5 left-1/2 -translate-x-1/2 z-20 w-14 h-6 border rounded-full flex items-center justify-center text-xs font-bold transition hover:scale-105 cursor-pointer ${tokens.scrollBtn}`}
           title="Scroll Up"
           aria-label="Scroll sidebar up"
         >
           ▲
         </button>
 
-        {/* Scrollable Inner Container (Strictly Clipped Inside Neon Frame Safe Zone) */}
+        {/* Scrollable Inner Container (overscroll-contain traps scroll 100% inside sidebar!) */}
         <div
           ref={sidebarContentRef}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 pt-2.5 pb-6 w-full max-w-full rounded-2xl scrollbar-none relative z-10 box-border"
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y px-2 pt-2 pb-5 w-full max-w-full rounded-2xl scrollbar-none relative z-10 box-border"
           style={{
             maskImage:
               "linear-gradient(to bottom, transparent 0%, black 2.5%, black 97.5%, transparent 100%)",
@@ -1905,27 +2169,54 @@ export function Sidebar({
                         </span>
                       </div>
 
-                      <select
-                        value={appLangPref}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setAppLangPref(val);
-                          setAppLanguagePreference(val);
-                          setEffectiveAppLang(getEffectiveAppLanguage());
-                        }}
-                        aria-label="App Display Language"
-                        className={`h-10 w-full rounded-xl border px-3 text-xs font-bold focus:outline-none cursor-pointer ${tokens.inputClass}`}
-                      >
-                        {SUPPORTED_APP_LANGUAGES.map((lang) => (
-                          <option
-                            key={lang.code}
-                            value={lang.code}
-                            className={tokens.optionBg}
-                          >
-                            {lang.nativeLabel}
-                          </option>
-                        ))}
-                      </select>
+                      {(() => {
+                        const activeLangEntry =
+                          SUPPORTED_APP_LANGUAGES.find((l) => l.code === appLangPref) ||
+                          SUPPORTED_APP_LANGUAGES.find((l) => l.code === effectiveAppLang) ||
+                          SUPPORTED_APP_LANGUAGES[0];
+                        const { badge: langBadge } = splitLeadingBadgeAndText(
+                          activeLangEntry?.nativeLabel || "",
+                          "🌐"
+                        );
+                        return (
+                          <div className="rabtv-sb-select-shell">
+                            <div className="rabtv-sb-select-shell-bg" aria-hidden="true" />
+                            <select
+                              value={appLangPref}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setAppLangPref(val);
+                                setAppLanguagePreference(val);
+                                setEffectiveAppLang(getEffectiveAppLanguage());
+                              }}
+                              aria-label="App Display Language"
+                              className="rabtv-sb-select-armored"
+                            >
+                              {SUPPORTED_APP_LANGUAGES.map((lang) => {
+                                const { text: cleanLangText } = splitLeadingBadgeAndText(
+                                  lang.nativeLabel,
+                                  "🌐"
+                                );
+                                return (
+                                  <option
+                                    key={lang.code}
+                                    value={lang.code}
+                                    className={tokens.optionBg}
+                                  >
+                                    {cleanLangText}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                            <span className="rabtv-sb-select-badge" aria-hidden="true">
+                              {langBadge}
+                            </span>
+                            <span className="rabtv-sb-select-caret" aria-hidden="true">
+                              ▼
+                            </span>
+                          </div>
+                        );
+                      })()}
 
                       <div className="flex items-center justify-between gap-2">
                         <span className={`text-[10px] truncate ${tokens.subMutedText}`}>
@@ -1939,7 +2230,7 @@ export function Sidebar({
                               setAppLangPref("en");
                               setEffectiveAppLang("en");
                             }}
-                            className="shrink-0 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[10px] font-black text-white cursor-pointer"
+                            className="rabtv-sb-chip-btn shrink-0 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[10px] font-black text-white cursor-pointer"
                           >
                             ↺ Revert to English
                           </button>
@@ -1959,31 +2250,41 @@ export function Sidebar({
                               resetRegionalSuiteToDefault();
                               setSelectedGlobalFeed("All (Default)");
                             }}
-                            className="shrink-0 rounded-lg bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[9.5px] font-extrabold text-zinc-200 cursor-pointer"
+                            className="rabtv-sb-chip-btn shrink-0 rounded-lg bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[9.5px] font-extrabold text-zinc-200 cursor-pointer"
                           >
                             ↺ Reset Global
                           </button>
                         )}
                       </div>
-                      <select
-                        value={selectedGlobalFeed}
-                        onChange={(e) =>
-                          handleGlobalFeedChange(
-                            e.target.value as GlobalFeedOption
-                          )
-                        }
-                        className={`h-10 w-full rounded-xl border px-3 text-xs font-bold focus:outline-none cursor-pointer ${tokens.inputClass}`}
-                      >
-                        {globalFeedOptions.map((opt) => (
-                          <option
-                            key={opt}
-                            value={opt}
-                            className={tokens.optionBg}
-                          >
-                            🌐 {opt}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="rabtv-sb-select-shell">
+                        <div className="rabtv-sb-select-shell-bg" aria-hidden="true" />
+                        <select
+                          value={selectedGlobalFeed}
+                          onChange={(e) =>
+                            handleGlobalFeedChange(
+                              e.target.value as GlobalFeedOption
+                            )
+                          }
+                          aria-label="Region and Language Catalog Feed"
+                          className="rabtv-sb-select-armored"
+                        >
+                          {globalFeedOptions.map((opt) => (
+                            <option
+                              key={opt}
+                              value={opt}
+                              className={tokens.optionBg}
+                            >
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="rabtv-sb-select-badge" aria-hidden="true">
+                          {GLOBAL_FEED_BADGE_ICON[selectedGlobalFeed] || "🌐"}
+                        </span>
+                        <span className="rabtv-sb-select-caret" aria-hidden="true">
+                          ▼
+                        </span>
+                      </div>
                       <p className={`text-[9.5px] leading-snug ${tokens.subMutedText}`}>
                         Prioritizes your chosen language &amp; region first, then automatically fills any gaps with your secondary language so catalogs are never empty.
                       </p>
@@ -2002,7 +2303,7 @@ export function Sidebar({
                               setStartupTab(tab);
                               setStartupTabState(tab);
                             }}
-                            className={`rounded-xl py-2 px-2 text-[11px] font-bold whitespace-nowrap truncate transition-all cursor-pointer hover:scale-[1.03] ${
+                            className={`rounded-xl min-h-[36px] py-2 px-2.5 text-[10.5px] font-bold whitespace-nowrap truncate transition-all cursor-pointer hover:scale-[1.03] ${
                               startupTab === tab
                                 ? `${getPrimaryBgColor(
                                     appTheme
@@ -2037,7 +2338,7 @@ export function Sidebar({
                           <Link
                             to="/live-tv"
                             onClick={handleCloseSidebar}
-                            className={`flex h-9 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-bold transition hover:scale-[1.02] ${tokens.subtlePill}`}
+                            className={`flex min-h-[38px] items-center justify-center gap-1 rounded-xl px-3 py-2 text-[11px] font-bold whitespace-nowrap transition hover:scale-[1.02] ${tokens.subtlePill}`}
                           >
                             <span>📡 Live TV</span>
                           </Link>
@@ -2045,11 +2346,11 @@ export function Sidebar({
                         <Link
                           to="/watch-history"
                           onClick={handleCloseSidebar}
-                          className={`flex h-9 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-extrabold shadow-md transition hover:scale-[1.02] ${getPrimaryBgColor(
+                          className={`flex min-h-[38px] items-center justify-center gap-1 rounded-xl px-3 py-2 text-[11px] font-extrabold whitespace-nowrap shadow-md transition hover:scale-[1.02] ${getPrimaryBgColor(
                             appTheme
                           )}`}
                         >
-                          <span>Watch History</span>
+                          <span>🕒 History</span>
                         </Link>
                       </div>
                     </div>
@@ -2079,7 +2380,7 @@ export function Sidebar({
                             key={t.id}
                             type="button"
                             onClick={() => onThemeChange(t.id)}
-                            className={`rounded-xl p-2 text-xs font-bold whitespace-nowrap truncate transition-all text-left w-full cursor-pointer hover:scale-[1.03] ${
+                            className={`rounded-xl min-h-[36px] py-2 px-3 text-[11px] font-bold whitespace-nowrap truncate transition-all text-center w-full cursor-pointer hover:scale-[1.03] ${
                               appTheme === t.id
                                 ? `${getPrimaryBgColor(
                                     t.id
@@ -2087,7 +2388,7 @@ export function Sidebar({
                                 : tokens.subtlePill
                             }`}
                           >
-                            {t.label}
+                            {formatCompactThemeLabel(t.id, t.label)}
                           </button>
                         ))}
                       </div>
@@ -2107,7 +2408,7 @@ export function Sidebar({
                               setPosterShape(opt.id);
                               setPosterShapeState(opt.id);
                             }}
-                            className={`rounded-xl py-2 px-1 text-[10px] font-bold leading-tight text-center transition-all cursor-pointer hover:scale-[1.03] ${
+                            className={`rabtv-sb-tile-btn rounded-xl min-h-[44px] py-2 px-1.5 text-[10px] font-bold leading-snug text-center flex items-center justify-center transition-all cursor-pointer hover:scale-[1.03] ${
                               posterShape === opt.id
                                 ? `${getPrimaryBgColor(
                                     appTheme
@@ -2135,12 +2436,10 @@ export function Sidebar({
                               setPosterCardStyle(opt.id);
                               setPosterCardStyleState(opt.id);
                             }}
-                            className={`w-full rounded-xl px-3 py-2 text-left transition-all cursor-pointer hover:scale-[1.02] ${
+                            className={`rabtv-sb-option-card w-full rounded-xl text-left border transition-all cursor-pointer hover:scale-[1.01] ${
                               posterCardStyle === opt.id
-                                ? `${getPrimaryBgColor(
-                                    appTheme
-                                  )} text-white shadow-md ring-1 ring-white/30`
-                                : tokens.subtlePill
+                                ? `rabtv-sb-option-card--active border-white/50 text-white ring-1 ring-white/40`
+                                : `${tokens.subBox} text-white/90 hover:border-white/35`
                             }`}
                           >
                             <span className="block text-xs font-extrabold">
@@ -2168,12 +2467,10 @@ export function Sidebar({
                               setPosterInfoLayout(opt.id);
                               setPosterInfoLayoutState(opt.id);
                             }}
-                            className={`w-full rounded-xl px-3 py-2 text-left transition-all cursor-pointer hover:scale-[1.02] ${
+                            className={`rabtv-sb-option-card w-full rounded-xl text-left border transition-all cursor-pointer hover:scale-[1.01] ${
                               posterInfoLayout === opt.id
-                                ? `${getPrimaryBgColor(
-                                    appTheme
-                                  )} text-white shadow-md ring-1 ring-white/30`
-                                : tokens.subtlePill
+                                ? `rabtv-sb-option-card--active border-white/50 text-white ring-1 ring-white/40`
+                                : `${tokens.subBox} text-white/90 hover:border-white/35`
                             }`}
                           >
                             <span className="block text-xs font-extrabold">
@@ -2231,7 +2528,7 @@ export function Sidebar({
                               key={size}
                               type="button"
                               onClick={() => onSizeChange(size)}
-                              className={`rounded-xl py-2 text-xs font-bold capitalize transition-all cursor-pointer hover:scale-105 ${
+                              className={`rabtv-sb-tile-btn rounded-xl py-2 px-2 text-xs font-bold capitalize transition-all cursor-pointer hover:scale-105 ${
                                 cardSize === size
                                   ? `${getPrimaryBgColor(
                                       appTheme
@@ -2259,7 +2556,7 @@ export function Sidebar({
                             key={scale}
                             type="button"
                             onClick={() => onHistoryOverscaleChange(scale)}
-                            className={`rounded-xl py-1.5 text-xs font-bold capitalize transition-all cursor-pointer hover:scale-105 ${
+                            className={`rabtv-sb-tile-btn rounded-xl py-2 px-1 text-[11px] font-bold capitalize transition-all cursor-pointer hover:scale-105 ${
                               historyOverscale === scale
                                 ? `${getPrimaryBgColor(
                                     appTheme
@@ -2316,7 +2613,7 @@ export function Sidebar({
                                 setGlowIntensity(opt.id);
                                 setGlowIntensityState(opt.id);
                               }}
-                              className={`rounded-xl py-1.5 px-1 text-[10px] font-bold transition-all cursor-pointer hover:scale-105 ${
+                              className={`rabtv-sb-tile-btn rounded-xl py-2 px-1.5 text-[10px] font-bold transition-all cursor-pointer hover:scale-105 ${
                                 glowIntensity === opt.id
                                   ? `${getPrimaryBgColor(
                                       appTheme
@@ -2577,7 +2874,7 @@ export function Sidebar({
                             <button
                               type="button"
                               onClick={() => setMascotPickerTab("custom")}
-                              className={`rounded-lg px-2 py-0.5 text-[10px] font-extrabold transition cursor-pointer ${
+                              className={`rabtv-sb-chip-btn rounded-lg px-2 py-0.5 text-[10px] font-extrabold transition cursor-pointer ${
                                 mascotPickerTab === "custom"
                                   ? `${getPrimaryBgColor(appTheme)} text-white shadow`
                                   : tokens.subtlePill
@@ -2588,7 +2885,7 @@ export function Sidebar({
                             <button
                               type="button"
                               onClick={() => setMascotPickerTab("emoji")}
-                              className={`rounded-lg px-2 py-0.5 text-[10px] font-extrabold transition cursor-pointer ${
+                              className={`rabtv-sb-chip-btn rounded-lg px-2 py-0.5 text-[10px] font-extrabold transition cursor-pointer ${
                                 mascotPickerTab === "emoji"
                                   ? `${getPrimaryBgColor(appTheme)} text-white shadow`
                                   : tokens.subtlePill
@@ -2614,7 +2911,7 @@ export function Sidebar({
                                   }}
                                   title={badge.label}
                                   aria-label={badge.label}
-                                  className={`p-1 rounded-2xl border flex items-center justify-center transition-all cursor-pointer hover:scale-105 ${
+                                  className={`rabtv-sb-tile-btn p-1 rounded-2xl border flex items-center justify-center transition-all cursor-pointer hover:scale-105 ${
                                     isSelected
                                       ? `${getPrimaryBgColor(
                                           appTheme
@@ -2644,7 +2941,7 @@ export function Sidebar({
                                   snapshotActiveProfile();
                                 }}
                                 title={m.label}
-                                className={`py-1.5 rounded-xl text-base transition-all cursor-pointer hover:scale-110 ${
+                                className={`rabtv-sb-tile-btn py-1.5 rounded-xl text-base transition-all cursor-pointer hover:scale-110 ${
                                   profileMascot === m.id
                                     ? `${getPrimaryBgColor(
                                         appTheme
@@ -2670,7 +2967,7 @@ export function Sidebar({
                             setGreetingStyle(val);
                             setGreetingStyleState(val);
                           }}
-                          className={`h-9 w-full rounded-xl border px-3 text-xs font-bold focus:outline-none cursor-pointer ${tokens.inputClass}`}
+                          className={`rabtv-sb-select-compact h-9 w-full rounded-xl border text-xs font-bold focus:outline-none cursor-pointer ${tokens.inputClass}`}
                         >
                           {GREETING_STYLE_OPTIONS.map((g) => (
                             <option
@@ -2730,7 +3027,7 @@ export function Sidebar({
                               setClockFormat(nextFmt);
                               setClockFormatState(nextFmt);
                             }}
-                            className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer ${tokens.subBox} ${tokens.accentText}`}
+                            className={`rabtv-sb-chip-btn px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer ${tokens.subBox} ${tokens.accentText}`}
                             title="Toggle 12h / 24h"
                           >
                             {clockFormat.toUpperCase()}
@@ -2782,7 +3079,7 @@ export function Sidebar({
                                   setTextScale(sc);
                                   setTextScaleState(sc);
                                 }}
-                                className={`rounded-xl py-1.5 text-xs font-bold uppercase transition cursor-pointer ${
+                                className={`rabtv-sb-tile-btn rounded-xl py-2 px-2 text-[11px] font-bold uppercase transition cursor-pointer ${
                                   textScale === sc
                                     ? `${getPrimaryBgColor(
                                         appTheme
@@ -2986,7 +3283,7 @@ export function Sidebar({
                                 setTvOverscan(opt.value);
                                 setTvOverscanState(opt.value);
                               }}
-                              className={`rounded-xl py-1.5 text-[10px] font-bold transition cursor-pointer ${
+                              className={`rabtv-sb-tile-btn rounded-xl py-2 px-1 text-[10.5px] font-bold transition cursor-pointer ${
                                 tvOverscan === opt.value
                                   ? `${getPrimaryBgColor(
                                       appTheme
@@ -3015,7 +3312,7 @@ export function Sidebar({
                                 })
                               )
                             }
-                            className={`h-8 rounded-lg border px-1.5 text-[10px] font-bold ${tokens.inputClass}`}
+                            className={`rabtv-sb-select-compact h-9 w-full rounded-xl border text-[10.5px] font-bold cursor-pointer ${tokens.inputClass}`}
                           >
                             <option value="normal" className={tokens.optionBg}>
                               Normal
@@ -3037,7 +3334,7 @@ export function Sidebar({
                                 })
                               )
                             }
-                            className={`h-8 rounded-lg border px-1.5 text-[10px] font-bold ${tokens.inputClass}`}
+                            className={`rabtv-sb-select-compact h-9 w-full rounded-xl border text-[10.5px] font-bold cursor-pointer ${tokens.inputClass}`}
                           >
                             <option value="white" className={tokens.optionBg}>
                               White
@@ -3059,7 +3356,7 @@ export function Sidebar({
                                 })
                               )
                             }
-                            className={`h-8 rounded-lg border px-1.5 text-[10px] font-bold ${tokens.inputClass}`}
+                            className={`rabtv-sb-select-compact h-9 w-full rounded-xl border text-[10.5px] font-bold cursor-pointer ${tokens.inputClass}`}
                           >
                             <option value="none" className={tokens.optionBg}>
                               No Box
@@ -3089,7 +3386,7 @@ export function Sidebar({
                         <button
                           type="button"
                           onClick={() => void handleKidsLockToggle()}
-                          className={`px-3 py-1.5 rounded-xl text-[10px] font-extrabold shrink-0 transition cursor-pointer ${
+                          className={`px-3.5 py-2 rounded-xl text-[10.5px] font-extrabold whitespace-nowrap shrink-0 transition cursor-pointer ${
                             kidsLocked
                               ? "bg-emerald-600 text-white shadow"
                               : `border ${tokens.secondaryBtn}`
@@ -3229,7 +3526,7 @@ export function Sidebar({
 
                       <button
                         type="submit"
-                        className={`w-full py-2.5 rounded-xl ${getPrimaryBgColor(
+                        className={`w-full py-2.5 px-5 rounded-xl ${getPrimaryBgColor(
                           appTheme
                         )} text-xs font-extrabold shadow-lg transition hover:scale-[1.02] cursor-pointer`}
                       >
@@ -3288,7 +3585,7 @@ export function Sidebar({
                             key={opt.id}
                             type="button"
                             onClick={() => handleRamModeChange(opt.id)}
-                            className={`rounded-xl py-2 px-1 text-xs font-extrabold whitespace-nowrap transition-all cursor-pointer hover:scale-[1.03] ${
+                            className={`rabtv-sb-tile-btn rounded-xl py-2 px-1.5 text-[11px] font-extrabold whitespace-nowrap transition-all cursor-pointer hover:scale-[1.03] ${
                               ramMode === opt.id
                                 ? `${getPrimaryBgColor(
                                     appTheme
@@ -3344,7 +3641,7 @@ export function Sidebar({
                             key={q}
                             type="button"
                             onClick={() => handleStreamQualitySelect(q)}
-                            className={`rounded-xl py-2 text-[11px] font-bold uppercase transition-all cursor-pointer hover:scale-105 ${
+                            className={`rabtv-sb-tile-btn rounded-xl py-2 px-1 text-[11px] font-bold uppercase transition-all cursor-pointer hover:scale-105 ${
                               activeStreamQuality === q
                                 ? `${getPrimaryBgColor(
                                     appTheme
@@ -3471,7 +3768,7 @@ export function Sidebar({
                               const updated = await getDeviceVaultStats();
                               setVaultStats(updated);
                             }}
-                            className="w-full py-2 px-2 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 text-xs font-black text-white cursor-pointer"
+                            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 text-[11px] font-black text-white leading-snug text-center cursor-pointer"
                           >
                             🔓 Grant File &amp; Storage Access
                           </button>
@@ -3505,7 +3802,7 @@ export function Sidebar({
                               setTmdbSyncBusy(false);
                             }
                           }}
-                          className={`w-full py-2 px-2 rounded-xl text-xs font-extrabold transition cursor-pointer disabled:opacity-50 ${getPrimaryBgColor(
+                          className={`w-full py-2.5 px-4 rounded-xl text-[11px] font-extrabold leading-snug text-center transition cursor-pointer disabled:opacity-50 ${getPrimaryBgColor(
                             appTheme
                           )} text-white`}
                         >
@@ -3518,7 +3815,7 @@ export function Sidebar({
                       <button
                         type="button"
                         onClick={handlePurgeVolatileCaches}
-                        className={`w-full py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer hover:scale-[1.02] ${tokens.subtlePill}`}
+                        className={`w-full py-2.5 px-4 rounded-xl text-[11px] font-bold leading-snug text-center transition-all cursor-pointer hover:scale-[1.02] ${tokens.subtlePill}`}
                       >
                         🧹 Purge Stream & Metadata Caches
                       </button>
@@ -3568,7 +3865,7 @@ export function Sidebar({
                               setSleepTimerMinutes(opt.value);
                               setSleepTimerMin(opt.value);
                             }}
-                            className={`rounded-xl py-2 px-1 text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer hover:scale-105 ${
+                            className={`rabtv-sb-tile-btn rounded-xl py-2 px-1.5 text-[10.5px] font-bold whitespace-nowrap transition-all cursor-pointer hover:scale-105 ${
                               sleepTimerMin === opt.value
                                 ? `${getPrimaryBgColor(
                                     appTheme
@@ -3702,7 +3999,7 @@ export function Sidebar({
                           💾 Export JSON
                         </button>
                         <label
-                          className={`text-center cursor-pointer rounded-xl px-2 py-2 text-xs font-bold whitespace-nowrap transition-all hover:scale-[1.03] ${tokens.subtlePill}`}
+                          className={`rabtv-sb-armored-btn text-center cursor-pointer rounded-xl px-2 py-2 text-xs font-bold whitespace-nowrap transition-all hover:scale-[1.03] ${tokens.subtlePill}`}
                         >
                           🔄 Restore
                           <input
@@ -3737,7 +4034,7 @@ export function Sidebar({
                     handleCloseSidebar();
                     triggerOpenUserChat({ initialTab: "chats" });
                   }}
-                  className={`rabtv-sb-pop-item w-full max-w-full overflow-hidden rounded-2xl border p-3 text-left cursor-pointer focus:outline-none focus:ring-2 ${tokens.highlightCard} ${tokens.focusRing}`}
+                  className={`rabtv-sb-pop-item rabtv-sb-option-card w-full max-w-full overflow-hidden rounded-2xl border text-left cursor-pointer focus:outline-none focus:ring-2 ${tokens.highlightCard} ${tokens.focusRing}`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -3774,7 +4071,7 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={() => setIsReferralModalOpen(true)}
-                className={`rabtv-sb-pop-item w-full max-w-full overflow-hidden rounded-2xl border p-3 text-left cursor-pointer focus:outline-none focus:ring-2 ${tokens.referralCard}`}
+                className={`rabtv-sb-pop-item rabtv-sb-option-card w-full max-w-full overflow-hidden rounded-2xl border text-left cursor-pointer focus:outline-none focus:ring-2 ${tokens.referralCard}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -4125,7 +4422,7 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => handleScrollSidebar("down")}
-          className={`absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 w-14 h-6 border rounded-full flex items-center justify-center text-xs font-bold transition hover:scale-110 cursor-pointer ${tokens.scrollBtn}`}
+          className={`rabtv-sb-scroll-down absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 w-14 h-6 border rounded-full flex items-center justify-center text-xs font-bold transition hover:scale-110 cursor-pointer ${tokens.scrollBtn}`}
           title="Scroll Down"
           aria-label="Scroll sidebar down"
         >
