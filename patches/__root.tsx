@@ -101,6 +101,7 @@ import {
   triggerOpenUserChat,
   fetchUserChatNetwork,
   countUnreadUserMessages,
+  countIncomingFriendRequests,
   fetchChatReportsForAdmin,
   type OpenUserChatPayload,
 } from "@/lib/user-chat-service";
@@ -1524,6 +1525,7 @@ function RootComponent() {
   const [userChatLaunchPayload, setUserChatLaunchPayload] =
     useState<OpenUserChatPayload | null>(null);
   const [unreadUserChatCount, setUnreadUserChatCount] = useState(0);
+  const [incomingFriendReqCount, setIncomingFriendReqCount] = useState(0);
   const [activeAppLang, setActiveAppLang] = useState<string>(() =>
     getEffectiveAppLanguage()
   );
@@ -2289,6 +2291,7 @@ function RootComponent() {
       !userChatAllowed
     ) {
       setUnreadUserChatCount(0);
+      setIncomingFriendReqCount(0);
       return;
     }
 
@@ -2301,7 +2304,9 @@ function RootComponent() {
         const res = await fetchUserChatNetwork({ force: false, maxAgeMs: 24_000 });
         if (cancelled || !res.ok) return;
         const count = countUnreadUserMessages(res.doc);
+        const friendReqs = countIncomingFriendRequests(res.doc);
         setUnreadUserChatCount(count);
+        setIncomingFriendReqCount(friendReqs);
         if (count > prevUnread && document.hidden) {
           void sendBackgroundSystemNotification(
             "💬 RABBiT TV Community Chat",
@@ -3243,7 +3248,33 @@ function RootComponent() {
             !showSplashIntro &&
             !isPlayerRoute &&
             !showUserChatModal && (
-              <div className="rabtv-vidsrc-protected fixed bottom-4 right-4 z-[99985]">
+              <div className="rabtv-vidsrc-protected fixed bottom-4 right-4 z-[99985] flex items-center gap-2">
+                {incomingFriendReqCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      triggerOpenUserChat({
+                        initialTab: "chats",
+                        openFriendRequests: true,
+                      })
+                    }
+                    aria-label={`${incomingFriendReqCount} pending friend request${incomingFriendReqCount === 1 ? "" : "s"}`}
+                    title={`${incomingFriendReqCount} incoming Friend Request${incomingFriendReqCount === 1 ? "" : "s"}`}
+                    style={{
+                      backgroundImage: `url(${ROOT_FOOTER_BTN_IDLE_URL})`,
+                      backgroundSize: "100% 100%",
+                      filter: "var(--rabtv-wrap-filter)",
+                    }}
+                    className="relative flex items-center gap-1.5 rounded-full border border-amber-400/75 px-3 py-2.5 text-xs font-black text-amber-200 shadow-[0_10px_30px_rgba(0,0,0,0.88),0_0_18px_rgba(245,158,11,0.45)] hover:scale-105 active:scale-95 transition cursor-pointer"
+                  >
+                    <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                      👤+
+                    </span>
+                    <span className="relative z-10 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-amber-400 px-1.5 text-[10px] font-black text-black ring-2 ring-black animate-pulse">
+                      {incomingFriendReqCount > 9 ? "9+" : incomingFriendReqCount}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => triggerOpenUserChat({ initialTab: "chats" })}
