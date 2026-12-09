@@ -76,6 +76,9 @@ export const DEFAULT_FILE_BUCKET_MAP: Record<string, string> = {
 
   // Bucket 2: Chat & Community
   "user_chats_network.json": "community",
+  "user_chat_reports.json": "community",
+  "member_profiles_v2.json": "community",
+  "chat_handshakes.json": "community",
   "community_profiles.json": "community",
   "community_buddies.json": "community",
   "community_reviews.json": "community",
@@ -179,6 +182,15 @@ interface GistCacheSlot {
 
 const slots = new Map<string, GistCacheSlot>();
 let cachedRegistry: GistRegistrySchema | null = null;
+let lastGlobalWriteError: string | null = null;
+
+export function getLastGistWriteError(gistId?: string): string | null {
+  if (gistId && slots.has(gistId.trim())) {
+    const s = slots.get(gistId.trim());
+    if (s?.lastError) return s.lastError;
+  }
+  return lastGlobalWriteError;
+}
 let cachedRegistryAt = 0;
 let registryLoadInFlight: Promise<GistRegistrySchema> | null = null;
 const bucketCreateInFlight = new Map<string, Promise<string | null>>();
@@ -777,110 +789,137 @@ function patchSingleGistDirect(
 
   const runWrite = async (): Promise<boolean> => {
     const now = Date.now();
-    if (slot.rateLimitedUntil > now) return false;
+    if (slot.rateLimitedUntil > now) {
+      const secs = Math.max(1, Math.ceil((slot.rateLimitedUntil - now) / 1000));
+      slot.lastError = `GitHub relay cooling down (${secs}s)`;
+      lastGlobalWriteError = slot.lastError;
+      return false;
+    }
 
     const bodyStr = JSON.stringify({ files });
     const limit = options?.maxPayloadBytes ?? 950 * 1024;
     if (bodyStr.length > limit) {
-      slot.lastError = `Blocked oversized Gist PATCH (${bodyStr.length} bytes > ${limit})`;
+      slot.lastError = `Blocked oversized Gist PATCH (${Math.round(bodyStr.length / 1024)}KB > ${Math.round(limit / 1024)}KB)`;
+      lastGlobalWriteError = slot.lastError;
       console.error(slot.lastError);
       return false;
     }
 
-    const sinceLast = Date.now() - slot.lastMutationAt;
-    if (sinceLast < MUTATION_PACING_MS) {
-      await sleepMs(MUTATION_PACING_MS - sinceLast);
-    }
-
     const apiUrl = `https://api.github.com/gists/${encodeURIComponent(cleanId)}`;
-    slot.lastMutationAt = Date.now();
+    const timeoutMs = Math.max(MIN_FULL_GIST_TIMEOUT_MS, options?.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 
-    try {
-      const res = await fetchWithAbortTimeout(
-        apiUrl,
-        {
-          method: "PATCH",
-          headers: {
-            Authorization: `Bearer ${DEFAULT_GH_PAT}`,
-            Accept: "application/vnd.github+json",
-            "Content-Type": "application/json",
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const sinceLast = Date.now() - slot.lastMutationAt;
+      if (sinceLast < MUTATION_PACING_MS) {
+        await sleepMs(MUTATION_PACING_MS - sinceLast);
+      }
+      slot.lastMutationAt = Date.now();
+
+      try {
+        const res = await fetchWithAbortTimeout(
+          apiUrl,
+          {
+            method: "PATCH",
+            headers: {
+              Authorization: `Bearer ${DEFAULT_GH_PAT}`,
+              Accept: "application/vnd.github+json",
+              "Content-Type": "application/json",
+            },
+            body: bodyStr,
           },
-          body: bodyStr,
-        },
-        Math.max(MIN_FULL_GIST_TIMEOUT_MS, options?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
-      );
-      slot.lastHttpStatus = res.status;
+          timeoutMs
+        );
+        slot.lastHttpStatus = res.status;
 
-      if (res.status === 403 || res.status === 429) {
-        updateRateLimitFromHeaders(slot, res);
-        slot.lastError = `Gist PATCH failed (HTTP ${res.status})`;
-        return false;
-      }
-
-      if (!res.ok) {
-        slot.lastError = `Gist PATCH failed (HTTP ${res.status})`;
-        return false;
-      }
-
-      slot.lastError = null;
-      const updated = await res.json().catch(() => null);
-      const etag = res.headers.get("etag") || null;
-      const dateHeader = res.headers.get("date");
-      const parsedServerMs = dateHeader ? Date.parse(dateHeader) : NaN;
-      const serverTimeMs = !isNaN(parsedServerMs) ? parsedServerMs : Date.now();
-
-      if (updated && typeof updated.files === "object") {
-        const nextFiles = updated.files as Record<string, GistFilePayload>;
-        for (const [k, v] of Object.entries(files)) {
-          if (v !== null && nextFiles[k]) {
-            nextFiles[k].content = v.content;
-            nextFiles[k].truncated = false;
-          }
+        if (res.status === 403 || res.status === 429) {
+          updateRateLimitFromHeaders(slot, res);
+          const errJson = await res.json().catch(() => null);
+          const detail = errJson?.message ? ` — ${String(errJson.message).slice(0, 80)}` : "";
+          slot.lastError = `Gist PATCH failed (HTTP ${res.status}${detail})`;
+          lastGlobalWriteError = slot.lastError;
+          return false;
         }
-        if (slot.snapshot?.files) {
-          for (const [k, f] of Object.entries(nextFiles)) {
-            if (
-              f?.truncated &&
-              slot.snapshot.files[k] &&
-              !slot.snapshot.files[k].truncated &&
-              typeof slot.snapshot.files[k].content === "string" &&
-              !(k in files)
-            ) {
-              f.content = slot.snapshot.files[k].content;
-              f.truncated = false;
+
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => null);
+          const detail = errJson?.message ? ` — ${String(errJson.message).slice(0, 80)}` : "";
+          slot.lastError = `Gist PATCH failed (HTTP ${res.status}${detail})`;
+          lastGlobalWriteError = slot.lastError;
+          // Auto-retry once on transient 409 / 422 / 5xx server glitches
+          if (attempt === 0 && (res.status === 409 || res.status === 422 || res.status >= 500)) {
+            await sleepMs(950);
+            continue;
+          }
+          return false;
+        }
+
+        slot.lastError = null;
+        lastGlobalWriteError = null;
+        const updated = await res.json().catch(() => null);
+        const etag = res.headers.get("etag") || null;
+        const dateHeader = res.headers.get("date");
+        const parsedServerMs = dateHeader ? Date.parse(dateHeader) : NaN;
+        const serverTimeMs = !isNaN(parsedServerMs) ? parsedServerMs : Date.now();
+
+        if (updated && typeof updated.files === "object") {
+          const nextFiles = updated.files as Record<string, GistFilePayload>;
+          for (const [k, v] of Object.entries(files)) {
+            if (v !== null && nextFiles[k]) {
+              nextFiles[k].content = v.content;
+              nextFiles[k].truncated = false;
             }
           }
+          if (slot.snapshot?.files) {
+            for (const [k, f] of Object.entries(nextFiles)) {
+              if (
+                f?.truncated &&
+                slot.snapshot.files[k] &&
+                !slot.snapshot.files[k].truncated &&
+                typeof slot.snapshot.files[k].content === "string" &&
+                !(k in files)
+              ) {
+                f.content = slot.snapshot.files[k].content;
+                f.truncated = false;
+              }
+            }
+          }
+          slot.snapshot = {
+            gistId: cleanId,
+            etag,
+            fetchedAt: Date.now(),
+            serverTimeMs,
+            files: nextFiles,
+          };
+        } else if (slot.snapshot) {
+          const nextFiles = { ...slot.snapshot.files };
+          for (const [k, v] of Object.entries(files)) {
+            if (v === null) delete nextFiles[k];
+            else nextFiles[k] = { content: v.content, truncated: false };
+          }
+          slot.snapshot = {
+            ...slot.snapshot,
+            etag,
+            fetchedAt: Date.now(),
+            serverTimeMs,
+            files: nextFiles,
+          };
         }
-        slot.snapshot = {
-          gistId: cleanId,
-          etag,
-          fetchedAt: Date.now(),
-          serverTimeMs,
-          files: nextFiles,
-        };
-      } else if (slot.snapshot) {
-        const nextFiles = { ...slot.snapshot.files };
-        for (const [k, v] of Object.entries(files)) {
-          if (v === null) delete nextFiles[k];
-          else nextFiles[k] = { content: v.content, truncated: false };
-        }
-        slot.snapshot = {
-          ...slot.snapshot,
-          etag,
-          fetchedAt: Date.now(),
-          serverTimeMs,
-          files: nextFiles,
-        };
-      }
 
-      return true;
-    } catch (err: any) {
-      slot.lastError =
-        err?.name === "AbortError"
-          ? "Gist PATCH timed out (Gist response too large)"
-          : String(err?.message || "Gist PATCH network error");
-      return false;
+        return true;
+      } catch (err: any) {
+        slot.lastError =
+          err?.name === "AbortError"
+            ? "Gist PATCH timed out"
+            : String(err?.message || "Gist PATCH network error");
+        lastGlobalWriteError = slot.lastError;
+        if (attempt === 0) {
+          await sleepMs(950);
+          continue;
+        }
+        return false;
+      }
     }
+    return false;
   };
 
   if (slot.inTransactionDepth > 0) {
@@ -1193,7 +1232,14 @@ export async function patchGistFilesSerialized(
 
   let allOk = true;
   for (const [targetId, batch] of groupedByGistId.entries()) {
-    const ok = await patchSingleGistDirect(targetId, batch, options);
+    let ok = await patchSingleGistDirect(targetId, batch, options);
+    if (!ok && targetId !== DEFAULT_GIST_ID && DEFAULT_GIST_ID) {
+      const targetSlot = getSlot(targetId);
+      // Self-heal if dedicated bucket Gist was deleted or missing (HTTP 404)
+      if (targetSlot.lastHttpStatus === 404) {
+        ok = await patchSingleGistDirect(DEFAULT_GIST_ID, batch, options);
+      }
+    }
     if (!ok) allOk = false;
   }
   return allOk;
