@@ -656,14 +656,14 @@ export function WebAuthGate({
 
         {/* Brief Web Dock Toast */}
         {dockToast && !isFullscreen && (
-          <div className="rabtv-vidsrc-protected fixed bottom-16 left-4 z-[100010] max-w-xs rounded-xl border border-white/25 bg-zinc-950/95 px-3.5 py-2 text-[11px] font-extrabold text-white shadow-2xl">
+          <div className="rabtv-vidsrc-protected fixed bottom-16 left-1/2 -translate-x-1/2 sm:left-[126px] sm:translate-x-0 z-[100010] max-w-xs rounded-xl border border-white/25 bg-zinc-950/95 px-3.5 py-2 text-[11px] font-extrabold text-white shadow-2xl">
             {dockToast}
           </div>
         )}
 
         {/* Collapsible Web Browser Power Dock (Hides cleanly in Fullscreen!) */}
         {session && !isFullscreen && (
-          <div className="rabtv-vidsrc-protected fixed bottom-2.5 left-2.5 z-[99980] flex flex-col items-start gap-2">
+          <div className="rabtv-vidsrc-protected fixed bottom-4 left-1/2 -translate-x-1/2 sm:left-[126px] sm:translate-x-0 z-[99980] flex flex-col items-center sm:items-start gap-2">
             {dockOpen && (
               <div className="w-[min(92vw,340px)] rounded-2xl border border-white/20 bg-zinc-950/96 p-3.5 text-white shadow-[0_20px_60px_rgba(0,0,0,0.95)] backdrop-blur-xl space-y-3">
                 {/* Dock Header */}
