@@ -74,22 +74,61 @@ import {
   type OpenUserChatPayload,
 } from "@/lib/user-chat-service";
 
+const ASSET_BASE =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets";
+
 const ASSETS = {
-  cardFrame:
-    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg",
-  headerWall:
-    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rootheaderrabbittv.jpg",
-  logo:
-    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/homelogo.png",
-  pillTrack:
-    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-track-background.jpg",
-  pillActive:
-    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg",
-  pillIdle:
-    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg",
-  actionBtn:
-    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-action-secondary.jpg",
+  cardFrame: `${ASSET_BASE}/rabbit-tv-community-card-frame.jpg`,
+  headerWall: `${ASSET_BASE}/rootheaderrabbittv.jpg`,
+  logo: `${ASSET_BASE}/homelogo.png`,
+  pillTrack: `${ASSET_BASE}/rabbit-tv-pill-track-background.jpg`,
+  pillActive: `${ASSET_BASE}/rabbit-tv-pill-active-crimson.jpg`,
+  pillIdle: `${ASSET_BASE}/rabbit-tv-pill-inactive-dark.jpg`,
+  actionBtn: `${ASSET_BASE}/rabbit-tv-button-action-secondary.jpg`,
+  // Dedicated Dark Grunge-Neon Chat Interface Asset System
+  chatHeaderBar: `${ASSET_BASE}/rabbit-tv-chat-header-bar.jpg`,
+  chatAvatarFrame: `${ASSET_BASE}/rabbit-tv-chat-avatar-frame.jpg`,
+  chatBubbleIncoming: `${ASSET_BASE}/rabbit-tv-chat-bubble-incoming.jpg`,
+  chatBubbleOutgoing: `${ASSET_BASE}/rabbit-tv-chat-bubble-outgoing.jpg`,
+  chatInputBar: `${ASSET_BASE}/rabbit-tv-chat-input-bar.jpg`,
+  chatBtnSend: `${ASSET_BASE}/rabbit-tv-chat-btn-send.jpg`,
+  chatBtnAttach: `${ASSET_BASE}/rabbit-tv-chat-btn-attach.jpg`,
+  chatEmptyState: `${ASSET_BASE}/rabbit-tv-chat-empty-state.jpg`,
+  chatFadeTop: `${ASSET_BASE}/rabbit-tv-chat-fade-top.jpg`,
+  chatFadeBottom: `${ASSET_BASE}/rabbit-tv-chat-fade-bottom.jpg`,
+  chatTypingIndicator: `${ASSET_BASE}/rabbit-tv-chat-typing-indicator.jpg`,
 };
+
+const CHAT_WALLPAPER_STORAGE_KEY = "rabtv_chat_wallpaper_v1";
+
+interface ChatWallpaperOption {
+  id: string;
+  label: string;
+  url: string | null;
+}
+
+const CHAT_WALLPAPER_OPTIONS: ChatWallpaperOption[] = [
+  { id: "wp-a", label: "Radio Console", url: `${ASSET_BASE}/rabbit-tv-chat-wallpaper-a.jpg` },
+  { id: "wp-b", label: "Garage Lounge", url: `${ASSET_BASE}/rabbit-tv-chat-wallpaper-b.jpg` },
+  { id: "wp-c", label: "Radar Station", url: `${ASSET_BASE}/rabbit-tv-chat-wallpaper-c.jpg` },
+  { id: "wp-4", label: "Backdrop 4", url: `${ASSET_BASE}/Backgroundoption4.jpg` },
+  { id: "wp-5", label: "Backdrop 5", url: `${ASSET_BASE}/backgroundoption5.jpg` },
+  { id: "wp-7", label: "Backdrop 6", url: `${ASSET_BASE}/backgroundoption7.jpg` },
+  { id: "none", label: "Pitch Dark", url: null },
+];
+
+function getSavedChatWallpaperId(): string {
+  if (typeof window === "undefined") return "wp-a";
+  try {
+    const saved = localStorage.getItem(CHAT_WALLPAPER_STORAGE_KEY);
+    if (saved && CHAT_WALLPAPER_OPTIONS.some((w) => w.id === saved)) {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return "wp-a";
+}
 
 const MESSENGER_VIEWPORT_STYLES = `
   .rabtv-msg-backdrop {
@@ -388,6 +427,218 @@ const MESSENGER_VIEWPORT_STYLES = `
     }
   }
 
+  /* Armored Chat Header Skin */
+  .rabtv-msg-header-bar-art {
+    position: absolute;
+    inset: 0;
+    background-image: url("${ASSETS.chatHeaderBar}");
+    background-size: 100% 100%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    opacity: 0.42;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* Circular Armored Neon Avatar Frame */
+  .rabtv-msg-avatar-ring {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    padding: 3.5px;
+    background-color: #0b0a0e;
+    background-image: url("${ASSETS.chatAvatarFrame}");
+    background-size: 132% 132%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.85);
+    flex-shrink: 0;
+  }
+
+  /* Selectable Full-Bleed Chat Wallpaper Stage + Readability Scrim */
+  .rabtv-msg-stage {
+    position: relative;
+  }
+  .rabtv-msg-stage-wallpaper {
+    position: absolute;
+    inset: 0;
+    background-size: cover;
+    background-position: center center;
+    background-repeat: no-repeat;
+    pointer-events: none;
+    z-index: 0;
+    transition: background-image 260ms ease, opacity 260ms ease;
+  }
+  .rabtv-msg-stage-scrim {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(
+      ellipse 95% 88% at 38% 50%,
+      rgba(9, 8, 12, 0.56) 0%,
+      rgba(9, 8, 12, 0.44) 55%,
+      rgba(7, 6, 10, 0.68) 100%
+    );
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  /* Scroll Feed Wrapper with Top & Bottom Grunge Fade Overlays */
+  .rabtv-msg-feed-wrap {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    z-index: 5;
+  }
+  .rabtv-msg-fade-top {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 36px;
+    background-image: url("${ASSETS.chatFadeTop}");
+    background-size: 100% 100%;
+    background-repeat: no-repeat;
+    opacity: 0.78;
+    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0) 100%);
+    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0) 100%);
+    pointer-events: none;
+    z-index: 12;
+  }
+  .rabtv-msg-fade-bottom {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 36px;
+    background-image: url("${ASSETS.chatFadeBottom}");
+    background-size: 100% 100%;
+    background-repeat: no-repeat;
+    opacity: 0.78;
+    -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0) 100%);
+    mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0) 100%);
+    pointer-events: none;
+    z-index: 12;
+  }
+
+  /* Armored Incoming (Cyan) & Outgoing (Crimson) Chat Message Bubbles */
+  .rabtv-msg-bubble-armored {
+    position: relative;
+    overflow: hidden;
+    border-radius: 18px;
+    background-color: #0b0a0e;
+    background-size: 100% 100%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.78);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.96);
+  }
+  .rabtv-msg-bubble-armored--in {
+    background-image:
+      linear-gradient(180deg, rgba(10, 12, 16, 0.42), rgba(10, 12, 16, 0.56)),
+      url("${ASSETS.chatBubbleIncoming}");
+    padding: 13px 20px 18px 22px;
+    border: 1px solid rgba(34, 211, 238, 0.28);
+  }
+  .rabtv-msg-bubble-armored--out {
+    background-image:
+      linear-gradient(180deg, rgba(18, 9, 12, 0.40), rgba(18, 9, 12, 0.56)),
+      url("${ASSETS.chatBubbleOutgoing}");
+    padding: 13px 22px 18px 20px;
+    border: 1px solid rgba(239, 68, 68, 0.34);
+  }
+
+  /* Armored Input / Composer Bar Shell */
+  .rabtv-msg-input-shell {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    border-radius: 9999px;
+    background-color: #0b0a0e;
+    background-image:
+      linear-gradient(180deg, rgba(10, 10, 14, 0.34), rgba(10, 10, 14, 0.50)),
+      url("${ASSETS.chatInputBar}");
+    background-size: 100% 100%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+  }
+  .rabtv-msg-input-field {
+    position: relative;
+    z-index: 5;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    max-height: 112px;
+    resize: none;
+    background: transparent !important;
+    border: 0 !important;
+    padding: 10px 24px !important;
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .rabtv-msg-input-field:focus {
+    outline: none;
+  }
+
+  /* Armored Send Button (Crimson Frame + Cyan Paper-Plane Arrow) */
+  .rabtv-msg-send-btn {
+    position: relative;
+    width: 46px;
+    height: 46px;
+    border-radius: 14px;
+    background-color: #0b0a0e;
+    background-image: url("${ASSETS.chatBtnSend}");
+    background-size: 124% 124%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.85), 0 0 14px rgba(239, 68, 68, 0.28);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 150ms ease, filter 150ms ease, opacity 150ms ease;
+  }
+  .rabtv-msg-send-btn:hover:not(:disabled) {
+    transform: scale(1.06);
+    filter: brightness(1.12);
+  }
+  .rabtv-msg-send-btn:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  /* Armored Typing / Transmitting Indicator Pill */
+  .rabtv-msg-typing-pill {
+    width: 96px;
+    height: 40px;
+    border-radius: 9999px;
+    background-color: #0b0a0e;
+    background-image: url("${ASSETS.chatTypingIndicator}");
+    background-size: 126% 126%;
+    background-position: center center;
+    background-repeat: no-repeat;
+    border: 1px solid rgba(34, 211, 238, 0.35);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.8);
+  }
+
+  /* Feathered Empty-State Illustration Card */
+  .rabtv-msg-empty-art {
+    width: min(100%, 420px);
+    aspect-ratio: 16 / 9;
+    border-radius: 22px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.88);
+    background-color: #0b0a0e;
+  }
+
   @media (max-height: 500px) {
     .rabtv-msg-header { min-height: 44px; padding: 4px 12px; }
     .rabtv-msg-tabs-bar { padding: 4px 10px; }
@@ -484,6 +735,28 @@ export function UserChatModal({
   const [composerError, setComposerError] = useState<string | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [reactingMessageId, setReactingMessageId] = useState<string | null>(null);
+  const [chatWallpaperId, setChatWallpaperId] = useState<string>(() =>
+    getSavedChatWallpaperId()
+  );
+  const [showWallpaperPicker, setShowWallpaperPicker] = useState(false);
+
+  const activeWallpaper = useMemo(
+    () =>
+      CHAT_WALLPAPER_OPTIONS.find((w) => w.id === chatWallpaperId) ||
+      CHAT_WALLPAPER_OPTIONS[0],
+    [chatWallpaperId]
+  );
+
+  const handleSelectWallpaper = (id: string) => {
+    setChatWallpaperId(id);
+    try {
+      localStorage.setItem(CHAT_WALLPAPER_STORAGE_KEY, id);
+    } catch {
+      // ignore
+    }
+    const chosen = CHAT_WALLPAPER_OPTIONS.find((w) => w.id === id);
+    if (chosen) flashToast(`🖼️ Chat wallpaper: ${chosen.label}`);
+  };
 
   // Full Grunge-Neon Facebook-Style Public Profile Page State
   const [viewingProfile, setViewingProfile] = useState<MemberPublicProfile | null>(null);
@@ -526,6 +799,7 @@ export function UserChatModal({
         if (reportTarget) setReportTarget(null);
         else if (viewingProfile) setViewingProfile(null);
         else if (confirmBlockTarget) setConfirmBlockTarget(null);
+        else if (showWallpaperPicker) setShowWallpaperPicker(false);
         else if (showEmojiPicker) setShowEmojiPicker(false);
         else if (reactingMessageId) setReactingMessageId(null);
         else if (mobileShowStage && window.innerWidth < 768) setMobileShowStage(false);
@@ -540,6 +814,7 @@ export function UserChatModal({
     reportTarget,
     viewingProfile,
     confirmBlockTarget,
+    showWallpaperPicker,
     showEmojiPicker,
     reactingMessageId,
     mobileShowStage,
@@ -1222,39 +1497,54 @@ export function UserChatModal({
       <div className="rabtv-msg-shell text-white">
         <div className="rabtv-msg-frame-bg" aria-hidden="true" />
 
-        {/* TOP HEADER */}
+        {/* TOP HEADER (Armored Rabbit Chat Header Bar + 1-Tap Wallpaper Picker) */}
         <div className="rabtv-msg-header">
           <div className="rabtv-msg-header-wall" aria-hidden="true" />
-          <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+          <div className="rabtv-msg-header-bar-art" aria-hidden="true" />
+          <div className="relative z-10 flex items-center gap-2 sm:gap-2.5 min-w-0">
             <img
               src={ASSETS.logo}
               alt="RABBiT TV"
-              className="h-8 sm:h-9 w-auto object-contain shrink-0"
+              className="h-7 sm:h-9 w-auto object-contain shrink-0"
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <h2 className="text-sm sm:text-base font-black tracking-wide text-white truncate">
+                <h2 className="text-xs sm:text-base font-black tracking-wide text-white truncate drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
                   Rabbit Messenger
                 </h2>
-                <span className="hidden sm:inline-flex rounded-full border border-emerald-400/45 bg-emerald-950/75 px-2 py-0.5 text-[9.5px] font-black uppercase tracking-wider text-emerald-300 shrink-0">
+                <span className="hidden md:inline-flex rounded-full border border-emerald-400/45 bg-emerald-950/75 px-2 py-0.5 text-[9.5px] font-black uppercase tracking-wider text-emerald-300 shrink-0">
                   Text Only • Safe Guard
                 </span>
               </div>
-              <p className="text-[10.5px] text-zinc-300 truncate">
-                {allOtherMembers.length + 1} Server Members • Consent-First Chat • Public Profiles
+              <p className="text-[10px] sm:text-[10.5px] text-zinc-300 truncate">
+                {allOtherMembers.length + 1} Members • Consent Chat
               </p>
             </div>
           </div>
 
-          <div className="relative z-10 flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="relative z-10 flex items-center gap-1 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowWallpaperPicker((v) => !v)}
+              title="Choose Chat Background Wallpaper (6 Styles)"
+              aria-label="Choose Chat Background Wallpaper"
+              className={`h-9 px-2 sm:px-3 rounded-xl border text-[11px] font-black cursor-pointer transition flex items-center gap-1 ${
+                showWallpaperPicker
+                  ? "border-cyan-400 bg-cyan-600 text-white shadow-lg"
+                  : "border-white/20 bg-black/75 hover:bg-white/15 text-cyan-200"
+              }`}
+            >
+              <span>🖼️</span>
+              <span className="hidden sm:inline">Backdrop</span>
+            </button>
             <button
               type="button"
               onClick={() => setViewingProfile(myProfileObject)}
               title="Open & Edit Your Public Profile Page"
-              className="h-9 sm:h-10 px-2.5 sm:px-3 rounded-xl border border-cyan-400/50 bg-cyan-950/75 hover:bg-cyan-600 text-[11px] font-black text-white cursor-pointer transition flex items-center gap-1.5"
+              className="h-9 px-2 sm:px-3 rounded-xl border border-cyan-400/50 bg-cyan-950/75 hover:bg-cyan-600 text-[11px] font-black text-white cursor-pointer transition flex items-center gap-1.5"
             >
               <MascotAvatar mascot={me.mascot} size="xs" rounded="full" />
-              <span className="hidden sm:inline">My Profile</span>
+              <span className="hidden sm:inline">Profile</span>
             </button>
             <button
               type="button"
@@ -1269,7 +1559,7 @@ export function UserChatModal({
                 ])
               }
               title="Refresh messages & server directory"
-              className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl border border-white/20 bg-black/70 hover:bg-white/15 flex items-center justify-center text-sm cursor-pointer transition"
+              className="h-9 w-9 rounded-xl border border-white/20 bg-black/70 hover:bg-white/15 flex items-center justify-center text-sm cursor-pointer transition"
             >
               🔄
             </button>
@@ -1277,12 +1567,69 @@ export function UserChatModal({
               type="button"
               onClick={onClose}
               aria-label="Close Messenger"
-              className="h-9 sm:h-10 px-3 sm:px-3.5 rounded-xl border border-red-400/50 bg-red-950/80 hover:bg-red-600 text-xs font-black text-white cursor-pointer transition"
+              className="h-9 px-2.5 sm:px-3.5 rounded-xl border border-red-400/50 bg-red-950/80 hover:bg-red-600 text-xs font-black text-white cursor-pointer transition"
             >
-              ✕ Close
+              <span>✕</span>
+              <span className="hidden sm:inline ml-1">Close</span>
             </button>
           </div>
         </div>
+
+        {/* SLIDE-DOWN LIVE CHAT WALLPAPER PICKER (6 Custom Grunge-Neon Wallpapers + Pitch Dark) */}
+        {showWallpaperPicker && (
+          <div className="rabtv-msg-drop relative z-30 px-3 py-2.5 border-b border-cyan-400/35 bg-zinc-950/96 backdrop-blur-xl space-y-2 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase tracking-wider text-cyan-300">
+                🖼️ Choose Chat Wallpaper ({activeWallpaper.label})
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowWallpaperPicker(false)}
+                className="rounded-lg bg-white/10 hover:bg-white/20 px-2 py-0.5 text-[10.5px] font-black text-white cursor-pointer"
+              >
+                Done ✕
+              </button>
+            </div>
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+              {CHAT_WALLPAPER_OPTIONS.map((wp) => {
+                const selected = chatWallpaperId === wp.id;
+                return (
+                  <button
+                    key={wp.id}
+                    type="button"
+                    onClick={() => handleSelectWallpaper(wp.id)}
+                    className={`group shrink-0 w-24 sm:w-28 rounded-xl overflow-hidden border-2 text-left transition cursor-pointer ${
+                      selected
+                        ? "border-cyan-400 ring-2 ring-cyan-400/50 scale-[1.03] shadow-lg"
+                        : "border-white/15 hover:border-white/45 opacity-85 hover:opacity-100"
+                    }`}
+                  >
+                    <div
+                      className="h-12 sm:h-14 w-full bg-zinc-950 bg-cover bg-center relative"
+                      style={
+                        wp.url
+                          ? { backgroundImage: `url(${wp.url})` }
+                          : {
+                              backgroundImage:
+                                "radial-gradient(circle at 50% 50%, #1c1922 0%, #09080c 100%)",
+                            }
+                      }
+                    >
+                      {selected && (
+                        <span className="absolute top-1 right-1 rounded-full bg-cyan-500 text-black text-[9px] font-black px-1.5 py-0.5">
+                          ✓
+                        </span>
+                      )}
+                    </div>
+                    <div className="bg-black/90 px-1.5 py-1 text-[9.5px] font-extrabold text-zinc-100 truncate text-center">
+                      {wp.label}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* NAVIGATION PILL BAR */}
         <div className="rabtv-msg-tabs-bar">
@@ -1291,13 +1638,25 @@ export function UserChatModal({
               [
                 {
                   id: "chats",
+                  shortLabel:
+                    incomingRequestsCount > 0
+                      ? `💬 ${visibleThreads.length} • 📩${incomingRequestsCount}`
+                      : `💬 Chats (${visibleThreads.length})`,
                   label:
                     incomingRequestsCount > 0
                       ? `💬 Chats (${visibleThreads.length}) • 📩 ${incomingRequestsCount}`
                       : `💬 Chats (${visibleThreads.length})`,
                 },
-                { id: "network", label: `👥 All Members (${allOtherMembers.length})` },
-                { id: "safety", label: `🛡️ Safety (${blockedList.length})` },
+                {
+                  id: "network",
+                  shortLabel: `👥 Members (${allOtherMembers.length})`,
+                  label: `👥 All Members (${allOtherMembers.length})`,
+                },
+                {
+                  id: "safety",
+                  shortLabel: `🛡️ Safety (${blockedList.length})`,
+                  label: `🛡️ Safety (${blockedList.length})`,
+                },
               ] as const
             ).map((item) => {
               const active = tab === item.id;
@@ -1314,14 +1673,15 @@ export function UserChatModal({
                     backgroundSize: "100% 100%",
                     filter: active ? "var(--rabtv-wrap-filter)" : undefined,
                   }}
-                  className={`h-10 sm:h-11 rounded-xl px-2 text-[11px] sm:text-xs font-black tracking-wide truncate cursor-pointer transition ${
+                  className={`h-10 sm:h-11 rounded-xl px-1.5 sm:px-2 text-[10.5px] sm:text-xs font-black tracking-wide truncate cursor-pointer transition ${
                     active
                       ? "text-white ring-1 ring-white/40 shadow-lg"
                       : "text-zinc-300 hover:text-white opacity-85 hover:opacity-100"
                   }`}
                 >
                   <span className="drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                    {item.label}
+                    <span className="sm:hidden">{item.shortLabel}</span>
+                    <span className="hidden sm:inline">{item.label}</span>
                   </span>
                 </button>
               );
@@ -1341,6 +1701,55 @@ export function UserChatModal({
           {tab === "safety" ? (
             <div className="rabtv-msg-scroll w-full p-3.5 sm:p-6">
               <div className="max-w-2xl mx-auto space-y-5">
+                <div className="rounded-2xl border border-white/15 bg-black/65 p-4 sm:p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-black uppercase tracking-wider text-cyan-300">
+                      🖼️ Chat Background Wallpaper
+                    </h3>
+                    <span className="text-[10.5px] font-bold text-zinc-400">
+                      Active: {activeWallpaper.label}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                    {CHAT_WALLPAPER_OPTIONS.map((wp) => {
+                      const selected = chatWallpaperId === wp.id;
+                      return (
+                        <button
+                          key={`safety-wp-${wp.id}`}
+                          type="button"
+                          onClick={() => handleSelectWallpaper(wp.id)}
+                          className={`rounded-xl overflow-hidden border-2 text-left transition cursor-pointer ${
+                            selected
+                              ? "border-cyan-400 ring-2 ring-cyan-400/45 shadow-lg"
+                              : "border-white/15 hover:border-white/40 opacity-85 hover:opacity-100"
+                          }`}
+                        >
+                          <div
+                            className="h-16 w-full bg-zinc-950 bg-cover bg-center relative"
+                            style={
+                              wp.url
+                                ? { backgroundImage: `url(${wp.url})` }
+                                : {
+                                    backgroundImage:
+                                      "radial-gradient(circle at 50% 50%, #1c1922 0%, #09080c 100%)",
+                                  }
+                            }
+                          >
+                            {selected && (
+                              <span className="absolute top-1 right-1 rounded-full bg-cyan-500 text-black text-[9px] font-black px-1.5 py-0.5">
+                                ✓ Active
+                              </span>
+                            )}
+                          </div>
+                          <div className="bg-black/90 px-2 py-1 text-[10px] font-extrabold text-zinc-100 truncate text-center">
+                            {wp.label}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="rounded-2xl border border-white/15 bg-black/65 p-4 sm:p-5 space-y-3">
                   <h3 className="text-sm font-black uppercase tracking-wider text-cyan-300">
                     🔒 Who Can Send You Message Requests
@@ -1577,14 +1986,16 @@ export function UserChatModal({
                           title={`Open ${u.displayName}'s profile`}
                         >
                           <div className="relative">
-                            <MascotAvatar
-                              mascot={u.mascot}
-                              size="sm"
-                              rounded="full"
-                              className="group-hover:scale-105 transition"
-                            />
+                            <span className="rabtv-msg-avatar-ring">
+                              <MascotAvatar
+                                mascot={u.mascot}
+                                size="sm"
+                                rounded="full"
+                                className="group-hover:scale-105 transition"
+                              />
+                            </span>
                             <span
-                              className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-zinc-950 ${
+                              className={`absolute bottom-0 right-0 h-3 w-3 rounded-full ring-2 ring-zinc-950 ${
                                 online ? "bg-emerald-400" : "bg-zinc-500"
                               }`}
                             />
@@ -1789,27 +2200,40 @@ export function UserChatModal({
                 </div>
               </aside>
 
-              {/* RIGHT MESSENGER CONVERSATION STAGE */}
+              {/* RIGHT MESSENGER CONVERSATION STAGE (User-Selectable Grunge-Neon Wallpaper) */}
               <section
                 className={`rabtv-msg-stage ${
                   mobileShowStage ? "" : "rabtv-msg-pane-hidden"
                 }`}
               >
+                {activeWallpaper.url && (
+                  <div
+                    className="rabtv-msg-stage-wallpaper"
+                    aria-hidden="true"
+                    style={{ backgroundImage: `url(${activeWallpaper.url})` }}
+                  />
+                )}
+                <div className="rabtv-msg-stage-scrim" aria-hidden="true" />
+
                 {!selectedUserId ? (
-                  <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3">
-                    <div className="h-14 w-14 rounded-2xl border border-white/15 bg-white/5 flex items-center justify-center text-3xl">
-                      🍿
+                  <div className="relative z-10 flex-1 flex flex-col items-center justify-center p-5 text-center space-y-3.5 overflow-y-auto">
+                    <div className="rabtv-msg-empty-art">
+                      <img
+                        src={ASSETS.chatEmptyState}
+                        alt="Waiting for messages"
+                        className="w-full h-full object-cover"
+                      />
                     </div>
-                    <h3 className="text-base font-black text-white">
+                    <h3 className="text-base font-black text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
                       Find Any Member or Open a Chat
                     </h3>
-                    <p className="text-xs text-zinc-400 max-w-sm leading-relaxed">
-                      Click any profile picture to open their Grunge-Neon Profile Page, check their watch dedication &amp; reviews, add them as a friend, or send a first-time Message Request.
+                    <p className="text-xs text-zinc-300 max-w-sm leading-relaxed">
+                      Click any profile picture to open their Grunge-Neon Profile Page, switch your chat wallpaper anytime, add friends, or send a first-time Message Request.
                     </p>
                     <button
                       type="button"
                       onClick={() => setTab("network")}
-                      className="rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:brightness-110 px-4 py-2 text-xs font-black text-white cursor-pointer"
+                      className="rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:brightness-110 px-4 py-2 text-xs font-black text-white cursor-pointer shadow-lg"
                     >
                       👥 Browse All {allOtherMembers.length} Members
                     </button>
@@ -1817,7 +2241,7 @@ export function UserChatModal({
                 ) : (
                   <>
                     {/* CLICKABLE MESSENGER THREAD HEADER (With + Add Friend Right Inside!) */}
-                    <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-white/12 bg-black/80 shrink-0 min-w-0">
+                    <div className="relative z-10 flex items-center justify-between gap-2 px-3 py-2 border-b border-white/12 bg-black/82 backdrop-blur-md shrink-0 min-w-0">
                       <div className="flex items-center gap-2 min-w-0">
                         <button
                           type="button"
@@ -1839,13 +2263,15 @@ export function UserChatModal({
                           className="flex items-center gap-2 min-w-0 text-left cursor-pointer group rounded-xl px-1 py-0.5 hover:bg-white/8 transition"
                         >
                           <div className="relative shrink-0">
-                            <MascotAvatar mascot={selectedUserMascot} size="sm" rounded="full" />
+                            <span className="rabtv-msg-avatar-ring">
+                              <MascotAvatar mascot={selectedUserMascot} size="sm" rounded="full" />
+                            </span>
                             {isRecentlyActive(
                               profilesById[selectedUserId]?.lastActiveAt ||
                                 doc.users[selectedUserId]?.lastActiveAt ||
                                 0
                             ) && (
-                              <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-black" />
+                              <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-black" />
                             )}
                           </div>
                           <div className="min-w-0">
@@ -1912,7 +2338,7 @@ export function UserChatModal({
 
                     {/* INSTANT BLOCK CONFIRMATION STRIP */}
                     {confirmBlockTarget && (
-                      <div className="px-3 py-2.5 bg-red-950/95 border-b border-red-400/60 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                      <div className="relative z-10 px-3 py-2.5 bg-red-950/95 border-b border-red-400/60 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
                         <p className="font-bold text-red-100 min-w-0">
                           🚫 Immediately block <strong>{confirmBlockTarget.userName}</strong>? They will be permanently blocked from messaging you.
                         </p>
@@ -1944,7 +2370,7 @@ export function UserChatModal({
                     {/* INCOMING FIRST-TIME MESSAGE REQUEST CONSENT GATE (RECIPIENT)  */}
                     {/* ============================================================= */}
                     {activeHandshake.isIncomingPendingForMe ? (
-                      <div className="flex-1 flex items-center justify-center p-5">
+                      <div className="relative z-10 flex-1 flex items-center justify-center p-5">
                         <div className="rabtv-msg-sheet w-full max-w-md rounded-3xl border-2 border-amber-400/75 bg-gradient-to-b from-amber-950/50 via-zinc-950 to-black p-6 text-center space-y-4 shadow-[0_20px_70px_rgba(0,0,0,0.95)]">
                           <div className="flex justify-center">
                             <MascotAvatar mascot={selectedUserMascot} size="lg" rounded="full" />
@@ -2000,7 +2426,7 @@ export function UserChatModal({
                       <>
                         {/* MOVIE CONTEXT BANNER */}
                         {(pendingContext || activeThread?.topicContext) && (
-                          <div className="px-3 py-2 bg-indigo-950/55 border-b border-indigo-400/30 flex items-center justify-between gap-2 text-[11px] shrink-0 min-w-0">
+                          <div className="relative z-10 px-3 py-2 bg-indigo-950/75 backdrop-blur-md border-b border-indigo-400/30 flex items-center justify-between gap-2 text-[11px] shrink-0 min-w-0">
                             <div className="min-w-0">
                               <span className="font-black text-indigo-200">
                                 🎬 Talking about:{" "}
@@ -2027,17 +2453,28 @@ export function UserChatModal({
                           </div>
                         )}
 
-                        {/* MESSENGER-STYLE GROUPED CHAT BUBBLES FEED */}
-                        <div className="rabtv-msg-scroll p-3 sm:p-4 space-y-2">
+                        {/* MESSENGER-STYLE GROUPED CHAT BUBBLES FEED (With Top & Bottom Scroll Fades) */}
+                        <div className="rabtv-msg-feed-wrap">
+                          <div className="rabtv-msg-fade-top" aria-hidden="true" />
+                          <div className="rabtv-msg-scroll p-3 sm:p-4 pt-5 pb-6 space-y-2.5">
                           {!activeThread || activeThread.messages.length === 0 ? (
-                            <div className="py-10 text-center space-y-2">
-                              <div className="flex justify-center">
-                                <MascotAvatar mascot={selectedUserMascot} size="lg" rounded="full" />
+                            <div className="py-6 flex flex-col items-center text-center space-y-3">
+                              <div className="rabtv-msg-empty-art">
+                                <img
+                                  src={ASSETS.chatEmptyState}
+                                  alt="Waiting for first message"
+                                  className="w-full h-full object-cover"
+                                />
                               </div>
-                              <p className="text-sm font-black text-white">
-                                {selectedUserName}
-                              </p>
-                              <p className="text-[11px] text-zinc-400 max-w-xs mx-auto leading-relaxed">
+                              <div className="flex items-center gap-2">
+                                <span className="rabtv-msg-avatar-ring">
+                                  <MascotAvatar mascot={selectedUserMascot} size="sm" rounded="full" />
+                                </span>
+                                <p className="text-sm font-black text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                                  {selectedUserName}
+                                </p>
+                              </div>
+                              <p className="text-[11.5px] text-zinc-200 max-w-xs mx-auto leading-relaxed bg-black/55 rounded-xl px-3 py-2 border border-white/10">
                                 {myBuddiesSet.has(selectedUserId)
                                   ? "You are Watch Buddy friends! Say hello or plan a movie night."
                                   : `Send your first message below — ${selectedUserName} will be asked if they'd like to read it and open two-way chat!`}
@@ -2108,10 +2545,10 @@ export function UserChatModal({
                                       )}
 
                                       <div
-                                        className={`rabtv-msg-bubble rounded-3xl px-3.5 py-2.5 text-xs sm:text-[13.5px] leading-relaxed shadow-md border ${
+                                        className={`rabtv-msg-bubble rabtv-msg-bubble-armored text-xs sm:text-[13.5px] leading-relaxed ${
                                           mine
-                                            ? "rabtv-msg-bubble-in-r bg-gradient-to-br from-red-600/95 to-rose-700/95 border-red-400/40 text-white rounded-br-md"
-                                            : "rabtv-msg-bubble-in-l bg-zinc-900/95 border-white/12 text-zinc-100 rounded-bl-md"
+                                            ? "rabtv-msg-bubble-in-r rabtv-msg-bubble-armored--out text-white"
+                                            : "rabtv-msg-bubble-in-l rabtv-msg-bubble-armored--in text-zinc-100"
                                         }`}
                                       >
                                         {m.mediaContext?.title && (
@@ -2206,7 +2643,14 @@ export function UserChatModal({
                               );
                             })
                           )}
+                          {sending && (
+                            <div className="flex justify-end pr-2 pt-1" aria-label="Sending message">
+                              <div className="rabtv-msg-typing-pill animate-pulse" />
+                            </div>
+                          )}
                           <div ref={messagesEndRef} />
+                          </div>
+                          <div className="rabtv-msg-fade-bottom" aria-hidden="true" />
                         </div>
 
                         {/* MESSENGER COMPOSER (Honors Pending Outgoing Request & Declined State!) */}
@@ -2215,7 +2659,7 @@ export function UserChatModal({
                             e.preventDefault();
                             void handleSendText();
                           }}
-                          className="rabtv-msg-composer space-y-2"
+                          className="rabtv-msg-composer relative z-10 space-y-2"
                         >
                           {composerError && (
                             <div
@@ -2263,54 +2707,56 @@ export function UserChatModal({
                                   type="button"
                                   onClick={() => setShowEmojiPicker((v) => !v)}
                                   title="Open Safe Emoji Picker"
-                                  className={`h-11 w-11 rounded-full border flex items-center justify-center text-lg cursor-pointer shrink-0 transition ${
+                                  className={`h-11 w-11 rounded-2xl border flex items-center justify-center text-lg cursor-pointer shrink-0 transition ${
                                     showEmojiPicker
-                                      ? "border-cyan-400 bg-cyan-950/70"
-                                      : "border-white/20 bg-black/75 hover:bg-white/15"
+                                      ? "border-cyan-400 bg-cyan-950/75 shadow-[0_0_12px_rgba(34,211,238,0.4)]"
+                                      : "border-white/20 bg-black/80 hover:bg-white/15"
                                   }`}
                                 >
                                   😊
                                 </button>
-                                <textarea
-                                  ref={composerRef}
-                                  rows={1}
-                                  maxLength={MAX_CHAT_MESSAGE_LENGTH}
-                                  value={draftText}
-                                  onPaste={handleComposerPaste}
-                                  onDrop={handleComposerDrop}
-                                  onChange={(e) => {
-                                    setDraftText(e.target.value);
-                                    if (composerError) setComposerError(null);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter" && !e.shiftKey) {
-                                      e.preventDefault();
-                                      void handleSendText();
+                                <div className="rabtv-msg-input-shell">
+                                  <textarea
+                                    ref={composerRef}
+                                    rows={1}
+                                    maxLength={MAX_CHAT_MESSAGE_LENGTH}
+                                    value={draftText}
+                                    onPaste={handleComposerPaste}
+                                    onDrop={handleComposerDrop}
+                                    onChange={(e) => {
+                                      setDraftText(e.target.value);
+                                      if (composerError) setComposerError(null);
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" && !e.shiftKey) {
+                                        e.preventDefault();
+                                        void handleSendText();
+                                      }
+                                    }}
+                                    placeholder={
+                                      activeHandshake.status === "none" &&
+                                      !myBuddiesSet.has(selectedUserId)
+                                        ? `Message request to ${selectedUserName}...`
+                                        : `Aa — Message ${selectedUserName}...`
                                     }
-                                  }}
-                                  placeholder={
-                                    activeHandshake.status === "none" &&
-                                    !myBuddiesSet.has(selectedUserId)
-                                      ? `Send first message request to ${selectedUserName}...`
-                                      : `Aa — Message ${selectedUserName}...`
-                                  }
-                                  className="flex-1 min-w-0 max-h-28 min-h-[44px] resize-none rounded-3xl border border-white/20 bg-black/85 px-4 py-2.5 text-base font-semibold text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-cyan-400"
-                                />
+                                    className="rabtv-msg-input-field placeholder-zinc-400"
+                                  />
+                                </div>
                                 {draftText.trim() ? (
                                   <button
                                     type="submit"
                                     disabled={sending}
-                                    className="h-11 px-4 sm:px-5 rounded-full bg-gradient-to-r from-red-600 to-rose-600 hover:brightness-110 text-xs sm:text-sm font-black text-white shadow-lg cursor-pointer shrink-0 disabled:opacity-45 transition"
-                                  >
-                                    {sending ? "..." : "Send"}
-                                  </button>
+                                    aria-label="Send message"
+                                    title="Send message"
+                                    className="rabtv-msg-send-btn disabled:opacity-45"
+                                  />
                                 ) : (
                                   <button
                                     type="button"
                                     disabled={sending}
                                     onClick={() => void handleSendText("👍")}
                                     title="Send quick Thumbs Up"
-                                    className="h-11 w-11 rounded-full bg-gradient-to-r from-cyan-600 to-blue-600 hover:brightness-110 text-lg flex items-center justify-center shadow-lg cursor-pointer shrink-0 disabled:opacity-45 transition"
+                                    className="h-11 w-11 rounded-2xl border border-cyan-400/55 bg-gradient-to-r from-cyan-700 to-blue-700 hover:brightness-110 text-lg flex items-center justify-center shadow-lg cursor-pointer shrink-0 disabled:opacity-45 transition"
                                   >
                                     👍
                                   </button>
