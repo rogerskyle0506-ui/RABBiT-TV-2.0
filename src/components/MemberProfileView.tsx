@@ -111,15 +111,27 @@ export function MemberMilestoneBadges({
   );
 }
 
+export type ProfileFriendStatus =
+  | "none"
+  | "outgoing_pending"
+  | "incoming_pending"
+  | "friends";
+
 export interface MemberProfileViewProps {
   profile: MemberPublicProfile;
   isOwnProfile: boolean;
   isFriend: boolean;
+  friendStatus?: ProfileFriendStatus;
+  friendBusy?: boolean;
   myIdentity: { userId: string; displayName: string; mascot: string };
   friendProfiles: MemberPublicProfile[];
   onClose: () => void;
   onStartMessage: (profile: MemberPublicProfile) => void;
   onToggleFriend: (profile: MemberPublicProfile) => void;
+  onAcceptFriendRequest?: (profile: MemberPublicProfile) => void;
+  onDeclineFriendRequest?: (profile: MemberPublicProfile) => void;
+  onCancelFriendRequest?: (profile: MemberPublicProfile) => void;
+  onRemoveFriend?: (profile: MemberPublicProfile) => void;
   onSendMovieInvite: (profile: MemberPublicProfile, movieTitle: string) => Promise<void>;
   onReportUser: (profile: MemberPublicProfile) => void;
   onBlockUser: (profile: MemberPublicProfile) => void;
@@ -131,17 +143,26 @@ export function MemberProfileView({
   profile,
   isOwnProfile,
   isFriend,
+  friendStatus,
+  friendBusy = false,
   myIdentity,
   friendProfiles,
   onClose,
   onStartMessage,
   onToggleFriend,
+  onAcceptFriendRequest,
+  onDeclineFriendRequest,
+  onCancelFriendRequest,
+  onRemoveFriend,
   onSendMovieInvite,
   onReportUser,
   onBlockUser,
   onOpenOtherProfile,
   onProfileSaved,
 }: MemberProfileViewProps) {
+  const effectiveFriendStatus: ProfileFriendStatus =
+    friendStatus ?? (isFriend ? "friends" : "none");
+  const [confirmUnfriend, setConfirmUnfriend] = useState(false);
   const [activeTab, setActiveTab] = useState<"about" | "watching" | "reviews" | "friends">("about");
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -206,6 +227,7 @@ export function MemberProfileView({
     setSaveErr(null);
     setSaveOkMsg(null);
     setShowInviteBox(false);
+    setConfirmUnfriend(false);
     setCoverAccent(profile.coverAccent || "crimson");
     setBio(profile.bio || "");
     setCountry(profile.country || "Prefer not to say");
@@ -549,17 +571,66 @@ export function MemberProfileView({
                 >
                   💬 Message
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onToggleFriend(profile)}
-                  className={`h-10 px-3.5 rounded-xl border text-xs font-black cursor-pointer transition hover:scale-[1.03] ${
-                    isFriend
-                      ? "border-amber-400/75 bg-amber-500/20 text-amber-200"
-                      : "border-cyan-400/60 bg-cyan-950/60 hover:bg-cyan-600 text-white"
-                  }`}
-                >
-                  {isFriend ? "★ Friends" : "+ Add Friend"}
-                </button>
+                {effectiveFriendStatus === "friends" ? (
+                  <button
+                    type="button"
+                    disabled={friendBusy}
+                    onClick={() => setConfirmUnfriend((v) => !v)}
+                    className="h-10 px-3.5 rounded-xl border border-emerald-400/75 bg-emerald-500/20 hover:bg-emerald-500/30 text-xs font-black text-emerald-200 cursor-pointer transition hover:scale-[1.03] disabled:opacity-50"
+                  >
+                    ✓ Friends ▾
+                  </button>
+                ) : effectiveFriendStatus === "outgoing_pending" ? (
+                  <button
+                    type="button"
+                    disabled={friendBusy}
+                    onClick={() =>
+                      onCancelFriendRequest
+                        ? onCancelFriendRequest(profile)
+                        : onToggleFriend(profile)
+                    }
+                    title="Tap to cancel your pending friend request"
+                    className="h-10 px-3.5 rounded-xl border border-amber-400/70 bg-amber-500/20 hover:bg-amber-600/40 text-xs font-black text-amber-200 cursor-pointer transition disabled:opacity-50"
+                  >
+                    ⏳ Request Sent (Cancel)
+                  </button>
+                ) : effectiveFriendStatus === "incoming_pending" ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={friendBusy}
+                      onClick={() =>
+                        onAcceptFriendRequest
+                          ? onAcceptFriendRequest(profile)
+                          : onToggleFriend(profile)
+                      }
+                      className="h-10 px-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:brightness-110 text-xs font-black text-white cursor-pointer shadow-md transition disabled:opacity-50"
+                    >
+                      ✓ Accept Friend
+                    </button>
+                    <button
+                      type="button"
+                      disabled={friendBusy}
+                      onClick={() =>
+                        onDeclineFriendRequest
+                          ? onDeclineFriendRequest(profile)
+                          : undefined
+                      }
+                      className="h-10 px-3 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-xs font-black text-zinc-200 cursor-pointer transition disabled:opacity-50"
+                    >
+                      ✕ Decline
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={friendBusy}
+                    onClick={() => onToggleFriend(profile)}
+                    className="h-10 px-3.5 rounded-xl border border-cyan-400/60 bg-cyan-950/60 hover:bg-cyan-600 text-xs font-black text-white cursor-pointer transition hover:scale-[1.03] disabled:opacity-50"
+                  >
+                    + Add Friend
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowInviteBox((v) => !v)}
@@ -586,6 +657,43 @@ export function MemberProfileView({
                   </button>
                 </div>
               </div>
+
+              {effectiveFriendStatus === "incoming_pending" && (
+                <div className="rounded-2xl border border-cyan-400/60 bg-cyan-950/45 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-cyan-100">
+                    👥 <strong>{profile.displayName}</strong> sent you a Friend Request! Accept to add each other as permanent friends.
+                  </span>
+                </div>
+              )}
+
+              {confirmUnfriend && effectiveFriendStatus === "friends" && (
+                <div className="rabtv-msg-drop rounded-2xl border border-red-400/55 bg-red-950/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-red-100">
+                    Remove <strong>{profile.displayName}</strong> as a friend for both of you?
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={friendBusy}
+                      onClick={() => {
+                        setConfirmUnfriend(false);
+                        if (onRemoveFriend) onRemoveFriend(profile);
+                        else onToggleFriend(profile);
+                      }}
+                      className="rounded-lg bg-red-600 hover:bg-red-500 px-3 py-1.5 text-[11px] font-black text-white cursor-pointer"
+                    >
+                      Remove Friend
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmUnfriend(false)}
+                      className="rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                    >
+                      Keep Friends
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {showInviteBox && (
                 <div className="rabtv-msg-drop flex gap-2 rounded-2xl border border-amber-400/40 bg-black/75 p-2.5">
