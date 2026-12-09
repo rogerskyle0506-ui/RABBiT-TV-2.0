@@ -42,7 +42,6 @@ import {
   fetchUserChatNetwork,
   countUnreadUserMessages,
   fetchChatReportsForAdmin,
-  fetchAllRawAccountsForAdmin,
 } from "@/lib/user-chat-service";
 import {
   SIDEBAR_SECTION_EVENT,
@@ -340,6 +339,46 @@ const RABBIT_DROPDOWN_BG =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-dropdown-trigger-idle.jpg";
 const RABBIT_DIVIDER =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/main/assets/rabbit-divider.jpg";
+
+// Module-level throttled cache so reopening the sidebar is instant (0 network stall!)
+const SIDEBAR_POLL_COOLDOWN_MS = 60_000;
+const SIDEBAR_MASCOT_SYNC_COOLDOWN_MS = 180_000;
+let sidebarLastNetworkPollAt = 0;
+let sidebarLastMascotSyncAt = 0;
+let sidebarAssetsPreloaded = false;
+let sidebarCachedBadges = {
+  unreadUserChatCount: 0,
+  adminUnreadChats: 0,
+  adminOpenChatReports: 0,
+  adminActiveTrials: 0,
+  adminFlaggedTrials: 0,
+};
+
+function preloadCoreSidebarAssetsOnce(): void {
+  if (sidebarAssetsPreloaded || typeof window === "undefined") return;
+  sidebarAssetsPreloaded = true;
+  const urls = [
+    RABBIT_DRAWER_FRAME,
+    RABBIT_PILL_INACTIVE,
+    RABBIT_PILL_ACTIVE,
+    RABBIT_STAT_CARD_BG,
+    RABBIT_ACTION_BTN_IDLE,
+    RABBIT_SUBPANEL_BG,
+  ];
+  for (const url of urls) {
+    const img = new Image();
+    img.decoding = "async";
+    img.src = url;
+  }
+}
+
+const DEFAULT_STORAGE_HEALTH: StorageHealthReport = {
+  usedKB: 0,
+  maxEstimatedKB: 5120,
+  percentUsed: 0,
+  cacheEntriesCount: 0,
+  status: "healthy",
+};
 
 /**
  * Finds "Heart Dance" inside the "2000s" category of RADIO_STATIONS.
@@ -725,7 +764,7 @@ function getSidebarThemeTokens(theme: AppTheme): SidebarThemeTokens {
   }
 }
 
-export function Sidebar({
+function SidebarDrawerInner({
   isOpen,
   onClose,
   appTheme,
@@ -761,12 +800,14 @@ export function Sidebar({
   getPrimaryAccentColor,
 }: SidebarProps) {
   const sidebarContentRef = useRef<HTMLDivElement>(null);
+  const sectionButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const openedAtRef = useRef<number>(0);
   const backdropTouchStartYRef = useRef<number | null>(null);
   const backdropWheelAccumRef = useRef<number>(0);
 
   const [activeSection, setActiveSection] =
     useState<ConsolidatedSection>(null);
+  const [adminPanelExpanded, setAdminPanelExpanded] = useState<boolean>(false);
   const [isReferralModalOpen, setIsReferralModalOpen] =
     useState<boolean>(false);
   const [isAccountManagerOpen, setIsAccountManagerOpen] =
@@ -875,8 +916,8 @@ export function Sidebar({
   const [defaultPlayerVolume, setDefaultPlayerVolumeState] = useState<number>(
     () => getDefaultPlayerVolume()
   );
-  const [storageHealth, setStorageHealth] = useState<StorageHealthReport>(() =>
-    getStorageHealth()
+  const [storageHealth, setStorageHealth] = useState<StorageHealthReport>(
+    DEFAULT_STORAGE_HEALTH
   );
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
   const [cacheClearMsg, setCacheClearMsg] = useState<string | null>(null);
@@ -964,11 +1005,18 @@ export function Sidebar({
   );
 
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
-  const [adminUnreadChats, setAdminUnreadChats] = useState<number>(0);
-  const [adminOpenChatReports, setAdminOpenChatReports] = useState<number>(0);
-  const [adminActiveTrials, setAdminActiveTrials] = useState<number>(0);
-  const [adminFlaggedTrials, setAdminFlaggedTrials] = useState<number>(0);
-  const [adminDuplicateAccounts, setAdminDuplicateAccounts] = useState<number>(0);
+  const [adminUnreadChats, setAdminUnreadChats] = useState<number>(
+    () => sidebarCachedBadges.adminUnreadChats
+  );
+  const [adminOpenChatReports, setAdminOpenChatReports] = useState<number>(
+    () => sidebarCachedBadges.adminOpenChatReports
+  );
+  const [adminActiveTrials, setAdminActiveTrials] = useState<number>(
+    () => sidebarCachedBadges.adminActiveTrials
+  );
+  const [adminFlaggedTrials, setAdminFlaggedTrials] = useState<number>(
+    () => sidebarCachedBadges.adminFlaggedTrials
+  );
   const [userChatAllowed, setUserChatAllowed] = useState<boolean>(() =>
     isUserChatLauncherVisible()
   );
@@ -978,7 +1026,9 @@ export function Sidebar({
   const [cloudHandleDraft, setCloudHandleDraft] = useState<string>(() =>
     getActiveCloudSyncAccountKey()
   );
-  const [unreadUserChatCount, setUnreadUserChatCount] = useState<number>(0);
+  const [unreadUserChatCount, setUnreadUserChatCount] = useState<number>(
+    () => sidebarCachedBadges.unreadUserChatCount
+  );
   const [remoteBranding, setRemoteBranding] = useState<BrandingAndFlagsConfig>(
     () => getCachedBrandingConfig()
   );
@@ -1023,55 +1073,33 @@ export function Sidebar({
     setDataSaverModeState(getDataSaverMode());
     setAutoPlayNextState(getAutoPlayNext());
     setDefaultPlayerVolumeState(getDefaultPlayerVolume());
-    setStorageHealth(getStorageHealth());
     setRemoteBranding(getCachedBrandingConfig());
     setTmdbSyncInfo(getTmdbCatalogSyncStatus());
     setCastState(getCastState());
-    void getDeviceVaultStats().then(setVaultStats);
   }, []);
 
+  // Lazy-load heavy storage & vault stats ONLY when user actually opens "RAM & Stream Engine"
   useEffect(() => {
-    if (!isOpen) return;
-    syncLocalControls();
-    void syncMySocialGovernance(false).then(() => {
-      setIsScopedModerator(isCurrentUserScopedModeratorOnly());
-      setUserChatAllowed(isUserChatLauncherVisible());
-    });
-    if (isUserChatAllowed()) {
-      void fetchUserChatNetwork({ force: false, maxAgeMs: 18000 })
-        .then((res) => {
-          if (res.ok) setUnreadUserChatCount(countUnreadUserMessages(res.doc));
-        })
-        .catch(() => {});
-    } else {
-      setUnreadUserChatCount(0);
-    }
-    if (isAdmin) {
-      void Promise.all([
-        fetchActivationThreads({ force: false, maxAgeMs: 12000 }).catch(() => []),
-        fetchTrialMonitorReport(false).catch(() => null),
-        fetchChatReportsForAdmin(false).catch(() => []),
-        fetchAllRawAccountsForAdmin(false).catch(() => ({ ok: false, records: [] })),
-      ]).then(([threadsList, trlRep, repList, acctRes]) => {
-        setAdminUnreadChats(
-          threadsList.filter((t) => !t.closed && t.unreadByAdmin).length
-        );
-        setAdminOpenChatReports(
-          repList.filter((r) => r.status === "open").length
-        );
-        if (acctRes.ok) {
-          setAdminDuplicateAccounts(
-            acctRes.records.filter((r) => r.isDuplicate && !r.isPrimaryInGroup).length
-          );
-        }
-        if (trlRep) {
-          setAdminActiveTrials(trlRep.activeCount);
-          setAdminFlaggedTrials(
-            trlRep.criticalCount + trlRep.suspiciousCount + trlRep.watchCount
-          );
-        }
+    if (!isOpen || activeSection !== "hardwareAndStream") return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      setStorageHealth(getStorageHealth());
+      void getDeviceVaultStats().then((stats) => {
+        if (!cancelled) setVaultStats(stats);
       });
-    }
+    }, 80);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, activeSection]);
+
+  // Lazy-sync remote custom mascot badges ONLY when user opens "Profile & Senior/TV" (with 3-min cooldown)
+  useEffect(() => {
+    if (!isOpen || activeSection !== "profileAndAccessibility") return;
+    if (Date.now() - sidebarLastMascotSyncAt < SIDEBAR_MASCOT_SYNC_COOLDOWN_MS) return;
+    sidebarLastMascotSyncAt = Date.now();
     const controller = new AbortController();
     void syncRemoteMascotBadges(controller.signal).then((badges) => {
       if (!controller.signal.aborted) {
@@ -1081,6 +1109,67 @@ export function Sidebar({
         }
       }
     });
+    return () => controller.abort();
+  }, [isOpen, activeSection]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+
+    // Defer lightweight background badge checks by 380ms (AFTER slide-in finishes) with a 60s cooldown
+    // so opening the sidebar on low-RAM projectors & phones is instant and zero-jank!
+    const pollTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      if (Date.now() - sidebarLastNetworkPollAt < SIDEBAR_POLL_COOLDOWN_MS) return;
+      sidebarLastNetworkPollAt = Date.now();
+
+      void syncMySocialGovernance(false).then(() => {
+        if (cancelled) return;
+        setIsScopedModerator(isCurrentUserScopedModeratorOnly());
+        setUserChatAllowed(isUserChatLauncherVisible());
+      });
+
+      if (isUserChatAllowed()) {
+        void fetchUserChatNetwork({ force: false, maxAgeMs: 45_000 })
+          .then((res) => {
+            if (!cancelled && res.ok) {
+              const unread = countUnreadUserMessages(res.doc);
+              sidebarCachedBadges.unreadUserChatCount = unread;
+              setUnreadUserChatCount(unread);
+            }
+          })
+          .catch(() => {});
+      } else {
+        sidebarCachedBadges.unreadUserChatCount = 0;
+        setUnreadUserChatCount(0);
+      }
+
+      if (isAdmin) {
+        void Promise.all([
+          fetchActivationThreads({ force: false, maxAgeMs: 45_000 }).catch(() => []),
+          fetchTrialMonitorReport(false).catch(() => null),
+          fetchChatReportsForAdmin(false).catch(() => []),
+        ]).then(([threadsList, trlRep, repList]) => {
+          if (cancelled) return;
+          const unreadChats = threadsList.filter((t) => !t.closed && t.unreadByAdmin).length;
+          const openReports = repList.filter((r) => r.status === "open").length;
+          sidebarCachedBadges.adminUnreadChats = unreadChats;
+          sidebarCachedBadges.adminOpenChatReports = openReports;
+          setAdminUnreadChats(unreadChats);
+          setAdminOpenChatReports(openReports);
+          if (trlRep) {
+            const activeT = trlRep.activeCount;
+            const flaggedT =
+              trlRep.criticalCount + trlRep.suspiciousCount + trlRep.watchCount;
+            sidebarCachedBadges.adminActiveTrials = activeT;
+            sidebarCachedBadges.adminFlaggedTrials = flaggedT;
+            setAdminActiveTrials(activeT);
+            setAdminFlaggedTrials(flaggedT);
+          }
+        });
+      }
+    }, 380);
+
     window.addEventListener("rabtv_settings_updated", syncLocalControls);
     window.addEventListener("rabtv_holiday_updated", syncLocalControls);
     window.addEventListener(MASCOT_UPDATED_EVENT, syncLocalControls);
@@ -1105,7 +1194,8 @@ export function Sidebar({
     window.addEventListener(TMDB_CATALOG_SYNCED_EVENT, syncLocalControls);
     window.addEventListener(CAST_STATE_UPDATED_EVENT, syncLocalControls);
     return () => {
-      controller.abort();
+      cancelled = true;
+      window.clearTimeout(pollTimer);
       window.removeEventListener("rabtv_settings_updated", syncLocalControls);
       window.removeEventListener("rabtv_holiday_updated", syncLocalControls);
       window.removeEventListener(MASCOT_UPDATED_EVENT, syncLocalControls);
@@ -1125,44 +1215,7 @@ export function Sidebar({
     setActiveStreamQuality(streamQuality);
   }, [streamQuality]);
 
-  // Apply Heart Dance (2000s) + 25% Volume default cleanly on initial app boot
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const heartDanceUrl = getDefaultHeartDanceStationUrl();
-    const migrated = localStorage.getItem(HEART_DANCE_DEFAULT_MIGRATED_KEY);
-    const savedUrl = localStorage.getItem("rabtv_radio_url");
-    const savedVol = localStorage.getItem("rabtv_bg_volume");
 
-    if (!migrated) {
-      localStorage.setItem(HEART_DANCE_DEFAULT_MIGRATED_KEY, "true");
-      if (heartDanceUrl) {
-        localStorage.setItem("rabtv_radio_url", heartDanceUrl);
-        bgAudio.setStation(heartDanceUrl);
-        setCurrentStationUrl(heartDanceUrl);
-      }
-      localStorage.setItem("rabtv_bg_volume", String(DEFAULT_RADIO_VOLUME));
-      bgAudio.setVolume(DEFAULT_RADIO_VOLUME);
-      setBgMusicVolume(DEFAULT_RADIO_VOLUME);
-      return;
-    }
-
-    if (!savedUrl && heartDanceUrl) {
-      localStorage.setItem("rabtv_radio_url", heartDanceUrl);
-      bgAudio.setStation(heartDanceUrl);
-      setCurrentStationUrl(heartDanceUrl);
-    }
-
-    if (savedVol === null) {
-      localStorage.setItem("rabtv_bg_volume", String(DEFAULT_RADIO_VOLUME));
-      bgAudio.setVolume(DEFAULT_RADIO_VOLUME);
-      setBgMusicVolume(DEFAULT_RADIO_VOLUME);
-    } else {
-      const parsedVol = parseFloat(savedVol);
-      if (!isNaN(parsedVol)) {
-        bgAudio.setVolume(Math.max(0, Math.min(1, parsedVol)));
-      }
-    }
-  }, []);
 
   // Lock background page scroll while sidebar is open so internal scrolling / touch bounce
   // can NEVER nudge the background or randomly close the sidebar.
@@ -1231,19 +1284,23 @@ export function Sidebar({
       if (e.key === "ArrowDown") {
         e.preventDefault();
         const nextIndex =
-          currentIndex < focusables.length - 1 ? currentIndex + 1 : 0;
-        focusables[nextIndex]?.focus();
+          currentIndex === -1
+            ? 0
+            : currentIndex < focusables.length - 1
+              ? currentIndex + 1
+              : 0;
+        focusables[nextIndex]?.focus({ preventScroll: true });
         focusables[nextIndex]?.scrollIntoView({
-          behavior: "smooth",
+          behavior: "auto",
           block: "nearest",
         });
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         const prevIndex =
-          currentIndex > 0 ? currentIndex - 1 : focusables.length - 1;
-        focusables[prevIndex]?.focus();
+          currentIndex <= 0 ? 0 : currentIndex - 1;
+        focusables[prevIndex]?.focus({ preventScroll: true });
         focusables[prevIndex]?.scrollIntoView({
-          behavior: "smooth",
+          behavior: "auto",
           block: "nearest",
         });
       } else if (e.key === "Escape") {
@@ -1666,10 +1723,48 @@ export function Sidebar({
     reader.readAsText(file);
   };
 
-  const crystalSubPanelClass = `rabtv-sb-drop rabtv-sb-armored-subpanel relative w-full px-3.5 py-3.5 sm:px-5 sm:py-4 rounded-2xl mt-2 overflow-hidden box-border backdrop-blur-xl border space-y-3.5 ${tokens.subPanel}`;
+  const crystalSubPanelClass = `rabtv-sb-drop rabtv-sb-armored-subpanel relative w-full px-3.5 py-3.5 sm:px-5 sm:py-4 rounded-2xl mt-2 overflow-hidden box-border border space-y-3.5 ${tokens.subPanel}`;
 
   const toggleSection = (section: ConsolidatedSection) => {
+    const scroller = sidebarContentRef.current;
+    const btn = section ? sectionButtonRefs.current[section] : null;
+    const isOpening = activeSection !== section;
+    const scrollerRectBefore = scroller?.getBoundingClientRect();
+    const btnOffsetBefore =
+      scrollerRectBefore && btn
+        ? btn.getBoundingClientRect().top - scrollerRectBefore.top
+        : null;
+    const prevScrollTop = scroller?.scrollTop ?? 0;
+
     setActiveSection((prev) => (prev === section ? null : section));
+
+    // Lock scroll position on the clicked accordion header after layout commit so
+    // collapsing an upper panel or expanding a tall menu NEVER jumps you to the bottom!
+    if (scroller && section) {
+      window.requestAnimationFrame(() => {
+        const curScroller = sidebarContentRef.current;
+        const curBtn = sectionButtonRefs.current[section];
+        if (!curScroller || !curBtn) return;
+
+        const scrollerRect = curScroller.getBoundingClientRect();
+        const btnRect = curBtn.getBoundingClientRect();
+        const curBtnOffset = btnRect.top - scrollerRect.top;
+
+        if (isOpening) {
+          const targetOffset =
+            btnOffsetBefore !== null
+              ? Math.max(12, Math.min(btnOffsetBefore, scrollerRect.height * 0.42))
+              : 16;
+          const delta = curBtnOffset - targetOffset;
+          if (Math.abs(delta) > 2) {
+            curScroller.scrollTop = Math.max(0, curScroller.scrollTop + delta);
+          }
+        } else if (btnOffsetBefore !== null) {
+          const delta = curBtnOffset - btnOffsetBefore;
+          curScroller.scrollTop = Math.max(0, prevScrollTop + delta);
+        }
+      });
+    }
   };
 
   let activeStationName = "Heart Dance";
@@ -1696,6 +1791,9 @@ export function Sidebar({
     const isActive = activeSection === sectionId;
     return (
       <button
+        ref={(el) => {
+          if (sectionId) sectionButtonRefs.current[sectionId] = el;
+        }}
         type="button"
         onClick={() => toggleSection(sectionId)}
         className={`crystal-menu-pill w-full max-w-full flex items-center justify-between gap-1.5 px-4 sm:px-5 py-2.5 sm:py-3 text-left text-[11.5px] sm:text-xs font-extrabold text-white relative overflow-hidden rounded-2xl border cursor-pointer box-border transition-all duration-200 ease-out hover:brightness-110 active:scale-[0.99] focus:outline-none ${
@@ -1953,46 +2051,74 @@ export function Sidebar({
         [data-tour="sidebar"] button.rabtv-sb-chip-btn {
           padding: 5px 11px !important;
         }
+        /* Disable Chromium CSS Scroll Anchoring so expanding/collapsing accordions NEVER jumps to the bottom! */
+        .rabtv-sb-scroll-bay,
+        .rabtv-sb-scroll-bay * {
+          overflow-anchor: none !important;
+        }
+        .rabtv-sb-drawer {
+          contain: layout style paint;
+        }
+        .rabtv-sb-fade-cap-top {
+          position: absolute;
+          top: 44px;
+          left: 24px;
+          right: 24px;
+          height: 18px;
+          background: linear-gradient(to bottom, rgba(12, 10, 9, 0.94), transparent);
+          pointer-events: none;
+          z-index: 15;
+        }
+        .rabtv-sb-fade-cap-bottom {
+          position: absolute;
+          bottom: 44px;
+          left: 24px;
+          right: 24px;
+          height: 18px;
+          background: linear-gradient(to top, rgba(12, 10, 9, 0.94), transparent);
+          pointer-events: none;
+          z-index: 15;
+        }
+        @media (max-height: 540px) {
+          .rabtv-sb-fade-cap-top { top: 30px; }
+          .rabtv-sb-fade-cap-bottom { bottom: 30px; }
+        }
         @keyframes crystalBladeSwipeIn {
           0% {
             opacity: 0;
-            transform: translate3d(48px, -14px, 0) scale(0.94);
+            transform: translate3d(24px, 0, 0);
           }
           100% {
             opacity: 1;
-            transform: translate3d(0, 0, 0) scale(1);
+            transform: translate3d(0, 0, 0);
           }
         }
         @keyframes rabtvSbDropIn {
-          0% { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.97); }
-          100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+          0% { opacity: 0; transform: translate3d(0, -6px, 0); }
+          100% { opacity: 1; transform: translate3d(0, 0, 0); }
         }
         .animate-crystal-blade-in {
-          animation: crystalBladeSwipeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-          transform-origin: top right;
+          animation: crystalBladeSwipeIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
         }
         .rabtv-sb-drop {
-          animation: rabtvSbDropIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-          transform-origin: top center;
+          animation: rabtvSbDropIn 150ms ease-out forwards;
         }
-        /* Interactive Pop-Out Menu Magnification (Mouse Hover + TV D-Pad Focus!) */
+        /* Fast GPU-Friendly Hover/Focus Feedback (No VRAM-Heavy will-change Layer Spam!) */
         .crystal-menu-pill,
         .rabtv-sb-pop-item {
           position: relative;
-          transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease, filter 180ms ease, border-color 180ms ease;
-          will-change: transform;
+          transition: transform 140ms ease, border-color 140ms ease;
         }
         .crystal-menu-pill:hover,
         .crystal-menu-pill:focus-visible,
         .rabtv-sb-pop-item:hover,
         .rabtv-sb-pop-item:focus-visible {
-          transform: translateY(-2px) scale(1.04);
-          box-shadow: 0 12px 28px rgba(0, 0, 0, 0.78), 0 0 22px var(--rabtv-neon-glow);
-          z-index: 14;
+          transform: scale(1.015);
+          z-index: 12;
         }
         .crystal-menu-pill:active,
         .rabtv-sb-pop-item:active {
-          transform: scale(0.975);
+          transform: scale(0.985);
         }
         @media (prefers-reduced-motion: reduce) {
           .animate-crystal-blade-in, .rabtv-sb-drop { animation: none !important; }
@@ -2002,7 +2128,7 @@ export function Sidebar({
 
       {/* Direct Backdrop Behind Sidebar: ONLY clicking OR scrolling directly on this backdrop closes the sidebar */}
       <div
-        className="fixed inset-0 bg-black/35 backdrop-blur-[2px] pointer-events-auto transition-opacity duration-300"
+        className="fixed inset-0 bg-black/38 backdrop-blur-[3px] pointer-events-auto"
         onClick={handleBackdropClick}
         onWheel={handleBackdropWheel}
         onTouchStart={handleBackdropTouchStart}
@@ -2017,7 +2143,7 @@ export function Sidebar({
         onWheel={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
         onTouchMove={(e) => e.stopPropagation()}
-        className={`rabtv-sb-drawer relative rounded-[28px] bg-[#0c0a09]/96 flex flex-col z-10 animate-crystal-blade-in overflow-hidden pointer-events-auto box-border backdrop-blur-2xl ${tokens.drawerShell}`}
+        className={`rabtv-sb-drawer relative rounded-[28px] bg-[#0c0a09]/98 flex flex-col z-10 animate-crystal-blade-in overflow-hidden pointer-events-auto box-border ${tokens.drawerShell}`}
       >
         {/* 9-Sliced Punk-Neon Armored Outer Frame */}
         <div className="rabtv-sb-9slice-shell" aria-hidden="true" />
@@ -2036,22 +2162,20 @@ export function Sidebar({
           ▲
         </button>
 
-        {/* Scrollable Inner Container (overscroll-contain traps scroll 100% inside sidebar!) */}
+        {/* Zero-Cost Edge Fade Caps (replaces expensive offscreen scroll masking on Android TV!) */}
+        <div className="rabtv-sb-fade-cap-top" aria-hidden="true" />
+        <div className="rabtv-sb-fade-cap-bottom" aria-hidden="true" />
+
+        {/* Scrollable Inner Container (overflow-anchor: none prevents jump-to-bottom on menu expand!) */}
         <div
           ref={sidebarContentRef}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y px-2 pt-3 pb-7 w-full max-w-full rounded-2xl scrollbar-none relative z-10 box-border"
-          style={{
-            maskImage:
-              "linear-gradient(to bottom, transparent 0%, black 4.5%, black 95.5%, transparent 100%)",
-            WebkitMaskImage:
-              "linear-gradient(to bottom, transparent 0%, black 4.5%, black 95.5%, transparent 100%)",
-          }}
+          className="rabtv-sb-scroll-bay flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y px-2 pt-3 pb-7 w-full max-w-full rounded-2xl scrollbar-none relative z-10 box-border"
         >
           <div className="relative z-10 flex flex-col w-full box-border space-y-3 pb-4">
             {/* Crystal Profile Header Bar (Constrained & Non-Squishing Inside Neon Frame) */}
             <div
               data-tour="sidebar-profile-header"
-              className={`flex flex-col gap-2.5 rounded-2xl backdrop-blur-xl border p-3 shadow-lg w-full max-w-full overflow-hidden box-border ${tokens.headerBar}`}
+              className={`flex flex-col gap-2.5 rounded-2xl border p-3 shadow-lg w-full max-w-full overflow-hidden box-border ${tokens.headerBar}`}
             >
               <div className="flex items-center gap-2.5 min-w-0 w-full">
                 <MascotAvatar
@@ -4270,31 +4394,33 @@ export function Sidebar({
                 <button
                   type="button"
                   onClick={() => setIsAccountManagerOpen(true)}
-                  className={`rabtv-sb-pop-item rabtv-sb-admin-btn w-full flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl text-xs font-black text-white cursor-pointer ${
-                    adminDuplicateAccounts > 0
-                      ? "bg-amber-950/85 border-amber-400/75 shadow-[0_0_18px_rgba(245,158,11,0.32)]"
-                      : tokens.highlightCard
-                  }`}
+                  className={`rabtv-sb-pop-item rabtv-sb-admin-btn w-full flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl text-xs font-black text-white cursor-pointer ${tokens.highlightCard}`}
                 >
                   <span className="truncate">🗑️ Manage &amp; Delete Accounts</span>
-                  <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black ${
-                      adminDuplicateAccounts > 0
-                        ? "bg-amber-500 text-black animate-pulse"
-                        : "bg-black/65 text-zinc-200 border border-white/15"
-                    }`}
-                  >
-                    {adminDuplicateAccounts > 0
-                      ? `⚠️ ${adminDuplicateAccounts} Dup${adminDuplicateAccounts === 1 ? "" : "s"}`
-                      : "Open ↗"}
+                  <span className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black bg-black/65 text-zinc-200 border border-white/15">
+                    Open ↗
                   </span>
                 </button>
 
-                <AdminPanel
-                  appTheme={appTheme}
-                  getPrimaryBgColor={getPrimaryBgColor}
-                  getPrimaryAccentColor={getPrimaryAccentColor}
-                />
+                {/* Lazy-Mounted AdminPanel (0ms / 0 RAM cost when opening sidebar until tapped!) */}
+                <button
+                  type="button"
+                  onClick={() => setAdminPanelExpanded((v) => !v)}
+                  className={`rabtv-sb-pop-item rabtv-sb-admin-btn w-full flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl text-xs font-black text-white cursor-pointer ${tokens.highlightCard}`}
+                >
+                  <span className="truncate">⚙️ Admin Control Panel</span>
+                  <span className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black bg-black/65 text-zinc-200 border border-white/15">
+                    {adminPanelExpanded ? "Hide ▲" : "Open ▼"}
+                  </span>
+                </button>
+
+                {adminPanelExpanded && (
+                  <AdminPanel
+                    appTheme={appTheme}
+                    getPrimaryBgColor={getPrimaryBgColor}
+                    getPrimaryAccentColor={getPrimaryAccentColor}
+                  />
+                )}
               </div>
             )}
 
@@ -4417,13 +4543,13 @@ export function Sidebar({
               </h4>
               {isAdmin ? (
                 <p
-                  className={`text-[11px] font-bold border p-2.5 rounded-xl backdrop-blur-md ${tokens.highlightCard} ${tokens.accentText}`}
+                  className={`text-[11px] font-bold border p-2.5 rounded-xl ${tokens.highlightCard} ${tokens.accentText}`}
                 >
                   🔐 Admin access active.
                 </p>
               ) : isTrialActive ? (
                 <div className="space-y-2">
-                  <p className="text-[11px] text-amber-300 bg-amber-500/15 border border-amber-500/35 p-2.5 rounded-xl leading-relaxed backdrop-blur-md">
+                  <p className="text-[11px] text-amber-300 bg-amber-500/15 border border-amber-500/35 p-2.5 rounded-xl leading-relaxed">
                     Trial:{" "}
                     <strong>
                       {trialDaysRemaining}{" "}
@@ -4466,7 +4592,7 @@ export function Sidebar({
                   )}
                 </div>
               ) : (
-                <p className="text-[11px] text-emerald-400 font-bold bg-emerald-500/15 border border-emerald-500/35 p-2.5 rounded-xl backdrop-blur-md">
+                <p className="text-[11px] text-emerald-400 font-bold bg-emerald-500/15 border border-emerald-500/35 p-2.5 rounded-xl">
                   ✅ Lifetime Access Unlocked.
                 </p>
               )}
@@ -4550,5 +4676,49 @@ export function Sidebar({
     </div>
   );
 }
+
+export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
+  // Apply Heart Dance (2000s) + 25% Volume default cleanly once on initial app boot
+  // + warm-decode core sidebar background images during idle time so first open is instant!
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const heartDanceUrl = getDefaultHeartDanceStationUrl();
+    const migrated = localStorage.getItem(HEART_DANCE_DEFAULT_MIGRATED_KEY);
+    const savedUrl = localStorage.getItem("rabtv_radio_url");
+    const savedVol = localStorage.getItem("rabtv_bg_volume");
+
+    if (!migrated) {
+      localStorage.setItem(HEART_DANCE_DEFAULT_MIGRATED_KEY, "true");
+      if (heartDanceUrl) {
+        localStorage.setItem("rabtv_radio_url", heartDanceUrl);
+        bgAudio.setStation(heartDanceUrl);
+      }
+      localStorage.setItem("rabtv_bg_volume", String(DEFAULT_RADIO_VOLUME));
+      bgAudio.setVolume(DEFAULT_RADIO_VOLUME);
+    } else {
+      if (!savedUrl && heartDanceUrl) {
+        localStorage.setItem("rabtv_radio_url", heartDanceUrl);
+        bgAudio.setStation(heartDanceUrl);
+      }
+      if (savedVol === null) {
+        localStorage.setItem("rabtv_bg_volume", String(DEFAULT_RADIO_VOLUME));
+        bgAudio.setVolume(DEFAULT_RADIO_VOLUME);
+      } else {
+        const parsedVol = parseFloat(savedVol);
+        if (!isNaN(parsedVol)) {
+          bgAudio.setVolume(Math.max(0, Math.min(1, parsedVol)));
+        }
+      }
+    }
+
+    const preloadTimer = window.setTimeout(() => {
+      preloadCoreSidebarAssetsOnce();
+    }, 3500);
+    return () => window.clearTimeout(preloadTimer);
+  }, []);
+
+  if (!props.isOpen) return null;
+  return <SidebarDrawerInner {...props} />;
+});
 
 export default Sidebar;
