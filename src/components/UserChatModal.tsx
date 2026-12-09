@@ -56,6 +56,15 @@ import {
   blockChatUserImmediately,
   unblockChatUser,
   toggleWatchBuddy,
+  getFriendshipStatus,
+  getIncomingFriendRequests,
+  getOutgoingFriendRequests,
+  getFriendsForUser,
+  getMyFriendsCount,
+  sendFriendRequest,
+  respondToFriendRequest,
+  cancelOutgoingFriendRequest,
+  removeFriend,
   reportChatHarassment,
   canMessageUser,
   getMyChatIdentity,
@@ -787,6 +796,9 @@ export function UserChatModal({
     getSavedChatWallpaperId()
   );
   const [showWallpaperPicker, setShowWallpaperPicker] = useState(false);
+  const [showFriendRequestsPanel, setShowFriendRequestsPanel] = useState(false);
+  const [friendActionBusy, setFriendActionBusy] = useState(false);
+  const [confirmRemoveFriendInThread, setConfirmRemoveFriendInThread] = useState(false);
 
   const activeWallpaper = useMemo(
     () =>
@@ -847,6 +859,7 @@ export function UserChatModal({
         if (reportTarget) setReportTarget(null);
         else if (viewingProfile) setViewingProfile(null);
         else if (confirmBlockTarget) setConfirmBlockTarget(null);
+        else if (showFriendRequestsPanel) setShowFriendRequestsPanel(false);
         else if (showWallpaperPicker) setShowWallpaperPicker(false);
         else if (showEmojiPicker) setShowEmojiPicker(false);
         else if (reactingMessageId) setReactingMessageId(null);
@@ -862,6 +875,7 @@ export function UserChatModal({
     reportTarget,
     viewingProfile,
     confirmBlockTarget,
+    showFriendRequestsPanel,
     showWallpaperPicker,
     showEmojiPicker,
     reactingMessageId,
@@ -874,6 +888,10 @@ export function UserChatModal({
     if (!isOpen || !chatAllowed) return;
     if (initialPayload?.initialTab) setTab(initialPayload.initialTab);
     else setTab("chats");
+    if (initialPayload?.openFriendRequests) {
+      setShowFriendRequestsPanel(true);
+      setShowWallpaperPicker(false);
+    }
 
     if (initialPayload?.targetUserId && initialPayload.targetUserId !== me.userId) {
       setSelectedUserId(initialPayload.targetUserId);
@@ -986,9 +1004,33 @@ export function UserChatModal({
     ]);
   }, [doc, me.userId]);
 
+  const myFriendsList = useMemo(
+    () => getFriendsForUser(doc, me.userId, me.displayName),
+    [doc, me.userId, me.displayName]
+  );
+
   const myBuddiesSet = useMemo(() => {
-    return new Set(doc.users[me.userId]?.buddies || []);
-  }, [doc, me.userId]);
+    const set = new Set<string>();
+    for (const f of myFriendsList) {
+      set.add(f.userId);
+    }
+    for (const m of serverMembers) {
+      if (getFriendshipStatus(doc, m.userId, m.displayName) === "friends") {
+        set.add(m.userId);
+      }
+    }
+    return set;
+  }, [doc, myFriendsList, serverMembers]);
+
+  const incomingFriendRequests = useMemo(
+    () => getIncomingFriendRequests(doc),
+    [doc]
+  );
+
+  const outgoingFriendRequests = useMemo(
+    () => getOutgoingFriendRequests(doc),
+    [doc]
+  );
 
   const visibleThreads = useMemo(() => getMyVisibleThreads(doc), [doc]);
   const readMap = useMemo(() => getThreadReadMap(), [doc, selectedUserId]);
@@ -1041,6 +1083,7 @@ export function UserChatModal({
 
   useEffect(() => {
     setComposerError(null);
+    setConfirmRemoveFriendInThread(false);
   }, [selectedUserId, activeHandshake.isOutgoingPendingFromMe, activeHandshake.status]);
 
   useEffect(() => {
@@ -1503,20 +1546,126 @@ export function UserChatModal({
     }
   };
 
-  const handleBuddyToggle = async (targetId: string, targetName: string) => {
-    const found = profilesById[targetId];
-    const res = await toggleWatchBuddy(targetId, {
-      displayName: found?.displayName || targetName,
-      username: found?.username || targetName,
-      mascot: found?.mascot || "🐰",
-    });
-    if (res.doc) setDoc(res.doc);
-    if (res.ok) {
-      flashToast(
-        res.isBuddy
-          ? `⭐ Added ${targetName} as a Watch Buddy Friend!`
-          : `Removed ${targetName} from Watch Buddies.`
+  const handleSendFriendRequest = async (
+    targetId: string,
+    targetName: string,
+    targetMascot?: string
+  ) => {
+    if (friendActionBusy || !targetId) return;
+    setFriendActionBusy(true);
+    try {
+      const found = profilesById[targetId];
+      const res = await sendFriendRequest({
+        userId: targetId,
+        displayName: found?.displayName || targetName,
+        username: found?.username || targetName,
+        mascot: found?.mascot || targetMascot || "🐰",
+      });
+      if (res.doc) setDoc(res.doc);
+      if (!res.ok) {
+        flashToast(`⚠️ ${res.error || "Could not send friend request."}`);
+        return;
+      }
+      if (res.status === "friends") {
+        // Also unlock DM handshake automatically since you are now mutual friends!
+        const tid = makeCanonicalThreadId(me.userId, targetId);
+        void respondToMessageRequest(tid, "accepted", {
+          initiatorId: targetId,
+          initiatorName: found?.displayName || targetName,
+          recipientId: me.userId,
+          recipientName: me.displayName,
+        }).then((r) => setHandshakesDoc(r.doc));
+        flashToast(`✓ You and ${targetName} are now Friends!`);
+      } else {
+        flashToast(`📩 Friend request sent to ${targetName}!`);
+      }
+    } finally {
+      setFriendActionBusy(false);
+    }
+  };
+
+  const handleRespondFriendRequest = async (
+    fromUserId: string,
+    fromName: string,
+    decision: "accept" | "decline",
+    requestId?: string,
+    fromMascot?: string
+  ) => {
+    if (friendActionBusy) return;
+    setFriendActionBusy(true);
+    try {
+      const found = profilesById[fromUserId];
+      const res = await respondToFriendRequest({
+        requestId,
+        fromUserId,
+        fromName: found?.displayName || fromName,
+        fromMascot: found?.mascot || fromMascot || "🐰",
+        decision,
+      });
+      if (res.doc) setDoc(res.doc);
+      if (!res.ok) {
+        flashToast(`⚠️ ${res.error || "Could not update friend request."}`);
+        return;
+      }
+      if (decision === "accept") {
+        const tid = makeCanonicalThreadId(me.userId, fromUserId);
+        void respondToMessageRequest(tid, "accepted", {
+          initiatorId: fromUserId,
+          initiatorName: found?.displayName || fromName,
+          recipientId: me.userId,
+          recipientName: me.displayName,
+        }).then((r) => setHandshakesDoc(r.doc));
+        flashToast(`✓ Accepted! You and ${fromName} are now permanent Friends!`);
+      } else {
+        flashToast(`Declined friend request from ${fromName}.`);
+      }
+    } finally {
+      setFriendActionBusy(false);
+    }
+  };
+
+  const handleCancelFriendRequest = async (targetId: string, targetName: string) => {
+    if (friendActionBusy) return;
+    setFriendActionBusy(true);
+    try {
+      const found = profilesById[targetId];
+      const res = await cancelOutgoingFriendRequest(
+        targetId,
+        found?.displayName || targetName
       );
+      if (res.doc) setDoc(res.doc);
+      if (res.ok) flashToast(`Cancelled friend request to ${targetName}.`);
+      else flashToast(`⚠️ ${res.error || "Could not cancel request."}`);
+    } finally {
+      setFriendActionBusy(false);
+    }
+  };
+
+  const handleRemoveFriend = async (targetId: string, targetName: string) => {
+    if (friendActionBusy) return;
+    setFriendActionBusy(true);
+    setConfirmRemoveFriendInThread(false);
+    try {
+      const found = profilesById[targetId];
+      const res = await removeFriend(targetId, found?.displayName || targetName);
+      if (res.doc) setDoc(res.doc);
+      if (res.ok) flashToast(`Removed ${targetName} from Friends.`);
+      else flashToast(`⚠️ ${res.error || "Could not remove friend."}`);
+    } finally {
+      setFriendActionBusy(false);
+    }
+  };
+
+  const handleBuddyToggle = async (targetId: string, targetName: string) => {
+    const st = getFriendshipStatus(doc, targetId, targetName);
+    if (st === "friends") {
+      await handleRemoveFriend(targetId, targetName);
+    } else if (st === "outgoing_pending") {
+      await handleCancelFriendRequest(targetId, targetName);
+    } else if (st === "incoming_pending") {
+      await handleRespondFriendRequest(targetId, targetName, "accept");
+    } else {
+      await handleSendFriendRequest(targetId, targetName);
     }
   };
 
@@ -1546,11 +1695,24 @@ export function UserChatModal({
     ? canMessageUser(doc, me.userId, selectedUserId)
     : { allowed: false };
 
-  // Build friend list for whichever profile is currently open
+  // Build mutual persistent friend list for whichever profile is currently open
   const viewedProfileFriends = viewingProfile
-    ? (doc.users[viewingProfile.userId]?.buddies || [])
-        .map((fid) => profilesById[fid])
-        .filter((p): p is MemberPublicProfile => Boolean(p))
+    ? getFriendsForUser(doc, viewingProfile.userId, viewingProfile.displayName).map((f) => {
+        const known =
+          profilesById[f.userId] ||
+          serverMembers.find(
+            (m) => m.displayName.toLowerCase() === f.displayName.toLowerCase()
+          );
+        if (known) return known;
+        return {
+          userId: f.userId,
+          displayName: f.displayName,
+          username: f.displayName,
+          mascot: f.mascot || "🐰",
+          joinedAt: f.since,
+          lastActiveAt: f.since,
+        } as MemberPublicProfile;
+      })
     : [];
 
   return (
@@ -1595,9 +1757,40 @@ export function UserChatModal({
           </div>
 
           <div className="relative z-10 flex items-center gap-1 sm:gap-2 shrink-0">
+            {/* SEPARATE FRIEND REQUESTS NOTIFICATION ICON */}
             <button
               type="button"
-              onClick={() => setShowWallpaperPicker((v) => !v)}
+              onClick={() => {
+                setShowFriendRequestsPanel((v) => !v);
+                setShowWallpaperPicker(false);
+              }}
+              title={
+                incomingFriendRequests.length > 0
+                  ? `${incomingFriendRequests.length} incoming Friend Request(s)`
+                  : "Friend Requests"
+              }
+              aria-label="Friend Requests"
+              className={`relative h-9 px-2 sm:px-2.5 rounded-xl border text-[11px] font-black cursor-pointer transition flex items-center gap-1 ${
+                showFriendRequestsPanel
+                  ? "border-emerald-400 bg-emerald-600 text-white shadow-lg"
+                  : incomingFriendRequests.length > 0
+                    ? "border-amber-400/80 bg-amber-950/85 text-amber-200 shadow-[0_0_16px_rgba(245,158,11,0.4)] animate-pulse"
+                    : "border-white/20 bg-black/75 hover:bg-white/15 text-zinc-200"
+              }`}
+            >
+              <span>👤+</span>
+              {incomingFriendRequests.length > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[9.5px] font-black text-black">
+                  {incomingFriendRequests.length > 9 ? "9+" : incomingFriendRequests.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowWallpaperPicker((v) => !v);
+                setShowFriendRequestsPanel(false);
+              }}
               title="Choose Chat Background Wallpaper (6 Styles)"
               aria-label="Choose Chat Background Wallpaper"
               className={`h-9 px-2 sm:px-3 rounded-xl border text-[11px] font-black cursor-pointer transition flex items-center gap-1 ${
@@ -1646,6 +1839,130 @@ export function UserChatModal({
             </button>
           </div>
         </div>
+
+        {/* SLIDE-DOWN FRIEND REQUESTS NOTIFICATION PANEL (Incoming Accept/Decline + Sent Pending) */}
+        {showFriendRequestsPanel && (
+          <div className="rabtv-msg-drop relative z-30 px-3 py-3 border-b border-amber-400/40 bg-zinc-950/97 backdrop-blur-xl space-y-3 max-h-[52dvh] overflow-y-auto shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-black uppercase tracking-wider text-amber-300">
+                  👤+ Friend Requests
+                </span>
+                <span className="rounded-full border border-emerald-400/40 bg-emerald-950/60 px-2 py-0.5 text-[10px] font-black text-emerald-200">
+                  ★ {getMyFriendsCount(doc)} Friends
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFriendRequestsPanel(false)}
+                className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-0.5 text-[10.5px] font-black text-white cursor-pointer"
+              >
+                Done ✕
+              </button>
+            </div>
+
+            {incomingFriendRequests.length === 0 ? (
+              <p className="text-xs text-zinc-400 py-1">
+                No incoming friend requests right now. When someone sends you a request, this icon lights up so you can accept or decline!
+              </p>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-[10px] font-black uppercase tracking-wider text-cyan-300">
+                  Incoming Requests ({incomingFriendRequests.length})
+                </p>
+                {incomingFriendRequests.map((req) => (
+                  <div
+                    key={req.pairKey}
+                    className="rounded-2xl border border-amber-400/50 bg-black/80 p-2.5 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFriendRequestsPanel(false);
+                        openMemberProfilePage(req.fromUserId, req.fromName, req.fromMascot);
+                      }}
+                      className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer flex-1"
+                    >
+                      <span className="rabtv-msg-avatar-ring">
+                        <MascotAvatar mascot={req.fromMascot || "🐰"} size="sm" rounded="full" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-white truncate">
+                          {req.fromName}
+                        </p>
+                        <p className="text-[10px] text-amber-200 truncate">
+                          Wants to be your friend • {formatShortTime(req.updatedAt)}
+                        </p>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={friendActionBusy}
+                        onClick={() =>
+                          void handleRespondFriendRequest(
+                            req.fromUserId,
+                            req.fromName,
+                            "accept",
+                            req.pairKey,
+                            req.fromMascot
+                          )
+                        }
+                        className="h-8 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:brightness-110 text-[11px] font-black text-white cursor-pointer disabled:opacity-50"
+                      >
+                        ✓ Accept
+                      </button>
+                      <button
+                        type="button"
+                        disabled={friendActionBusy}
+                        onClick={() =>
+                          void handleRespondFriendRequest(
+                            req.fromUserId,
+                            req.fromName,
+                            "decline",
+                            req.pairKey,
+                            req.fromMascot
+                          )
+                        }
+                        className="h-8 px-2.5 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-[11px] font-bold text-zinc-200 cursor-pointer disabled:opacity-50"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {outgoingFriendRequests.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-white/10">
+                <p className="text-[10px] font-black uppercase tracking-wider text-zinc-400">
+                  Sent Requests — Waiting for Acceptance ({outgoingFriendRequests.length})
+                </p>
+                {outgoingFriendRequests.map((req) => (
+                  <div
+                    key={`out-${req.pairKey}`}
+                    className="rounded-xl border border-white/12 bg-black/65 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="truncate font-bold text-zinc-200">
+                      ⏳ {req.toName}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={friendActionBusy}
+                      onClick={() =>
+                        void handleCancelFriendRequest(req.toUserId, req.toName)
+                      }
+                      className="rounded-lg border border-white/15 bg-white/10 hover:bg-red-600 px-2.5 py-1 text-[10px] font-black text-white cursor-pointer shrink-0"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* SLIDE-DOWN LIVE CHAT WALLPAPER PICKER (6 Custom Grunge-Neon Wallpapers + Pitch Dark) */}
         {showWallpaperPicker && (
@@ -2004,7 +2321,13 @@ export function UserChatModal({
                               <p className="text-xs sm:text-sm font-black text-white truncate flex items-center gap-1">
                                 <span className="truncate">{u.displayName}</span>
                                 <MemberMilestoneBadges joinedAt={u.joinedAt} compact />
-                                {isBuddy && <span title="Watch Buddy Friend">⭐</span>}
+                                {(() => {
+                                  const fSt = getFriendshipStatus(doc, u.userId, u.displayName);
+                                  if (fSt === "friends") return <span title="Friends">⭐</span>;
+                                  if (fSt === "outgoing_pending") return <span title="Friend Request Sent">⏳</span>;
+                                  if (fSt === "incoming_pending") return <span title="Sent You a Friend Request!">📩</span>;
+                                  return null;
+                                })()}
                               </p>
                               <p className="text-[10.5px] text-zinc-400 truncate">
                                 {u.country && u.country !== "Prefer not to say"
@@ -2380,25 +2703,85 @@ export function UserChatModal({
                       </div>
 
                       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handleBuddyToggle(selectedUserId, selectedUserName)}
-                          title="Add / Remove Watch Buddy Friend"
-                          className={`h-9 px-2 sm:px-2.5 rounded-xl border text-[11px] sm:text-xs font-black cursor-pointer transition whitespace-nowrap ${
-                            myBuddiesSet.has(selectedUserId)
-                              ? "border-amber-400/70 bg-amber-500/20 text-amber-300"
-                              : "border-cyan-400/60 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-600 hover:text-white"
-                          }`}
-                        >
-                          {myBuddiesSet.has(selectedUserId) ? (
-                            "★"
-                          ) : (
-                            <>
-                              <span className="sm:hidden">+⭐</span>
-                              <span className="hidden sm:inline">+ Friend</span>
-                            </>
-                          )}
-                        </button>
+                        {(() => {
+                          const fStatus = getFriendshipStatus(
+                            doc,
+                            selectedUserId,
+                            selectedUserName
+                          );
+                          if (fStatus === "friends") {
+                            return (
+                              <button
+                                type="button"
+                                disabled={friendActionBusy}
+                                onClick={() => setConfirmRemoveFriendInThread((v) => !v)}
+                                title="Friends — tap to manage"
+                                className="h-9 px-2 sm:px-2.5 rounded-xl border border-emerald-400/70 bg-emerald-500/20 text-emerald-200 text-[11px] sm:text-xs font-black cursor-pointer transition whitespace-nowrap"
+                              >
+                                <span className="sm:hidden">★</span>
+                                <span className="hidden sm:inline">✓ Friends</span>
+                              </button>
+                            );
+                          }
+                          if (fStatus === "outgoing_pending") {
+                            return (
+                              <button
+                                type="button"
+                                disabled={friendActionBusy}
+                                onClick={() =>
+                                  void handleCancelFriendRequest(
+                                    selectedUserId,
+                                    selectedUserName
+                                  )
+                                }
+                                title="Friend request pending — tap to cancel"
+                                className="h-9 px-2 sm:px-2.5 rounded-xl border border-amber-400/65 bg-amber-500/20 text-amber-200 text-[11px] sm:text-xs font-black cursor-pointer transition whitespace-nowrap"
+                              >
+                                <span className="sm:hidden">⏳</span>
+                                <span className="hidden sm:inline">⏳ Sent</span>
+                              </button>
+                            );
+                          }
+                          if (fStatus === "incoming_pending") {
+                            return (
+                              <button
+                                type="button"
+                                disabled={friendActionBusy}
+                                onClick={() =>
+                                  void handleRespondFriendRequest(
+                                    selectedUserId,
+                                    selectedUserName,
+                                    "accept",
+                                    undefined,
+                                    selectedUserMascot
+                                  )
+                                }
+                                title={`${selectedUserName} sent you a Friend Request — tap to accept!`}
+                                className="h-9 px-2 sm:px-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 text-white text-[11px] sm:text-xs font-black cursor-pointer transition whitespace-nowrap shadow-md"
+                              >
+                                ✓ Accept
+                              </button>
+                            );
+                          }
+                          return (
+                            <button
+                              type="button"
+                              disabled={friendActionBusy}
+                              onClick={() =>
+                                void handleSendFriendRequest(
+                                  selectedUserId,
+                                  selectedUserName,
+                                  selectedUserMascot
+                                )
+                              }
+                              title="Send Friend Request"
+                              className="h-9 px-2 sm:px-2.5 rounded-xl border border-cyan-400/60 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-600 hover:text-white text-[11px] sm:text-xs font-black cursor-pointer transition whitespace-nowrap"
+                            >
+                              <span className="sm:hidden">+👤</span>
+                              <span className="hidden sm:inline">+ Add Friend</span>
+                            </button>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() =>
@@ -2430,6 +2813,36 @@ export function UserChatModal({
                         </button>
                       </div>
                     </div>
+
+                    {/* SAFE REMOVE FRIEND CONFIRMATION STRIP */}
+                    {confirmRemoveFriendInThread &&
+                      selectedUserId &&
+                      getFriendshipStatus(doc, selectedUserId, selectedUserName) === "friends" && (
+                        <div className="relative z-10 px-3 py-2 bg-zinc-900/95 border-b border-emerald-400/40 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                          <p className="font-bold text-zinc-100 min-w-0">
+                            ✓ You and <strong>{selectedUserName}</strong> are Friends. Remove friend for both of you?
+                          </p>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={friendActionBusy}
+                              onClick={() =>
+                                void handleRemoveFriend(selectedUserId, selectedUserName)
+                              }
+                              className="rounded-lg bg-red-600 hover:bg-red-500 px-3 py-1 text-[11px] font-black text-white cursor-pointer"
+                            >
+                              Remove Friend
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveFriendInThread(false)}
+                              className="rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+                            >
+                              Keep Friends
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                     {/* INSTANT BLOCK CONFIRMATION STRIP */}
                     {confirmBlockTarget && (
@@ -2906,7 +3319,16 @@ export function UserChatModal({
           <MemberProfileView
             profile={viewingProfile}
             isOwnProfile={viewingProfile.userId === me.userId}
-            isFriend={myBuddiesSet.has(viewingProfile.userId)}
+            isFriend={
+              getFriendshipStatus(doc, viewingProfile.userId, viewingProfile.displayName) ===
+              "friends"
+            }
+            friendStatus={getFriendshipStatus(
+              doc,
+              viewingProfile.userId,
+              viewingProfile.displayName
+            )}
+            friendBusy={friendActionBusy}
             myIdentity={me}
             friendProfiles={viewedProfileFriends}
             onClose={() => setViewingProfile(null)}
@@ -2914,6 +3336,28 @@ export function UserChatModal({
               openConversation(prof.userId, prof.displayName, prof.mascot, null)
             }
             onToggleFriend={(prof) => void handleBuddyToggle(prof.userId, prof.displayName)}
+            onAcceptFriendRequest={(prof) =>
+              void handleRespondFriendRequest(
+                prof.userId,
+                prof.displayName,
+                "accept",
+                undefined,
+                prof.mascot
+              )
+            }
+            onDeclineFriendRequest={(prof) =>
+              void handleRespondFriendRequest(
+                prof.userId,
+                prof.displayName,
+                "decline",
+                undefined,
+                prof.mascot
+              )
+            }
+            onCancelFriendRequest={(prof) =>
+              void handleCancelFriendRequest(prof.userId, prof.displayName)
+            }
+            onRemoveFriend={(prof) => void handleRemoveFriend(prof.userId, prof.displayName)}
             onSendMovieInvite={(prof, movieTitle) =>
               handleSendMovieInviteFromProfile(prof, movieTitle)
             }
