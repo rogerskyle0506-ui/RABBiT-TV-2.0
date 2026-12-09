@@ -167,26 +167,38 @@ const DETAILS_VIEWPORT_STYLES = `
     );
   }
 
-  /* Full-Width Cinematic Hero Banner (Matches Index Hero Width Across Mobile, Desktop & TV) */
+  /* Tall Full-Width Hero Cover Art Container (100%w x 100%h Fill Matching Index Banner Scale) */
   .rabtv-dtl-hero-stage {
     position: relative;
     width: 100%;
-    height: clamp(320px, 56dvh, 580px);
+    height: clamp(460px, 74dvh, 760px);
     box-sizing: border-box;
   }
 
   @media (max-width: 639px) {
     .rabtv-dtl-hero-stage {
-      height: auto;
-      aspect-ratio: 2 / 3;
-      max-height: 70dvh;
+      height: clamp(440px, 74dvh, 680px);
+    }
+  }
+
+  @media (min-width: 640px) and (max-height: 540px) {
+    .rabtv-dtl-hero-stage {
+      height: clamp(320px, 78dvh, 520px);
     }
   }
 
   @media (min-width: 1280px) {
     .rabtv-dtl-hero-stage {
-      height: clamp(420px, 62dvh, 660px);
+      height: clamp(540px, 78dvh, 840px);
     }
+  }
+
+  .rabtv-dtl-hero-cover-img {
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+    object-position: center center;
+    display: block;
   }
 
   /* Main Details Panel, Franchise Shelf & Custom Shelf Modal (rabbit-tv-details-panel-background.jpg) */
@@ -2116,7 +2128,7 @@ export function DetailsPage() {
 
   return (
     <div
-      className={`min-h-screen w-full max-w-full ${activeTheme.pageBg} ${activeTheme.baseText} p-2.5 sm:p-6 md:p-10 overflow-x-clip scroll-smooth transition-colors duration-300 pb-16 relative rounded-3xl`}
+      className={`min-h-screen w-full max-w-full ${activeTheme.pageBg} ${activeTheme.baseText} p-2.5 sm:p-6 md:p-10 overflow-x-clip scroll-smooth transition-colors duration-300 pb-24 relative rounded-3xl`}
     >
       <style>{`${DETAILS_VIEWPORT_STYLES}
         @keyframes heartbeatSlow {
@@ -2238,7 +2250,7 @@ export function DetailsPage() {
                       imgEl.src = fb;
                     }
                   }}
-                  className="hidden sm:block h-full w-full object-cover object-center"
+                  className="hidden sm:block rabtv-dtl-hero-cover-img"
                 />
                 <img
                   src={poster}
@@ -2251,7 +2263,7 @@ export function DetailsPage() {
                       imgEl.src = remotePoster;
                     }
                   }}
-                  className="block sm:hidden h-full w-full object-cover object-center"
+                  className="block sm:hidden rabtv-dtl-hero-cover-img"
                 />
                 <CoverArtStatusTint
                   mediaKey={buildStreamStatusKey({
@@ -3123,8 +3135,11 @@ export function DetailsPage() {
             mediaType={inferredMediaType}
             title={title}
             posterPath={mediaDetails?.poster_path || null}
+            backdropPath={mediaDetails?.backdrop_path || null}
+            releaseYear={releaseYear}
             appTheme={appTheme}
             isLowRam={isLowRam}
+            onWatchNow={handlePlay}
           />
 
           {/* Similar Recommended Titles */}
