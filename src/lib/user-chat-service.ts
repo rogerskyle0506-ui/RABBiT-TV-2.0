@@ -38,6 +38,7 @@ import {
   readGistJsonFile,
   patchGistFilesSerialized,
   runSerializedGistTransaction,
+  getLastGistWriteError,
 } from "./gist-client";
 import {
   readDeviceVaultJson,
@@ -59,6 +60,7 @@ const LOCAL_BLOCKED_KEY = "rabtv_user_chat_blocked_v1";
 const LOCAL_DM_POLICY_KEY = "rabtv_user_chat_dm_policy_v1";
 const LOCAL_LAST_READ_KEY = "rabtv_user_chat_last_read_v1";
 const LOCAL_CHAT_LOGS_MIRROR_KEY = "rabtv_device_chat_logs_v1";
+const LOCAL_FRIENDS_MIRROR_KEY = "rabtv_friends_mirror_v1";
 const VAULT_CHAT_LOGS_FILE = "chat_logs_v1.json";
 
 const MAX_LOCAL_MESSAGES_PER_THREAD = 180;
@@ -82,6 +84,38 @@ export interface OpenUserChatPayload {
   targetMascot?: string;
   mediaContext?: ChatMediaContext;
   initialTab?: "chats" | "network" | "safety";
+  openFriendRequests?: boolean;
+}
+
+export type FriendshipStatus =
+  | "none"
+  | "outgoing_pending"
+  | "incoming_pending"
+  | "friends";
+
+export interface FriendRequestRecord {
+  id: string;
+  pairKey: string;
+  fromUserId: string;
+  fromName: string;
+  fromMascot: string;
+  toUserId: string;
+  toName: string;
+  toMascot: string;
+  status: "pending" | "accepted" | "declined" | "removed";
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MutualFriendshipRecord {
+  pairKey: string;
+  userIds: [string, string];
+  handles: [string, string];
+  names: Record<string, string>;
+  mascots: Record<string, string>;
+  createdAt: number;
+  updatedAt: number;
+  removedAt?: number;
 }
 
 export interface NetworkUserProfile {
@@ -146,6 +180,8 @@ export interface UserChatNetworkDoc {
   threads: Record<string, UserChatThread>;
   relayQueue?: RelayMessageEnvelope[];
   deletedIds?: string[];
+  friendRequests?: Record<string, FriendRequestRecord>;
+  friendships?: Record<string, MutualFriendshipRecord>;
 }
 
 export interface UserChatReport {
@@ -477,6 +513,109 @@ let cachedFetchedAt = 0;
 let lastMessageSentAt = 0;
 let lastMessageSentText = "";
 
+interface LocalFriendsMirror {
+  updatedAt: number;
+  friendRequests: Record<string, FriendRequestRecord>;
+  friendships: Record<string, MutualFriendshipRecord>;
+}
+
+function readLocalFriendsMirror(): LocalFriendsMirror {
+  if (typeof window !== "undefined") {
+    try {
+      const raw = localStorage.getItem(LOCAL_FRIENDS_MIRROR_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return {
+            updatedAt: Number(parsed.updatedAt) || 0,
+            friendRequests:
+              parsed.friendRequests && typeof parsed.friendRequests === "object"
+                ? parsed.friendRequests
+                : {},
+            friendships:
+              parsed.friendships && typeof parsed.friendships === "object"
+                ? parsed.friendships
+                : {},
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return { updatedAt: 0, friendRequests: {}, friendships: {} };
+}
+
+function writeLocalFriendsMirror(doc: UserChatNetworkDoc): void {
+  if (typeof window === "undefined") return;
+  try {
+    const mirror: LocalFriendsMirror = {
+      updatedAt: Date.now(),
+      friendRequests: doc.friendRequests || {},
+      friendships: doc.friendships || {},
+    };
+    localStorage.setItem(LOCAL_FRIENDS_MIRROR_KEY, JSON.stringify(mirror));
+  } catch {
+    // ignore
+  }
+}
+
+function mergeFriendRecordsByUpdatedAt<T extends { updatedAt?: number }>(
+  cloudMap: Record<string, T> | undefined,
+  localMap: Record<string, T> | undefined
+): Record<string, T> {
+  const out: Record<string, T> = { ...(cloudMap || {}) };
+  for (const [k, loc] of Object.entries(localMap || {})) {
+    if (!loc) continue;
+    const cl = out[k];
+    if (!cl || (loc.updatedAt || 0) > (cl.updatedAt || 0)) {
+      out[k] = loc;
+    }
+  }
+  return out;
+}
+
+function normalizeFriendHandle(userId?: string, displayName?: string): string {
+  const cleanName = String(displayName || "")
+    .replace(/\s*\((?:age[:\s]*)?\d+\)\s*$/i, "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+  if (cleanName && cleanName.length >= 2 && cleanName !== "member" && cleanName !== "friend") {
+    return cleanName;
+  }
+  const cleanId = String(userId || "")
+    .replace(/^(web_|member_|usr_|dev_)/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+  return cleanId || String(userId || "").toLowerCase();
+}
+
+export function makeCanonicalFriendPairKey(
+  idA: string,
+  nameA: string | undefined,
+  idB: string,
+  nameB: string | undefined
+): string {
+  const hA = normalizeFriendHandle(idA, nameA);
+  const hB = normalizeFriendHandle(idB, nameB);
+  const sorted = [hA, hB].sort();
+  return `fp__${sorted[0]}__${sorted[1]}`;
+}
+
+function matchesActor(
+  actorId: string,
+  actorName: string | undefined,
+  candidateId: string,
+  candidateName?: string
+): boolean {
+  if (!actorId && !actorName) return false;
+  if (actorId && candidateId && actorId === candidateId) return true;
+  const h1 = normalizeFriendHandle(actorId, actorName);
+  const h2 = normalizeFriendHandle(candidateId, candidateName);
+  return Boolean(h1 && h2 && h1 === h2);
+}
+
 function emptyNetworkDoc(): UserChatNetworkDoc {
   return {
     v: 1,
@@ -485,6 +624,8 @@ function emptyNetworkDoc(): UserChatNetworkDoc {
     threads: {},
     relayQueue: [],
     deletedIds: [],
+    friendRequests: {},
+    friendships: {},
   };
 }
 
@@ -506,6 +647,8 @@ function buildLeanCloudNetworkPayload(doc: UserChatNetworkDoc): UserChatNetworkD
     threads: {},
     relayQueue: cleanRelay,
     deletedIds: (doc.deletedIds || []).slice(-1000),
+    friendRequests: doc.friendRequests || {},
+    friendships: doc.friendships || {},
   };
 }
 
@@ -542,6 +685,14 @@ async function readCloudChatNetworkDoc(force = false): Promise<{
       deletedIds: Array.isArray(parsed.deletedIds)
         ? parsed.deletedIds.filter((x: any) => typeof x === "string")
         : [],
+      friendRequests:
+        parsed.friendRequests && typeof parsed.friendRequests === "object"
+          ? parsed.friendRequests
+          : {},
+      friendships:
+        parsed.friendships && typeof parsed.friendships === "object"
+          ? parsed.friendships
+          : {},
     },
   };
 }
@@ -564,7 +715,7 @@ async function writeCloudChatNetworkDoc(doc: UserChatNetworkDoc): Promise<boolea
  *     my local device logs and automatically pruning delivered envelopes off the server!
  */
 export async function fetchUserChatNetwork(
-  options?: { force?: boolean; maxAgeMs?: number }
+  options?: { force?: boolean; maxAgeMs?: number; skipBackgroundPrune?: boolean }
 ): Promise<{ ok: boolean; doc: UserChatNetworkDoc; error?: string }> {
   if (!isUserChatAllowed()) {
     return { ok: false, doc: emptyNetworkDoc(), error: "AGE_RESTRICTED" };
@@ -665,12 +816,29 @@ export async function fetchUserChatNetwork(
     });
   }
 
-  // Prune delivered/expired relay envelopes off Gist in the background (non-blocking)
-  if (cloudRes.ok && (shouldPruneServer || Object.keys(cloudDoc.threads || {}).length > 0)) {
+  const localFriends = readLocalFriendsMirror();
+  const mergedFriendRequests = mergeFriendRecordsByUpdatedAt(
+    cloudDoc.friendRequests,
+    localFriends.friendRequests
+  );
+  const mergedFriendships = mergeFriendRecordsByUpdatedAt(
+    cloudDoc.friendships,
+    localFriends.friendships
+  );
+
+  // Prune delivered/expired relay envelopes off Gist in the background ONLY on read polls
+  // (NEVER during active write transactions, avoiding concurrent PATCH race collisions!)
+  if (
+    !options?.skipBackgroundPrune &&
+    cloudRes.ok &&
+    (shouldPruneServer || Object.keys(cloudDoc.threads || {}).length > 0)
+  ) {
     const nextCloud: UserChatNetworkDoc = {
       ...cloudDoc,
       threads: {},
       relayQueue: remainingRelay,
+      friendRequests: mergedFriendRequests,
+      friendships: mergedFriendships,
     };
     void writeCloudChatNetworkDoc(nextCloud);
   }
@@ -682,12 +850,18 @@ export async function fetchUserChatNetwork(
 
   const hydratedDoc: UserChatNetworkDoc = {
     v: 1,
-    updatedAt: Math.max(cloudDoc.updatedAt, localLogs.updatedAt),
+    updatedAt: Math.max(cloudDoc.updatedAt, localLogs.updatedAt, localFriends.updatedAt),
     users: cloudDoc.users,
     threads: mergedThreads,
     relayQueue: remainingRelay,
     deletedIds: cloudDoc.deletedIds || [],
+    friendRequests: mergedFriendRequests,
+    friendships: mergedFriendships,
   };
+
+  if (cloudRes.ok) {
+    writeLocalFriendsMirror(hydratedDoc);
+  }
 
   cachedDoc = hydratedDoc;
   cachedFetchedAt = now;
@@ -732,7 +906,7 @@ export async function syncMyNetworkProfile(options?: {
   }
 
   return runSerializedGistTransaction(async () => {
-    const fetched = await fetchUserChatNetwork({ force: true });
+    const fetched = await fetchUserChatNetwork({ force: true, skipBackgroundPrune: true });
     const doc = fetched.doc;
     const me = getMyChatIdentity();
     const existing = doc.users[me.userId];
@@ -829,11 +1003,12 @@ export function canMessageUser(
   }
   if (
     targetProfile?.dmPolicy === "buddies" &&
-    !targetProfile.buddies?.includes(myUserId)
+    !targetProfile.buddies?.includes(myUserId) &&
+    getFriendshipStatus(doc, targetUserId, targetProfile.displayName) !== "friends"
   ) {
     return {
       allowed: false,
-      reason: "This member only accepts messages from their Watch Buddies.",
+      reason: "This member only accepts messages from their Friends.",
     };
   }
   return { allowed: true };
@@ -883,7 +1058,7 @@ export async function sendUserChatMessage(input: {
   }
 
   return runSerializedGistTransaction(async () => {
-    const fetched = await fetchUserChatNetwork({ force: true });
+    const fetched = await fetchUserChatNetwork({ force: true, skipBackgroundPrune: true });
     if (!fetched.ok) {
       return { ok: false, error: fetched.error || "Could not connect to chat." };
     }
@@ -973,7 +1148,13 @@ export async function sendUserChatMessage(input: {
 
     const saved = await writeCloudChatNetworkDoc(doc);
     if (!saved) {
-      return { ok: false, error: "Message failed to deliver to relay." };
+      const detail = getLastGistWriteError();
+      return {
+        ok: false,
+        error: detail
+          ? `Message failed to deliver to relay (${detail}).`
+          : "Message failed to deliver to relay.",
+      };
     }
 
     lastMessageSentAt = now;
@@ -996,7 +1177,7 @@ export async function blockChatUserImmediately(
   window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
 
   return runSerializedGistTransaction(async () => {
-    const fetched = await fetchUserChatNetwork({ force: true });
+    const fetched = await fetchUserChatNetwork({ force: true, skipBackgroundPrune: true });
     const doc = fetched.doc;
     const me = getMyChatIdentity();
     const cur = doc.users[me.userId] || {
@@ -1009,10 +1190,38 @@ export async function blockChatUserImmediately(
       lastActiveAt: Date.now(),
     };
 
+    const nowTs = Date.now();
     cur.blockedIds = Array.from(new Set([...(cur.blockedIds || []), targetUserId]));
     cur.buddies = (cur.buddies || []).filter((id) => id !== targetUserId);
-    cur.lastActiveAt = Date.now();
+    cur.lastActiveAt = nowTs;
     doc.users[me.userId] = cur;
+    if (doc.users[targetUserId]?.buddies?.length) {
+      doc.users[targetUserId].buddies = doc.users[targetUserId].buddies.filter(
+        (id) => id !== me.userId
+      );
+    }
+    const targetNameForBlock = doc.users[targetUserId]?.displayName;
+    const blockPairKey = makeCanonicalFriendPairKey(
+      me.userId,
+      me.displayName,
+      targetUserId,
+      targetNameForBlock
+    );
+    if (doc.friendships?.[blockPairKey]) {
+      doc.friendships[blockPairKey] = {
+        ...doc.friendships[blockPairKey],
+        removedAt: nowTs,
+        updatedAt: nowTs,
+      };
+    }
+    if (doc.friendRequests?.[blockPairKey]) {
+      doc.friendRequests[blockPairKey] = {
+        ...doc.friendRequests[blockPairKey],
+        status: "removed",
+        updatedAt: nowTs,
+      };
+    }
+    writeLocalFriendsMirror(doc);
 
     const saved = await writeCloudChatNetworkDoc(doc);
     if (saved) {
@@ -1032,7 +1241,7 @@ export async function unblockChatUser(
   window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
 
   return runSerializedGistTransaction(async () => {
-    const fetched = await fetchUserChatNetwork({ force: true });
+    const fetched = await fetchUserChatNetwork({ force: true, skipBackgroundPrune: true });
     const doc = fetched.doc;
     const me = getMyChatIdentity();
     if (doc.users[me.userId]) {
@@ -1051,18 +1260,144 @@ export async function unblockChatUser(
   });
 }
 
-export async function toggleWatchBuddy(
-  targetUserId: string,
-  targetSeed?: { displayName?: string; username?: string; mascot?: string }
-): Promise<{ ok: boolean; isBuddy: boolean; doc?: UserChatNetworkDoc }> {
-  if (!isUserChatAllowed() || !targetUserId) return { ok: false, isBuddy: false };
+// ─── PERSISTENT MUTUAL FRIEND REQUESTS & FRIENDSHIPS ENGINE ──────────────────
 
-  return runSerializedGistTransaction(async () => {
-    const fetched = await fetchUserChatNetwork({ force: true });
-    const doc = fetched.doc;
-    const me = getMyChatIdentity();
-    const now = Date.now();
-    const cur = doc.users[me.userId] || {
+export function getFriendshipStatus(
+  doc: UserChatNetworkDoc,
+  targetUserId: string,
+  targetDisplayName?: string
+): FriendshipStatus {
+  if (!targetUserId && !targetDisplayName) return "none";
+  const me = getMyChatIdentity();
+  if (matchesActor(me.userId, me.displayName, targetUserId, targetDisplayName)) {
+    return "none";
+  }
+
+  const resolvedName =
+    targetDisplayName || doc.users[targetUserId]?.displayName || undefined;
+  const pairKey = makeCanonicalFriendPairKey(
+    me.userId,
+    me.displayName,
+    targetUserId,
+    resolvedName
+  );
+
+  // 1. Check authoritative mutual friendships map first (stays friends until removed!)
+  const friendship = doc.friendships?.[pairKey];
+  if (friendship) {
+    if (!friendship.removedAt || friendship.updatedAt > friendship.removedAt) {
+      return "friends";
+    }
+  }
+
+  // 2. Check pending friend requests
+  const req = doc.friendRequests?.[pairKey];
+  if (req && req.status === "pending") {
+    const iSentIt = matchesActor(me.userId, me.displayName, req.fromUserId, req.fromName);
+    return iSentIt ? "outgoing_pending" : "incoming_pending";
+  }
+  if (req && req.status === "accepted") {
+    return "friends";
+  }
+
+  // 3. Backwards-compatible fallback for legacy mutual buddies arrays (only if never explicitly removed)
+  if (!friendship?.removedAt && req?.status !== "removed") {
+    const myBuddies = doc.users[me.userId]?.buddies || [];
+    const targetBuddies = doc.users[targetUserId]?.buddies || [];
+    if (myBuddies.includes(targetUserId) && targetBuddies.includes(me.userId)) {
+      return "friends";
+    }
+  }
+
+  return "none";
+}
+
+export function getIncomingFriendRequests(doc: UserChatNetworkDoc): FriendRequestRecord[] {
+  if (!isUserChatAllowed()) return [];
+  const me = getMyChatIdentity();
+  const blocked = new Set([
+    ...getLocalBlockedUserIds(),
+    ...(doc.users[me.userId]?.blockedIds || []),
+  ]);
+
+  return Object.values(doc.friendRequests || {})
+    .filter((req) => {
+      if (!req || req.status !== "pending") return false;
+      if (blocked.has(req.fromUserId)) return false;
+      const isToMe = matchesActor(me.userId, me.displayName, req.toUserId, req.toName);
+      const isFromMe = matchesActor(me.userId, me.displayName, req.fromUserId, req.fromName);
+      return isToMe && !isFromMe;
+    })
+    .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+}
+
+export function getOutgoingFriendRequests(doc: UserChatNetworkDoc): FriendRequestRecord[] {
+  if (!isUserChatAllowed()) return [];
+  const me = getMyChatIdentity();
+  return Object.values(doc.friendRequests || {})
+    .filter((req) => {
+      if (!req || req.status !== "pending") return false;
+      return matchesActor(me.userId, me.displayName, req.fromUserId, req.fromName);
+    })
+    .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+}
+
+export function countIncomingFriendRequests(doc: UserChatNetworkDoc): number {
+  return getIncomingFriendRequests(doc).length;
+}
+
+export function getFriendsForUser(
+  doc: UserChatNetworkDoc,
+  targetUserId: string,
+  targetDisplayName?: string
+): { userId: string; displayName: string; mascot: string; since: number }[] {
+  const targetHandle = normalizeFriendHandle(targetUserId, targetDisplayName);
+  const byHandle = new Map<
+    string,
+    { userId: string; displayName: string; mascot: string; since: number }
+  >();
+
+  for (const fs of Object.values(doc.friendships || {})) {
+    if (!fs || (fs.removedAt && fs.removedAt >= fs.updatedAt)) continue;
+    const isIdx0 =
+      fs.userIds[0] === targetUserId || fs.handles[0] === targetHandle;
+    const isIdx1 =
+      fs.userIds[1] === targetUserId || fs.handles[1] === targetHandle;
+    if (!isIdx0 && !isIdx1) continue;
+
+    const otherIdx = isIdx0 ? 1 : 0;
+    const otherId = fs.userIds[otherIdx];
+    const otherHandle = fs.handles[otherIdx];
+    const otherProfile = doc.users[otherId];
+    const otherName =
+      otherProfile?.displayName || fs.names?.[otherId] || fs.names?.[otherHandle] || "Member";
+    const otherMascot =
+      otherProfile?.mascot || fs.mascots?.[otherId] || fs.mascots?.[otherHandle] || "🐰";
+
+    byHandle.set(otherHandle || otherId, {
+      userId: otherId,
+      displayName: otherName,
+      mascot: otherMascot,
+      since: fs.createdAt || fs.updatedAt || Date.now(),
+    });
+  }
+
+  return Array.from(byHandle.values()).sort((a, b) => b.since - a.since);
+}
+
+export function getMyFriendsCount(doc: UserChatNetworkDoc): number {
+  const me = getMyChatIdentity();
+  return getFriendsForUser(doc, me.userId, me.displayName).length;
+}
+
+function ensureUserRecordsForFriendship(
+  doc: UserChatNetworkDoc,
+  me: ReturnType<typeof getMyChatIdentity>,
+  target: { userId: string; displayName?: string; username?: string; mascot?: string },
+  now: number
+): { targetName: string; targetMascot: string } {
+  if (!doc.users[me.userId]) {
+    doc.users[me.userId] = {
       userId: me.userId,
       displayName: me.displayName,
       username: me.username,
@@ -1072,35 +1407,505 @@ export async function toggleWatchBuddy(
       blockedIds: getLocalBlockedUserIds(),
       lastActiveAt: now,
     };
+  } else {
+    doc.users[me.userId].displayName = me.displayName;
+    doc.users[me.userId].mascot = me.mascot;
+    doc.users[me.userId].lastActiveAt = now;
+  }
 
-    if (!doc.users[targetUserId] && targetSeed?.displayName) {
-      doc.users[targetUserId] = {
-        userId: targetUserId,
-        displayName: targetSeed.displayName.trim().slice(0, 28) || "Member",
-        username: targetSeed.username || targetSeed.displayName,
-        mascot: targetSeed.mascot || "🐰",
-        dmPolicy: "everyone",
-        buddies: [],
-        blockedIds: [],
-        lastActiveAt: now,
-      };
+  const targetName =
+    doc.users[target.userId]?.displayName ||
+    target.displayName?.trim().slice(0, 28) ||
+    "Member";
+  const targetMascot =
+    doc.users[target.userId]?.mascot || target.mascot || "🐰";
+
+  if (!doc.users[target.userId]) {
+    doc.users[target.userId] = {
+      userId: target.userId,
+      displayName: targetName,
+      username: target.username || targetName,
+      mascot: targetMascot,
+      dmPolicy: "everyone",
+      buddies: [],
+      blockedIds: [],
+      lastActiveAt: now,
+    };
+  }
+
+  return { targetName, targetMascot };
+}
+
+/**
+ * Sends a persistent Friend Request.
+ * - If the other person ALREADY sent you a pending Friend Request, automatically
+ *   accepts it and creates a permanent mutual friendship for both users!
+ * - Otherwise stores a `pending` request in cloud + local mirror so the recipient
+ *   gets a Friend Request notification icon and can Accept or Decline.
+ */
+export async function sendFriendRequest(target: {
+  userId: string;
+  displayName?: string;
+  username?: string;
+  mascot?: string;
+}): Promise<{
+  ok: boolean;
+  status: FriendshipStatus;
+  doc?: UserChatNetworkDoc;
+  error?: string;
+}> {
+  if (!isUserChatAllowed() || !target.userId) {
+    return { ok: false, status: "none", error: "Chat & friends unavailable." };
+  }
+
+  return runSerializedGistTransaction(async () => {
+    const fetched = await fetchUserChatNetwork({ force: true, skipBackgroundPrune: true });
+    const doc = fetched.doc;
+    const me = getMyChatIdentity();
+    const now = Date.now();
+
+    if (matchesActor(me.userId, me.displayName, target.userId, target.displayName)) {
+      return { ok: false, status: "none", error: "You cannot add yourself." };
     }
 
-    const exists = (cur.buddies || []).includes(targetUserId);
-    cur.buddies = exists
-      ? cur.buddies.filter((id) => id !== targetUserId)
-      : Array.from(new Set([...(cur.buddies || []), targetUserId]));
-    cur.lastActiveAt = now;
-    doc.users[me.userId] = cur;
+    const { targetName, targetMascot } = ensureUserRecordsForFriendship(doc, me, target, now);
+    const pairKey = makeCanonicalFriendPairKey(
+      me.userId,
+      me.displayName,
+      target.userId,
+      targetName
+    );
+    if (!doc.friendRequests) doc.friendRequests = {};
+    if (!doc.friendships) doc.friendships = {};
 
-    const saved = await writeCloudChatNetworkDoc(doc);
-    if (saved) {
+    const curStatus = getFriendshipStatus(doc, target.userId, targetName);
+    if (curStatus === "friends") {
+      return { ok: true, status: "friends", doc };
+    }
+
+    // If they already sent us a pending request -> auto-accept & lock in mutual friendship!
+    const existingReq = doc.friendRequests[pairKey];
+    if (curStatus === "incoming_pending" || (existingReq && existingReq.status === "pending" && !matchesActor(me.userId, me.displayName, existingReq.fromUserId, existingReq.fromName))) {
+      const hMe = normalizeFriendHandle(me.userId, me.displayName);
+      const hOther = normalizeFriendHandle(target.userId, targetName);
+      doc.friendRequests[pairKey] = {
+        ...(existingReq || {
+          id: pairKey,
+          pairKey,
+          fromUserId: target.userId,
+          fromName: targetName,
+          fromMascot: targetMascot,
+          toUserId: me.userId,
+          toName: me.displayName,
+          toMascot: me.mascot,
+          createdAt: now,
+        }),
+        status: "accepted",
+        updatedAt: now,
+      };
+      doc.friendships[pairKey] = {
+        pairKey,
+        userIds: [me.userId, target.userId],
+        handles: [hMe, hOther],
+        names: {
+          [me.userId]: me.displayName,
+          [target.userId]: targetName,
+          [hMe]: me.displayName,
+          [hOther]: targetName,
+        },
+        mascots: {
+          [me.userId]: me.mascot,
+          [target.userId]: targetMascot,
+          [hMe]: me.mascot,
+          [hOther]: targetMascot,
+        },
+        createdAt: doc.friendships[pairKey]?.createdAt || now,
+        updatedAt: now,
+        removedAt: undefined,
+      };
+      doc.users[me.userId].buddies = Array.from(
+        new Set([...(doc.users[me.userId].buddies || []), target.userId])
+      );
+      doc.users[target.userId].buddies = Array.from(
+        new Set([...(doc.users[target.userId].buddies || []), me.userId])
+      );
+
+      writeLocalFriendsMirror(doc);
+      const saved = await writeCloudChatNetworkDoc(doc);
+      if (!saved) {
+        const detail = getLastGistWriteError();
+        return {
+          ok: false,
+          status: curStatus,
+          doc,
+          error: detail ? `Could not save friendship (${detail}).` : "Could not sync friendship.",
+        };
+      }
       cachedDoc = doc;
       cachedFetchedAt = Date.now();
       window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+      return { ok: true, status: "friends", doc };
     }
-    return { ok: saved, isBuddy: !exists, doc };
+
+    // Create / refresh outgoing pending friend request
+    doc.friendRequests[pairKey] = {
+      id: pairKey,
+      pairKey,
+      fromUserId: me.userId,
+      fromName: me.displayName,
+      fromMascot: me.mascot,
+      toUserId: target.userId,
+      toName: targetName,
+      toMascot: targetMascot,
+      status: "pending",
+      createdAt: existingReq?.status === "pending" ? existingReq.createdAt : now,
+      updatedAt: now,
+    };
+
+    writeLocalFriendsMirror(doc);
+    const saved = await writeCloudChatNetworkDoc(doc);
+    if (!saved) {
+      const detail = getLastGistWriteError();
+      return {
+        ok: false,
+        status: "none",
+        doc,
+        error: detail
+          ? `Friend request failed to sync (${detail}).`
+          : "Friend request failed to sync to relay.",
+      };
+    }
+
+    cachedDoc = doc;
+    cachedFetchedAt = Date.now();
+    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    return { ok: true, status: "outgoing_pending", doc };
   });
+}
+
+/**
+ * Recipient accepts or declines an incoming Friend Request.
+ * Accepting permanently adds BOTH users as mutual friends until one or both remove!
+ */
+export async function respondToFriendRequest(params: {
+  requestId?: string;
+  fromUserId: string;
+  fromName?: string;
+  fromMascot?: string;
+  decision: "accept" | "decline";
+}): Promise<{
+  ok: boolean;
+  status: FriendshipStatus;
+  doc?: UserChatNetworkDoc;
+  error?: string;
+}> {
+  if (!isUserChatAllowed()) {
+    return { ok: false, status: "none", error: "Chat & friends unavailable." };
+  }
+
+  return runSerializedGistTransaction(async () => {
+    const fetched = await fetchUserChatNetwork({ force: true, skipBackgroundPrune: true });
+    const doc = fetched.doc;
+    const me = getMyChatIdentity();
+    const now = Date.now();
+
+    const { targetName: fromName, targetMascot: fromMascot } =
+      ensureUserRecordsForFriendship(
+        doc,
+        me,
+        {
+          userId: params.fromUserId,
+          displayName: params.fromName,
+          mascot: params.fromMascot,
+        },
+        now
+      );
+
+    const pairKey =
+      params.requestId ||
+      makeCanonicalFriendPairKey(me.userId, me.displayName, params.fromUserId, fromName);
+    if (!doc.friendRequests) doc.friendRequests = {};
+    if (!doc.friendships) doc.friendships = {};
+
+    const prevReq = doc.friendRequests[pairKey];
+
+    if (params.decision === "accept") {
+      const hMe = normalizeFriendHandle(me.userId, me.displayName);
+      const hOther = normalizeFriendHandle(params.fromUserId, fromName);
+
+      doc.friendRequests[pairKey] = {
+        id: pairKey,
+        pairKey,
+        fromUserId: prevReq?.fromUserId || params.fromUserId,
+        fromName: prevReq?.fromName || fromName,
+        fromMascot: prevReq?.fromMascot || fromMascot,
+        toUserId: me.userId,
+        toName: me.displayName,
+        toMascot: me.mascot,
+        status: "accepted",
+        createdAt: prevReq?.createdAt || now,
+        updatedAt: now,
+      };
+
+      doc.friendships[pairKey] = {
+        pairKey,
+        userIds: [me.userId, params.fromUserId],
+        handles: [hMe, hOther],
+        names: {
+          [me.userId]: me.displayName,
+          [params.fromUserId]: fromName,
+          [hMe]: me.displayName,
+          [hOther]: fromName,
+        },
+        mascots: {
+          [me.userId]: me.mascot,
+          [params.fromUserId]: fromMascot,
+          [hMe]: me.mascot,
+          [hOther]: fromMascot,
+        },
+        createdAt: doc.friendships[pairKey]?.createdAt || now,
+        updatedAt: now,
+        removedAt: undefined,
+      };
+
+      doc.users[me.userId].buddies = Array.from(
+        new Set([...(doc.users[me.userId].buddies || []), params.fromUserId])
+      );
+      doc.users[params.fromUserId].buddies = Array.from(
+        new Set([...(doc.users[params.fromUserId].buddies || []), me.userId])
+      );
+    } else {
+      doc.friendRequests[pairKey] = {
+        id: pairKey,
+        pairKey,
+        fromUserId: prevReq?.fromUserId || params.fromUserId,
+        fromName: prevReq?.fromName || fromName,
+        fromMascot: prevReq?.fromMascot || fromMascot,
+        toUserId: me.userId,
+        toName: me.displayName,
+        toMascot: me.mascot,
+        status: "declined",
+        createdAt: prevReq?.createdAt || now,
+        updatedAt: now,
+      };
+    }
+
+    writeLocalFriendsMirror(doc);
+    const saved = await writeCloudChatNetworkDoc(doc);
+    if (!saved) {
+      const detail = getLastGistWriteError();
+      return {
+        ok: false,
+        status: "incoming_pending",
+        doc,
+        error: detail
+          ? `Could not update friend request (${detail}).`
+          : "Could not update friend request.",
+      };
+    }
+
+    cachedDoc = doc;
+    cachedFetchedAt = Date.now();
+    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    return {
+      ok: true,
+      status: params.decision === "accept" ? "friends" : "none",
+      doc,
+    };
+  });
+}
+
+export async function cancelOutgoingFriendRequest(
+  targetUserId: string,
+  targetDisplayName?: string
+): Promise<{ ok: boolean; doc?: UserChatNetworkDoc; error?: string }> {
+  if (!isUserChatAllowed() || !targetUserId) return { ok: false };
+
+  return runSerializedGistTransaction(async () => {
+    const fetched = await fetchUserChatNetwork({ force: true, skipBackgroundPrune: true });
+    const doc = fetched.doc;
+    const me = getMyChatIdentity();
+    const now = Date.now();
+    const resolvedName =
+      targetDisplayName || doc.users[targetUserId]?.displayName;
+    const pairKey = makeCanonicalFriendPairKey(
+      me.userId,
+      me.displayName,
+      targetUserId,
+      resolvedName
+    );
+    if (!doc.friendRequests) doc.friendRequests = {};
+
+    const prev = doc.friendRequests[pairKey];
+    if (prev && prev.status === "pending") {
+      doc.friendRequests[pairKey] = {
+        ...prev,
+        status: "removed",
+        updatedAt: now,
+      };
+    }
+
+    writeLocalFriendsMirror(doc);
+    const saved = await writeCloudChatNetworkDoc(doc);
+    if (!saved) {
+      const detail = getLastGistWriteError();
+      return {
+        ok: false,
+        doc,
+        error: detail ? `Could not cancel request (${detail}).` : "Could not cancel request.",
+      };
+    }
+    cachedDoc = doc;
+    cachedFetchedAt = Date.now();
+    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    return { ok: true, doc };
+  });
+}
+
+/**
+ * Permanently removes a mutual friendship for BOTH users (so it stays removed
+ * until someone sends a new Friend Request and it's accepted).
+ */
+export async function removeFriend(
+  targetUserId: string,
+  targetDisplayName?: string
+): Promise<{ ok: boolean; doc?: UserChatNetworkDoc; error?: string }> {
+  if (!isUserChatAllowed() || !targetUserId) return { ok: false };
+
+  return runSerializedGistTransaction(async () => {
+    const fetched = await fetchUserChatNetwork({ force: true, skipBackgroundPrune: true });
+    const doc = fetched.doc;
+    const me = getMyChatIdentity();
+    const now = Date.now();
+    const resolvedName =
+      targetDisplayName || doc.users[targetUserId]?.displayName;
+    const pairKey = makeCanonicalFriendPairKey(
+      me.userId,
+      me.displayName,
+      targetUserId,
+      resolvedName
+    );
+    if (!doc.friendships) doc.friendships = {};
+    if (!doc.friendRequests) doc.friendRequests = {};
+
+    if (doc.friendships[pairKey]) {
+      doc.friendships[pairKey] = {
+        ...doc.friendships[pairKey],
+        removedAt: now,
+        updatedAt: now,
+      };
+    }
+    if (doc.friendRequests[pairKey]) {
+      doc.friendRequests[pairKey] = {
+        ...doc.friendRequests[pairKey],
+        status: "removed",
+        updatedAt: now,
+      };
+    }
+
+    if (doc.users[me.userId]?.buddies?.length) {
+      doc.users[me.userId].buddies = doc.users[me.userId].buddies.filter(
+        (id) => id !== targetUserId
+      );
+    }
+    if (doc.users[targetUserId]?.buddies?.length) {
+      doc.users[targetUserId].buddies = doc.users[targetUserId].buddies.filter(
+        (id) => id !== me.userId
+      );
+    }
+
+    writeLocalFriendsMirror(doc);
+    const saved = await writeCloudChatNetworkDoc(doc);
+    if (!saved) {
+      const detail = getLastGistWriteError();
+      return {
+        ok: false,
+        doc,
+        error: detail ? `Could not remove friend (${detail}).` : "Could not remove friend.",
+      };
+    }
+    cachedDoc = doc;
+    cachedFetchedAt = Date.now();
+    window.dispatchEvent(new Event(USER_CHAT_UPDATED_EVENT));
+    return { ok: true, doc };
+  });
+}
+
+/**
+ * Backwards-compatible wrapper that routes through the persistent Mutual Friend
+ * Request system (`sendFriendRequest` / `respondToFriendRequest` / `cancelOutgoingFriendRequest` / `removeFriend`).
+ */
+export async function toggleWatchBuddy(
+  targetUserId: string,
+  targetSeed?: { displayName?: string; username?: string; mascot?: string }
+): Promise<{
+  ok: boolean;
+  isBuddy: boolean;
+  friendStatus?: FriendshipStatus;
+  doc?: UserChatNetworkDoc;
+  error?: string;
+}> {
+  if (!isUserChatAllowed() || !targetUserId) {
+    return { ok: false, isBuddy: false, friendStatus: "none" };
+  }
+
+  const currentDoc =
+    cachedDoc || (await fetchUserChatNetwork({ force: false })).doc;
+  const curStatus = getFriendshipStatus(
+    currentDoc,
+    targetUserId,
+    targetSeed?.displayName
+  );
+
+  if (curStatus === "friends") {
+    const res = await removeFriend(targetUserId, targetSeed?.displayName);
+    return {
+      ok: res.ok,
+      isBuddy: false,
+      friendStatus: res.ok ? "none" : "friends",
+      doc: res.doc,
+      error: res.error,
+    };
+  }
+  if (curStatus === "outgoing_pending") {
+    const res = await cancelOutgoingFriendRequest(targetUserId, targetSeed?.displayName);
+    return {
+      ok: res.ok,
+      isBuddy: false,
+      friendStatus: res.ok ? "none" : "outgoing_pending",
+      doc: res.doc,
+      error: res.error,
+    };
+  }
+  if (curStatus === "incoming_pending") {
+    const res = await respondToFriendRequest({
+      fromUserId: targetUserId,
+      fromName: targetSeed?.displayName,
+      fromMascot: targetSeed?.mascot,
+      decision: "accept",
+    });
+    return {
+      ok: res.ok,
+      isBuddy: res.status === "friends",
+      friendStatus: res.status,
+      doc: res.doc,
+      error: res.error,
+    };
+  }
+
+  const res = await sendFriendRequest({
+    userId: targetUserId,
+    displayName: targetSeed?.displayName,
+    username: targetSeed?.username,
+    mascot: targetSeed?.mascot,
+  });
+  return {
+    ok: res.ok,
+    isBuddy: res.status === "friends",
+    friendStatus: res.status,
+    doc: res.doc,
+    error: res.error,
+  };
 }
 
 /**
