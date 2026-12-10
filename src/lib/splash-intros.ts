@@ -1,5 +1,4 @@
 // src/lib/splash-intros.ts
-import { BUILD_SPLASH_INTROS } from "virtual:splash-intros";
 import { getCachedBrandingConfig, isSafeHttpsUrl } from "@/lib/admin-store";
 import { triggerManualCloudSyncNow } from "@/lib/cloud-profile-sync";
 import { getActiveProfileId, getHouseholdProfiles } from "@/lib/profiles";
@@ -43,6 +42,39 @@ const FALLBACK_FILENAMES = [
   "gemini_generated_video_9f500882.mp4",
   "gemini_generated_video_151c69e0.mp4",
 ];
+
+/**
+ * Build-Time Folder Auto-Scraper (Vite / Rolldown Native):
+ * Automatically discovers every video placed in /assets/Splash-intros/ at build time
+ * without bundling 45+ MB of duplicate video files into the APK.
+ */
+const BUILD_SPLASH_INTROS_GLOB = import.meta.glob(
+  [
+    "/assets/Splash-intros/*.{mp4,webm,mov,m4v,MP4,WEBM,MOV,M4V}",
+    "/assets/splash-intros/*.{mp4,webm,mov,m4v,MP4,WEBM,MOV,M4V}",
+  ],
+  {
+    eager: false,
+    query: "?url",
+    import: "default",
+  }
+);
+
+function getBuildScrapedSplashFiles(): { id: string; folder: string }[] {
+  const results: { id: string; folder: string }[] = [];
+  const paths = Object.keys(BUILD_SPLASH_INTROS_GLOB).sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
+  );
+  for (const fullPath of paths) {
+    const parts = fullPath.split("/").filter(Boolean);
+    const filename = parts[parts.length - 1] || "";
+    const folder = parts.length >= 2 ? parts[parts.length - 2] : SPLASH_FOLDER;
+    if (filename && VIDEO_EXT_RE.test(filename)) {
+      results.push({ id: filename, folder });
+    }
+  }
+  return results;
+}
 
 export interface SplashIntroItem {
   id: string; // exact filename with .mp4
@@ -130,7 +162,7 @@ function readCachedRemoteFiles(): CachedRemotePayload | null {
 
 /**
  * Returns every available splash video for the user's role tier:
- * - Build-time Vite auto-scraped list from assets/Splash-intros/
+ * - Build-time auto-scraped list from assets/Splash-intros/
  * - 6h cached live GitHub folder scan (discovers newly added .mp4s automatically)
  * - Verified offline fallback list
  * Regular users do not see the Mod/Admin exclusive video.
@@ -164,10 +196,8 @@ export function getSplashIntroCatalog(options?: {
     register(STAFF_SPLASH_FILENAME, SPLASH_FOLDER);
   }
 
-  if (Array.isArray(BUILD_SPLASH_INTROS)) {
-    for (const item of BUILD_SPLASH_INTROS) {
-      if (item?.id) register(item.id, item.folder || SPLASH_FOLDER);
-    }
+  for (const item of getBuildScrapedSplashFiles()) {
+    register(item.id, item.folder || SPLASH_FOLDER);
   }
 
   const cached = readCachedRemoteFiles();
