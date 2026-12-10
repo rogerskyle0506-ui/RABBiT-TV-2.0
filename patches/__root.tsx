@@ -9,6 +9,7 @@ import { GlobalRemoteControlOverlay } from "@/components/GlobalRemoteControlOver
 import { installSingleBackButtonAuthority } from "@/lib/remote-media-controller";
 import { Screensaver } from "@/components/Screensaver";
 import { SplashIntro } from "@/components/SplashIntro";
+import { reconcileSplashRoleDefault } from "@/lib/splash-intros";
 import { ProfileSwitcherModal } from "@/components/ProfileSwitcherModal";
 import { MascotAvatar } from "@/components/MascotAvatar";
 import {
@@ -1614,7 +1615,9 @@ function RootComponent() {
       void refreshRemoteRuntimeConfig(force).then(({ branding }) => {
         applyRemote(branding);
       });
-      void syncMySocialGovernance(force);
+      void syncMySocialGovernance(force).then((gov) => {
+        reconcileSplashRoleDefault(gov);
+      });
     };
 
     // Always do a fresh non-blocking Gist check on boot so banner/flag changes appear immediately
@@ -1875,6 +1878,20 @@ function RootComponent() {
 
     void hydrateCloudProfileBeforeInit().finally(() => {
       if (cancelled) return;
+      const splashCfg = reconcileSplashRoleDefault();
+      if (
+        isWebAuthEnforced() &&
+        splashCfg.mode !== "off" &&
+        typeof sessionStorage !== "undefined" &&
+        sessionStorage.getItem("rabtv_web_splash_played_v1") !== "1"
+      ) {
+        try {
+          sessionStorage.setItem("rabtv_web_splash_played_v1", "1");
+        } catch {
+          // ignore
+        }
+        setShowSplashIntro(true);
+      }
       if (platformCaps.showHouseholdProfileSwitcher) {
         ensurePrimaryProfileInitialized();
       }
