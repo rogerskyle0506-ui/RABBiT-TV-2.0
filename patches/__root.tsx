@@ -10,6 +10,7 @@ import { installSingleBackButtonAuthority } from "@/lib/remote-media-controller"
 import { Screensaver } from "@/components/Screensaver";
 import { SplashIntro } from "@/components/SplashIntro";
 import { reconcileSplashRoleDefault } from "@/lib/splash-intros";
+import { APP_VERSION } from "@/lib/version";
 import { ProfileSwitcherModal } from "@/components/ProfileSwitcherModal";
 import { MascotAvatar } from "@/components/MascotAvatar";
 import {
@@ -428,7 +429,7 @@ const VIEWPORT_HEADER_STYLES = `
     height: 100%;
     object-fit: fill;
     object-position: center center;
-    transform: scale(1.20, 1.52);
+    transform: scale(1.12, 1.38);
     transform-origin: center center;
     display: block;
   }
@@ -476,12 +477,12 @@ const VIEWPORT_HEADER_STYLES = `
     width: 100%;
     height: 100%;
     min-width: 0;
-    padding-left: 16.8%;
-    padding-right: 27%;
+    padding-left: 14.5%;
+    padding-right: 26%;
     padding-top: 0;
     padding-bottom: 0;
     line-height: 1;
-    font-size: clamp(11.5px, 3.2vw, 15px);
+    font-size: clamp(11.5px, 3.1vw, 14.5px);
     box-sizing: border-box;
   }
 
@@ -763,9 +764,9 @@ const VIEWPORT_HEADER_STYLES = `
     }
 
     .rabtv-hdr-search-input {
-      padding-left: 15.8%;
-      padding-right: 26.5%;
-      font-size: clamp(11px, 1.35vw, 15px);
+      padding-left: 14%;
+      padding-right: 25.5%;
+      font-size: clamp(11.5px, 1.35vw, 14.5px);
     }
 
     .rabtv-hdr-logo {
@@ -919,7 +920,7 @@ const VIEWPORT_HEADER_STYLES = `
     position: relative;
     overflow: hidden;
     box-sizing: border-box;
-    padding: clamp(28px, 4.6vw, 40px) clamp(36px, 11.5%, 118px) !important;
+    padding: clamp(26px, 4vw, 38px) clamp(24px, 8.5%, 96px) !important;
     background-color: #0c0a09;
   }
 
@@ -1280,7 +1281,7 @@ const HeaderSearchBar = memo(function HeaderSearchBar({
           enterKeyHint="search"
           defaultValue=""
           data-tour="global-search-input"
-          placeholder="Search movies, TV shows..."
+          placeholder="Search movies & TV..."
           style={{ direction: "ltr", unicodeBidi: "plaintext", textAlign: "left" }}
           className="rabtv-hdr-search-input bg-transparent font-bold text-white placeholder-slate-200/75 focus:outline-none drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]"
         />
@@ -2844,16 +2845,16 @@ function RootComponent() {
             {!showFirstStartModal && (
               <footer
                 data-tour="app-footer"
-                className="mx-auto max-w-7xl px-2.5 sm:px-6 pb-10"
+                className="mx-auto max-w-7xl px-2.5 sm:px-6 pb-20 sm:pb-16"
               >
                 <div className="rabtv-root-footer-plate rounded-3xl shadow-2xl">
                   <div className="rabtv-root-footer-9slice" aria-hidden="true" />
-                  <div className="relative z-10 flex flex-col sm:flex-row items-center justify-between gap-3.5 text-center sm:text-left">
-                    <div className="space-y-1 min-w-0">
+                  <div className="relative z-10 flex flex-col lg:flex-row items-center justify-between gap-4 text-center lg:text-left">
+                    <div className="space-y-1 flex-1 min-w-0 max-w-full">
                       <p
                         className={`text-[11px] sm:text-xs leading-relaxed ${tokens.footerText}`}
                       >
-                        Metadata, posters & trailers powered by{" "}
+                        Metadata, posters &amp; trailers powered by{" "}
                         <a
                           href="https://www.themoviedb.org"
                           target="_blank"
@@ -2867,13 +2868,13 @@ function RootComponent() {
                           TMDB (themoviedb.org) ↗
                         </a>
                       </p>
-                      <p className={`text-[10px] ${tokens.footerSubText}`}>
+                      <p className={`text-[10px] leading-snug ${tokens.footerSubText}`}>
                         This product uses the TMDB API but is not endorsed or
                         certified by TMDB.
                       </p>
                     </div>
 
-                    <div className="flex items-center justify-center gap-2 flex-wrap shrink-0">
+                    <div className="flex items-center justify-center lg:justify-end gap-2 flex-wrap max-w-full">
                       <button
                         type="button"
                         data-tour="footer-tos"
@@ -2939,7 +2940,7 @@ function RootComponent() {
                         data-tour="app-version"
                         className={`rounded-xl border px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wider ${tokens.footerVersion}`}
                       >
-                        RABBiT TV v2.8
+                        RABBiT TV v{APP_VERSION}
                       </span>
                     </div>
                   </div>
