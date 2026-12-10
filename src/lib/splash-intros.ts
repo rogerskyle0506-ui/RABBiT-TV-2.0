@@ -107,22 +107,43 @@ export function buildSplashVideoSources(
 }
 
 /**
- * Only the primary/main activating account (profiles[0]) on the device can edit
- * the splash screen. Kids profiles and secondary household profiles inherit the
- * main account's chosen splash screen automatically.
+ * Only the primary/main activating account on the device can edit the splash screen.
+ * Kids profiles and secondary household profiles inherit the main account's chosen
+ * splash screen automatically.
+ *
+ * Uses earliest-created non-kids profile (immune to Cloud Sync array reordering)
+ * and always allows the main Admin account when not in Kids Mode.
  */
 export function isMainDeviceAccountActive(): boolean {
   if (typeof window === "undefined") return true;
   if (getKidsModeLocked()) return false;
+
   try {
     const profiles = getHouseholdProfiles();
-    if (!Array.isArray(profiles) || profiles.length === 0) return true;
     const activeId = getActiveProfileId();
-    const active = profiles.find((p) => p.id === activeId) || profiles[0];
-    if (!active) return true;
-    if (active.isKids) return false;
-    const primary = profiles[0];
-    return active.id === primary.id;
+    const active =
+      Array.isArray(profiles) && profiles.length > 0
+        ? profiles.find((p) => p.id === activeId) || profiles[0]
+        : null;
+
+    if (active?.isKids) return false;
+
+    // Primary Admin device account is always the main activating account (unless in a Kids profile)
+    if (localStorage.getItem("rabtv_is_admin") === "true" || isCurrentUserAdmin()) {
+      return true;
+    }
+
+    if (!Array.isArray(profiles) || profiles.length === 0) return true;
+
+    const nonKidsProfiles = profiles.filter((p) => !p.isKids);
+    if (nonKidsProfiles.length <= 1) return true;
+
+    // Earliest createdAt non-kids profile is the original activating account even if Cloud Sync reorders the list
+    const primaryAdult = [...nonKidsProfiles].sort(
+      (a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)
+    )[0];
+
+    return !active || !primaryAdult || active.id === primaryAdult.id;
   } catch {
     return true;
   }
