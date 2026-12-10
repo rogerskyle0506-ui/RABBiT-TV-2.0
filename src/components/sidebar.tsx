@@ -64,6 +64,7 @@ import {
   type MascotBadgeOption,
 } from "@/lib/mascots";
 import { MascotAvatar } from "@/components/MascotAvatar";
+import { SplashIntroSelector } from "@/components/SplashIntroSelector";
 import { sendPermanentActivationAlert } from "@/lib/report";
 import {
   isGistConfigured,
@@ -2763,6 +2764,19 @@ function SidebarDrawerInner({
                             </button>
                           ))}
                         </div>
+                      </div>
+
+                      {/* Device Splash Intro Video Selector (Main Account Only) */}
+                      <div className={`pt-2.5 border-t ${tokens.dividerBorder}`}>
+                        <SplashIntroSelector
+                          appTheme={appTheme}
+                          getPrimaryBgColor={getPrimaryBgColor}
+                          subBoxClass={tokens.subBox}
+                          subtlePillClass={tokens.subtlePill}
+                          accentTextClass={tokens.accentText}
+                          mutedTextClass={tokens.mutedText}
+                          dividerBorderClass={tokens.dividerBorder}
+                        />
                       </div>
 
                       <button
