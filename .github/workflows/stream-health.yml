@@ -223,21 +223,60 @@ jobs:
     timeout-minutes: 35
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
-      - name: Install ffprobe (Media Frame Verification)
+      - name: Install ffprobe (Media Frame Verification with Static Fallback)
         if: needs.plan.outputs.livetv_mode != 'epg'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
-          ffprobe -version | head -n 1
+          set +e
+          if command -v ffprobe >/dev/null 2>&1; then
+            echo "ffprobe already preinstalled."
+          else
+            # 1. Try Ubuntu apt (enabling universe + ignoring flaky 3rd-party repos)
+            sudo add-apt-repository -y universe >/dev/null 2>&1 || true
+            sudo apt-get update -o Acquire::Retries=3 || true
+            sudo apt-get install -y --no-install-recommends ffmpeg || true
+          fi
+
+          # 2. Fallback: pull static ffprobe binary straight from GitHub Releases (fast & apt-independent)
+          if ! command -v ffprobe >/dev/null 2>&1; then
+            echo "apt ffmpeg unavailable; installing static ffprobe from GitHub Releases..."
+            TMP_FF="/tmp/ffprobe-static"
+            mkdir -p "$TMP_FF"
+            if curl -fsSL --retry 3 --connect-timeout 15               "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"               -o "$TMP_FF/ffmpeg.tar.xz"; then
+              tar -xJf "$TMP_FF/ffmpeg.tar.xz" -C "$TMP_FF" --wildcards "*/bin/ffprobe" --strip-components=2 || true
+              if [ -f "$TMP_FF/ffprobe" ]; then
+                sudo mv "$TMP_FF/ffprobe" /usr/local/bin/ffprobe
+                sudo chmod +x /usr/local/bin/ffprobe
+              fi
+            fi
+            rm -rf "$TMP_FF"
+          fi
+
+          # 3. Fallback: npm ffprobe-static package
+          if ! command -v ffprobe >/dev/null 2>&1; then
+            echo "GitHub static archive unavailable; installing ffprobe-static via npm..."
+            mkdir -p /tmp/ffprobe-npm
+            npm --prefix /tmp/ffprobe-npm install --no-save --silent ffprobe-static || true
+            FFPROBE_PATH=$(node -e 'try{console.log(require("/tmp/ffprobe-npm/node_modules/ffprobe-static").path)}catch{}' 2>/dev/null || true)
+            if [ -n "$FFPROBE_PATH" ] && [ -f "$FFPROBE_PATH" ]; then
+              sudo ln -sf "$FFPROBE_PATH" /usr/local/bin/ffprobe
+              sudo chmod +x "$FFPROBE_PATH"
+            fi
+          fi
+
+          if command -v ffprobe >/dev/null 2>&1; then
+            ffprobe -version | head -n 1
+          else
+            echo "::warning::ffprobe could not be installed; live-tv-pipeline.mjs will run using HTTP & binary payload verification."
+          fi
 
       - name: Run 4-Stage Live TV Health / Discovery Pipeline
         env:
