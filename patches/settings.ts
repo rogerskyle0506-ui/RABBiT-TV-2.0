@@ -56,6 +56,16 @@ export interface PosterAppearanceClasses {
 }
 
 // Personalization Types
+export type SplashIntroMode = "single" | "random-all" | "random-selected" | "off";
+
+export interface SplashIntroConfig {
+  mode: SplashIntroMode;
+  selectedId: string;
+  selectedIds: string[];
+  staffDefaultApplied: boolean;
+  updatedAt: number;
+}
+
 export type GreetingStyle = "time-of-day" | "rabbit" | "cinema" | "cozy" | "classic";
 export type StartupTab =
   | "Home"
@@ -144,6 +154,7 @@ export const PROFILE_MASCOT_KEY = "rabtv_profile_mascot";
 export const WARM_EYE_CARE_KEY = "rabtv_warm_eye_care";
 export const STARTUP_TAB_KEY = "rabtv_startup_tab";
 export const SHOW_CORNER_CLOCK_KEY = "rabtv_show_corner_clock";
+export const SPLASH_INTRO_CONFIG_KEY = "rabtv_splash_intro_config";
 
 // ==========================================
 // PRESET LISTS & THEME STYLES
@@ -1472,6 +1483,77 @@ export function setShowCornerClock(enabled: boolean): void {
   writeSetting(SHOW_CORNER_CLOCK_KEY, String(enabled), true);
 }
 
+const DEFAULT_SPLASH_INTRO_CONFIG: SplashIntroConfig = {
+  mode: "single",
+  selectedId: "",
+  selectedIds: [],
+  staffDefaultApplied: false,
+  updatedAt: 0,
+};
+
+function sanitizeSplashIntroConfig(raw: unknown): SplashIntroConfig {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT_SPLASH_INTRO_CONFIG, selectedIds: [] };
+  }
+  const obj = raw as Record<string, unknown>;
+  const mode: SplashIntroMode =
+    obj.mode === "single" ||
+    obj.mode === "random-all" ||
+    obj.mode === "random-selected" ||
+    obj.mode === "off"
+      ? obj.mode
+      : "single";
+
+  const selectedId =
+    typeof obj.selectedId === "string"
+      ? obj.selectedId.replace(/[<>]/g, "").trim().slice(0, 200)
+      : "";
+
+  const selectedIds = Array.isArray(obj.selectedIds)
+    ? Array.from(
+        new Set(
+          obj.selectedIds
+            .filter((x): x is string => typeof x === "string")
+            .map((x) => x.replace(/[<>]/g, "").trim().slice(0, 200))
+            .filter(Boolean)
+        )
+      ).slice(0, 60)
+    : [];
+
+  return {
+    mode,
+    selectedId,
+    selectedIds,
+    staffDefaultApplied: obj.staffDefaultApplied === true,
+    updatedAt:
+      typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt)
+        ? obj.updatedAt
+        : 0,
+  };
+}
+
+export function getSavedSplashIntroConfig(): SplashIntroConfig {
+  const raw = readSetting(SPLASH_INTRO_CONFIG_KEY);
+  if (!raw) return { ...DEFAULT_SPLASH_INTRO_CONFIG, selectedIds: [] };
+  try {
+    return sanitizeSplashIntroConfig(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_SPLASH_INTRO_CONFIG, selectedIds: [] };
+  }
+}
+
+export function saveSplashIntroConfig(
+  next: Partial<SplashIntroConfig>
+): SplashIntroConfig {
+  const merged = sanitizeSplashIntroConfig({
+    ...getSavedSplashIntroConfig(),
+    ...next,
+    updatedAt: Date.now(),
+  });
+  writeSetting(SPLASH_INTRO_CONFIG_KEY, JSON.stringify(merged), true);
+  return merged;
+}
+
 /**
  * Applies all visual, poster, TV safe-zone, accessibility, and RAM flags
  * to `<html>` in a single DOM pass.
@@ -1714,6 +1796,7 @@ export function exportAllSettingsSnapshot() {
     warmEyeCare: getWarmEyeCare(),
     startupTab: getStartupTab(),
     showCornerClock: getShowCornerClock(),
+    splashIntroConfig: getSavedSplashIntroConfig(),
     userAge: getSavedUserAge(),
   };
 }
@@ -1989,6 +2072,12 @@ export function importSettingsSnapshot(
 
     if (typeof data.showCornerClock === "boolean") {
       writeSetting(SHOW_CORNER_CLOCK_KEY, String(data.showCornerClock), true);
+      appliedCount++;
+    }
+
+    if (data.splashIntroConfig && typeof data.splashIntroConfig === "object") {
+      const incoming = sanitizeSplashIntroConfig(data.splashIntroConfig);
+      writeSetting(SPLASH_INTRO_CONFIG_KEY, JSON.stringify(incoming), true);
       appliedCount++;
     }
 
