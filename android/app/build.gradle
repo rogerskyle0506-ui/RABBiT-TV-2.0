@@ -8,8 +8,8 @@ android {
         applicationId "com.rabbittv.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2070304
-        versionName "2.7.3.4"
+        versionCode 2070305
+        versionName "2.7.3.5"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
