@@ -1,25 +1,20 @@
 // src/components/SplashIntro.tsx
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import type { AppTheme } from "@/lib/settings";
-import { getCachedBrandingConfig, isSafeHttpsUrl } from "@/lib/admin-store";
+import { getHardwareLimits, type AppTheme } from "@/lib/settings";
+import {
+  resolveActiveSplashSources,
+  syncRemoteSplashIntros,
+} from "@/lib/splash-intros";
 
 // 1x1 transparent GIF prevents Android WebView from flashing a giant default play icon
 const TRANSPARENT_POSTER =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
-// Priority order:
-// 1. Local bundled asset (instant + works offline when placed in public/assets/)
-// 2. Direct GitHub raw CDN (no redirect, fast in Android WebView)
-// 3. Exact GitHub raw/refs URL fallback
-const SPLASH_VIDEO_SOURCES = [
-  "/assets/gemini_generated_video_0470f1fe.mp4",
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/main/assets/gemini_generated_video_0470f1fe.mp4",
-  "https://github.com/rogerskyle0506-ui/RABBiT-TV-2.0/raw/refs/heads/main/assets/gemini_generated_video_0470f1fe.mp4",
-];
-
 export interface SplashIntroProps {
   appTheme?: AppTheme;
   onFinish: () => void;
+  /** Optional filename override used by Sidebar Preview button */
+  previewSelection?: string;
 }
 
 const themeAccentMap: Record<
@@ -67,17 +62,16 @@ const themeAccentMap: Record<
 export const SplashIntro: React.FC<SplashIntroProps> = ({
   appTheme = "violet",
   onFinish,
+  previewSelection,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const finishedRef = useRef(false);
 
-  const videoSources = useMemo(() => {
-    const customUrl = getCachedBrandingConfig().customSplashUrl || "";
-    if (customUrl && isSafeHttpsUrl(customUrl)) {
-      return [customUrl, ...SPLASH_VIDEO_SOURCES];
-    }
-    return SPLASH_VIDEO_SOURCES;
-  }, []);
+  const isLowRam = getHardwareLimits().effectiveMode === "low";
+  const videoSources = useMemo(
+    () => resolveActiveSplashSources(previewSelection),
+    [previewSelection]
+  );
 
   const [sourceIndex, setSourceIndex] = useState(0);
   const [isFadingOut, setIsFadingOut] = useState(false);
@@ -95,10 +89,14 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
     }, 420);
   }, [onFinish]);
 
-  // Dismiss native Capacitor SplashScreen immediately if present so our video takes over
+  // Dismiss native Capacitor SplashScreen immediately & refresh remote splash list
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const capPlugins = (window as any).Capacitor?.Plugins;
+    const capPlugins = (
+      window as unknown as {
+        Capacitor?: { Plugins?: { SplashScreen?: { hide?: () => void } } };
+      }
+    ).Capacitor?.Plugins;
     if (capPlugins?.SplashScreen?.hide) {
       try {
         void capPlugins.SplashScreen.hide();
@@ -106,12 +104,21 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
         // ignore if plugin is not configured
       }
     }
+    void syncRemoteSplashIntros(false);
   }, []);
+
+  // Skip cleanly if splash intro is turned Off
+  useEffect(() => {
+    if (videoSources.length === 0 && !finishedRef.current) {
+      finishedRef.current = true;
+      onFinish();
+    }
+  }, [videoSources.length, onFinish]);
 
   // Attempt playback whenever active source changes (try with sound first, fallback to muted)
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || finishedRef.current) return;
+    if (!video || finishedRef.current || videoSources.length === 0) return;
 
     let cancelled = false;
     video.muted = false;
@@ -125,17 +132,13 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
           setIsPlaying(true);
         }
       } catch {
-        // Browser / Android WebView blocked unmuted autoplay — retry muted so intro always plays
         if (cancelled || finishedRef.current) return;
         try {
           video.muted = true;
           setIsMutedFallback(true);
           await video.play();
-          if (!cancelled) {
-            setIsPlaying(true);
-          }
+          if (!cancelled) setIsPlaying(true);
         } catch {
-          // If playback still fails on this source, try next fallback source
           if (!cancelled) {
             setSourceIndex((prev) => {
               if (prev < videoSources.length - 1) return prev + 1;
@@ -153,24 +156,23 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
     };
   }, [sourceIndex, completeSplash, videoSources.length]);
 
-  // Safety timeout: never trap the user on a black screen if offline and video isn't bundled locally
+  // Safety stall timeout: never trap offline users on a black screen
   useEffect(() => {
-    if (isPlaying) return;
+    if (isPlaying || videoSources.length === 0) return;
     const stallTimer = window.setTimeout(() => {
-      if (!finishedRef.current && !isPlaying) {
-        completeSplash();
-      }
+      if (!finishedRef.current && !isPlaying) completeSplash();
     }, 5500);
     return () => window.clearTimeout(stallTimer);
-  }, [isPlaying, completeSplash]);
+  }, [isPlaying, completeSplash, videoSources.length]);
 
-  // Hard max duration guard (10s video + small buffer) in case an older TV WebView misses onEnded
+  // Hard max duration guard in case an older TV WebView misses onEnded
   useEffect(() => {
+    if (videoSources.length === 0) return;
     const maxTimer = window.setTimeout(() => {
       completeSplash();
     }, 13500);
     return () => window.clearTimeout(maxTimer);
-  }, [completeSplash]);
+  }, [completeSplash, videoSources.length]);
 
   // TV Remote / Keyboard skip support (Escape, Backspace, Enter, Space)
   useEffect(() => {
@@ -189,11 +191,11 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [completeSplash]);
 
+  if (videoSources.length === 0) return null;
+
   const handleVideoError = () => {
     setSourceIndex((prev) => {
-      if (prev < videoSources.length - 1) {
-        return prev + 1;
-      }
+      if (prev < videoSources.length - 1) return prev + 1;
       completeSplash();
       return prev;
     });
@@ -207,6 +209,8 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
     setIsMutedFallback(false);
     void video.play().catch(() => {});
   };
+
+  const pillBlur = isLowRam ? "" : "backdrop-blur-md";
 
   return (
     <div
@@ -249,7 +253,6 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
         }
       `}</style>
 
-      {/* Subtle theme-matched ambient backdrop while video buffer initializes */}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
@@ -257,7 +260,6 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
         }}
       />
 
-      {/* Exact 100% Width x 100% Height Viewport Fill — Zero Cropping & Zero 16:9 Letterboxing */}
       <video
         ref={videoRef}
         key={videoSources[sourceIndex]}
@@ -278,19 +280,27 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
         className="rabtv-splash-video z-10 bg-black"
       />
 
-      {/* Bottom Controls Overlay: Optional Tap-for-Sound (only if WebView muted it) */}
       <div className="absolute bottom-6 sm:bottom-8 inset-x-4 sm:inset-x-6 z-20 flex items-center justify-between gap-3 pointer-events-none">
         <div>
           {isMutedFallback && isPlaying && (
             <button
               type="button"
               onClick={handleUnmute}
-              className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border backdrop-blur-md px-3.5 py-2 text-xs font-extrabold shadow-xl transition active:scale-95 cursor-pointer ${theme.bg} ${theme.border} ${theme.text}`}
+              className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border ${pillBlur} px-3.5 py-2 text-xs font-extrabold shadow-xl transition active:scale-95 cursor-pointer ${theme.bg} ${theme.border} ${theme.text}`}
             >
               <span>🔇 Tap for Sound</span>
             </button>
           )}
         </div>
+        {previewSelection && (
+          <button
+            type="button"
+            onClick={completeSplash}
+            className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border ${pillBlur} px-3.5 py-2 text-xs font-extrabold shadow-xl transition active:scale-95 cursor-pointer ${theme.bg} ${theme.border} ${theme.text}`}
+          >
+            <span>✕ Close Preview</span>
+          </button>
+        )}
       </div>
     </div>
   );
