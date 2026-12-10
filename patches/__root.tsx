@@ -34,6 +34,7 @@ import {
 import { AuthProvider } from "@/components/auth-provider";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import { HolidayOverlay } from "@/components/HolidayOverlay";
+import { HolidayBannerOverlay } from "@/components/HolidayBannerOverlay";
 import { AppWallpaper } from "@/components/AppWallpaper";
 import { ActivationModal } from "@/components/ActivationModal";
 import { AdminUnifiedInboxModal } from "@/components/AdminUnifiedInboxModal";
@@ -2606,7 +2607,19 @@ function RootComponent() {
           />
         )}
         <PreviewHostBridge />
-        {remoteBranding.holidayOverlayEnabled !== false && <HolidayOverlay />}
+        {remoteBranding.holidayOverlayEnabled !== false && (
+          <>
+            <HolidayOverlay />
+            <HolidayBannerOverlay
+              hidden={
+                !webAuthenticated ||
+                showSplashIntro ||
+                showFirstStartModal ||
+                isPlayerRoute
+              }
+            />
+          </>
+        )}
         <AppWallpaper />
         {platformCaps.enableScreensaver && <Screensaver />}
         <AuthProvider>
@@ -2845,7 +2858,7 @@ function RootComponent() {
             {!showFirstStartModal && (
               <footer
                 data-tour="app-footer"
-                className="mx-auto max-w-7xl px-2.5 sm:px-6 pb-20 sm:pb-16"
+                className="mx-auto max-w-7xl px-2.5 sm:px-6 pb-44 sm:pb-36"
               >
                 <div className="rabtv-root-footer-plate rounded-3xl shadow-2xl">
                   <div className="rabtv-root-footer-9slice" aria-hidden="true" />
