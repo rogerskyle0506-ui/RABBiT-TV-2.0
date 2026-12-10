@@ -67,6 +67,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const finishedRef = useRef(false);
 
+  const isPreview = Boolean(previewSelection);
   const isLowRam = getHardwareLimits().effectiveMode === "low";
   const videoSources = useMemo(
     () => resolveActiveSplashSources(previewSelection),
@@ -86,7 +87,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
     setIsFadingOut(true);
     window.setTimeout(() => {
       onFinish();
-    }, 420);
+    }, 320);
   }, [onFinish]);
 
   // Dismiss native Capacitor SplashScreen immediately & refresh remote splash list
@@ -115,7 +116,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
     }
   }, [videoSources.length, onFinish]);
 
-  // Attempt playback whenever active source changes (try with sound first, fallback to muted)
+  // Try playing with sound first; fallback to muted with "Tap for Sound" button
   useEffect(() => {
     const video = videoRef.current;
     if (!video || finishedRef.current || videoSources.length === 0) return;
@@ -174,7 +175,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
     return () => window.clearTimeout(maxTimer);
   }, [completeSplash, videoSources.length]);
 
-  // TV Remote / Keyboard skip support (Escape, Backspace, Enter, Space)
+  // TV Remote / Keyboard skip support (capture phase so Escape closes ONLY the preview and leaves Sidebar open)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
@@ -184,11 +185,14 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
         e.key === " "
       ) {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         completeSplash();
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () =>
+      window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, [completeSplash]);
 
   if (videoSources.length === 0) return null;
@@ -201,7 +205,8 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
     });
   };
 
-  const handleUnmute = () => {
+  const handleUnmute = (e: React.MouseEvent) => {
+    e.stopPropagation();
     const video = videoRef.current;
     if (!video) return;
     video.muted = false;
@@ -214,7 +219,19 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
 
   return (
     <div
-      className={`rabtv-vidsrc-protected rabtv-splash-root fixed inset-0 z-[100000] bg-black overflow-hidden select-none transition-opacity duration-[420ms] ${
+      onClick={(e) => {
+        e.stopPropagation();
+        if (isPreview) completeSplash();
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchMove={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+      style={{ zIndex: isPreview ? 100100 : 100000 }}
+      className={`rabtv-vidsrc-protected rabtv-splash-root fixed inset-0 ${
+        isPreview ? "z-[100100]" : "z-[100000]"
+      } bg-black overflow-hidden select-none transition-opacity duration-[320ms] ${
         isFadingOut ? "opacity-0 pointer-events-none" : "opacity-100"
       }`}
       role="presentation"
@@ -292,10 +309,13 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
             </button>
           )}
         </div>
-        {previewSelection && (
+        {isPreview && (
           <button
             type="button"
-            onClick={completeSplash}
+            onClick={(e) => {
+              e.stopPropagation();
+              completeSplash();
+            }}
             className={`pointer-events-auto inline-flex items-center gap-1.5 rounded-full border ${pillBlur} px-3.5 py-2 text-xs font-extrabold shadow-xl transition active:scale-95 cursor-pointer ${theme.bg} ${theme.border} ${theme.text}`}
           >
             <span>✕ Close Preview</span>
