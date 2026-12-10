@@ -40,6 +40,13 @@ import {
   type DeviceHardwareProfile,
 } from "@/lib/trial-monitor";
 import { APP_VERSION } from "@/lib/version";
+import { RegistrationProfileSetup } from "@/components/RegistrationProfileSetup";
+import {
+  EMPTY_ONBOARDING_TASTE_DRAFT,
+  validateOnboardingRegistration,
+  applyOnboardingProfileAndTaste,
+  type OnboardingTasteDraft,
+} from "@/lib/onboarding-taste";
 
 // ——— Private GitHub Gist Key Verification, Trial Registry & Admin Alerts ———
 const GIST_ID = ((import.meta as any).env?.VITE_GIST_ID as string) || "";
@@ -2118,6 +2125,15 @@ export function ActivationModal({
   const [passcodeInput, setPasscodeInput] = useState("");
   const [showPasscode, setShowPasscode] = useState(false);
 
+  // Required Mascot (no default!), Age-Gated Movie Club / Messenger Name & Optional Taste Seeder
+  const [selectedMascot, setSelectedMascot] = useState<string>("");
+  const [clubHandleInput, setClubHandleInput] = useState<string>("");
+  const [onboardingTaste, setOnboardingTaste] = useState<OnboardingTasteDraft>(
+    EMPTY_ONBOARDING_TASTE_DRAFT
+  );
+  const [mascotErrorMsg, setMascotErrorMsg] = useState<string | null>(null);
+  const [handleErrorMsg, setHandleErrorMsg] = useState<string | null>(null);
+
   // Validation & Status States
   const [passcodeError, setPasscodeError] = useState(false);
   const [passcodeErrorMsg, setPasscodeErrorMsg] = useState(
@@ -2698,9 +2714,19 @@ export function ActivationModal({
       saveUserAge(parsedAge);
       localStorage.setItem("rabtv_profile_name", finalName);
     }
+    applyOnboardingProfileAndTaste({
+      age: parsedAge,
+      selectedMascot,
+      clubHandle: clubHandleInput,
+      taste: onboardingTaste,
+      preserveExistingPrefs: options?.preserveExistingPrefs,
+    });
+
     applyAllSettingsToDocument();
 
     setPasscodeError(false);
+    setMascotErrorMsg(null);
+    setHandleErrorMsg(null);
     setAgeErrorNotice(false);
     setAgeLockError(false);
     setNameErrorNotice(false);
@@ -2747,8 +2773,29 @@ export function ActivationModal({
       setNameErrorNotice(false);
       setAgeErrorNotice(false);
       setPasscodeError(false);
+      setMascotErrorMsg(null);
+      setHandleErrorMsg(null);
       return;
     }
+
+    const isAdminLogin = isAdminIdentity(cleanName, parsedAge);
+    const onboardingCheck = validateOnboardingRegistration({
+      age: parsedAge,
+      selectedMascot,
+      clubHandle: clubHandleInput,
+      isAdminBypass: isAdminLogin,
+    });
+    if (!onboardingCheck.ok) {
+      setMascotErrorMsg(onboardingCheck.mascotError || null);
+      setHandleErrorMsg(onboardingCheck.handleError || null);
+      setNameErrorNotice(false);
+      setAgeErrorNotice(false);
+      setAgeLockError(false);
+      setPasscodeError(false);
+      return;
+    }
+    setMascotErrorMsg(null);
+    setHandleErrorMsg(null);
 
     const enteredCode = sanitizeText(passcodeInput, 32);
 
@@ -3275,6 +3322,35 @@ export function ActivationModal({
               )}
             </div>
           </div>
+
+          {/* SECTION 1B: Required Mascot Image, Age-Gated Movie Club / Messenger Name & Optional Taste Seeder */}
+          <RegistrationProfileSetup
+            age={userAgeInput.trim() ? parseInt(userAgeInput.trim(), 10) : null}
+            selectedMascot={selectedMascot}
+            onSelectMascot={(id) => {
+              setSelectedMascot(id);
+              if (mascotErrorMsg) setMascotErrorMsg(null);
+            }}
+            mascotError={mascotErrorMsg}
+            clubHandle={clubHandleInput}
+            onClubHandleChange={(val) => {
+              setClubHandleInput(val);
+              if (handleErrorMsg) setHandleErrorMsg(null);
+            }}
+            handleError={handleErrorMsg}
+            taste={onboardingTaste}
+            onTasteChange={setOnboardingTaste}
+            appTheme={appTheme}
+            inputClass={tokens.inputClass}
+            labelAccentClass={tokens.labelAccent}
+            sectionBorderClass={tokens.sectionBorder}
+            secondaryBtnClass={tokens.secondaryBtn}
+            activeBtnBgClass={getPrimaryBgColor(appTheme)}
+            isAdminBypass={isAdminIdentity(
+              sanitizeText(profileNameInput, 25),
+              parseInt(userAgeInput.trim(), 10) || 0
+            )}
+          />
 
           {/* SECTION 2: Mandatory 4–6 Digit Age-Lock PIN */}
           <div className={`space-y-1.5 border-t pt-3.5 ${tokens.sectionBorder}`}>
