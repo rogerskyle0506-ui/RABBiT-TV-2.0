@@ -40,6 +40,7 @@ import {
   type DeviceHardwareProfile,
 } from "@/lib/trial-monitor";
 import { APP_VERSION } from "@/lib/version";
+import { resolveRepoAsset } from "@/lib/assets";
 import { RegistrationProfileSetup } from "@/components/RegistrationProfileSetup";
 import {
   EMPTY_ONBOARDING_TASTE_DRAFT,
@@ -61,8 +62,10 @@ const TRIAL_CODE = "9654";
 const TRIAL_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
 const GIST_TIMEOUT_MS = 9000;
 const CHAT_SEND_COOLDOWN_MS = 2500; // 2.5s anti-spam spacing between live chat messages
-const ADMIN_ALERT_SOUND_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/Notification-sounds/Soviet%20Power%20Supreme.mp3";
+const ADMIN_ALERT_SOUND_URL = resolveRepoAsset(
+  "Notification-sounds/Soviet Power Supreme.mp3",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/Notification-sounds/Soviet%20Power%20Supreme.mp3"
+);
 const ADMIN_LAST_ALERTED_MAP_KEY = "rabtv_admin_last_alerted_msg_map_v2";
 const MAX_CHAT_THREADS = 60;
 const MAX_CHAT_MESSAGES_PER_THREAD = 40;
@@ -83,21 +86,35 @@ const ADMIN_SEEN_REQS_KEY = "rabtv_admin_seen_req_ids_v1";
 const IDB_VAULT_NAME = "rabtv_secure_vault_v1";
 const IDB_STORE_NAME = "kv";
 
-const IMG_ACT_MODAL_FRAME =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg";
-const IMG_ACT_BANNER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-activation-banner.jpg";
-const IMG_ACT_BTN_PRIMARY =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-primary.jpg";
-const IMG_ACT_BTN_EMERALD =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-emerald.jpg";
-const IMG_ACT_TAB_ACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-active.jpg";
-const IMG_ACT_TAB_IDLE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-idle.jpg";
+const IMG_ACT_MODAL_FRAME = resolveRepoAsset(
+  "rabbit-tv-referral-modal-frame.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg"
+);
+const IMG_ACT_BANNER = resolveRepoAsset(
+  "rabbit-tv-activation-banner.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-activation-banner.jpg"
+);
+const IMG_ACT_BTN_PRIMARY = resolveRepoAsset(
+  "rabbit-tv-referral-btn-primary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-primary.jpg"
+);
+const IMG_ACT_BTN_EMERALD = resolveRepoAsset(
+  "rabbit-tv-referral-btn-emerald.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-emerald.jpg"
+);
+const IMG_ACT_TAB_ACTIVE = resolveRepoAsset(
+  "rabbit-tv-referral-tab-active.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-active.jpg"
+);
+const IMG_ACT_TAB_IDLE = resolveRepoAsset(
+  "rabbit-tv-referral-tab-idle.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-idle.jpg"
+);
 
-const RABBIT_DIVIDER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/main/assets/rabbit-divider.jpg";
+const RABBIT_DIVIDER = resolveRepoAsset(
+  "rabbit-divider.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/main/assets/rabbit-divider.jpg"
+);
 
 interface RadioPreset {
   id: string;
@@ -1313,7 +1330,9 @@ function ensureAdminAlertAudio(): HTMLAudioElement | null {
     const audio = new Audio(ADMIN_ALERT_SOUND_URL);
     audio.preload = "auto";
     audio.volume = 1.0;
-    audio.crossOrigin = "anonymous";
+    if (/^https?:\/\//i.test(ADMIN_ALERT_SOUND_URL)) {
+      audio.crossOrigin = "anonymous";
+    }
     sharedAdminAlertAudio = audio;
   }
   return sharedAdminAlertAudio;
