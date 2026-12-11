@@ -78,7 +78,7 @@ function normalizeAssetLookupKey(input: string): string {
   }
 
   clean = clean
-    .replace(/\/g, "/")
+    .replace(/\\/g, "/")
     .replace(/^\/+/, "")
     .replace(/^assets\//i, "")
     .replace(/\/+/g, "/");
@@ -126,7 +126,7 @@ registerBundledGlobMap(BUNDLED_NOTIFICATION_SOUNDS_GLOB, false);
 export function buildGitHubRawAssetUrl(relativePath: string): string {
   const clean = String(relativePath || "")
     .trim()
-    .replace(/\/g, "/")
+    .replace(/\\/g, "/")
     .replace(/^\/+/, "")
     .replace(/^assets\//i, "");
 
