@@ -61,8 +61,9 @@ public class RabbitUpdaterPlugin extends Plugin {
     private static final String REPO_PATH_PREFIX = "/rogerskyle0506-ui/rabbit-tv-2.0/";
     private static final int MAX_REDIRECTS = 6;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
-    private static final int READ_TIMEOUT_MS = 30_000;
-    private static final long MAX_APK_BYTES = 180L * 1024L * 1024L; // 180 MB safety ceiling
+    private static final int READ_TIMEOUT_MS = 45_000;
+    private static final long DEFAULT_MAX_APK_BYTES = 1024L * 1024L * 1024L; // 1 GB default safety ceiling
+    private static final long HARD_MAX_APK_BYTES = 2048L * 1024L * 1024L; // 2 GB upper bound (matches GitHub Releases limit)
     private static final long MAX_VAULT_FILE_BYTES = 8L * 1024L * 1024L; // 8 MB per cache/index file
     private static final long MAX_ARTWORK_FILE_BYTES = 2L * 1024L * 1024L; // 2 MB per cover art image
     private static final int REQ_CODE_LEGACY_STORAGE = 44019;
@@ -263,6 +264,10 @@ public class RabbitUpdaterPlugin extends Plugin {
         final String fileNameRaw = call.getString("fileName", "rabbittv-update.apk");
         final String expectedSha256 = normalizeSha256(call.getString("expectedSha256", ""));
         final boolean autoRelaunch = Boolean.TRUE.equals(call.getBoolean("autoRelaunch", true));
+        final Double requestedMaxObj = call.getDouble("maxSizeBytes");
+        final long effectiveMaxApkBytes = (requestedMaxObj != null && requestedMaxObj > 0)
+            ? Math.max(DEFAULT_MAX_APK_BYTES, Math.min(HARD_MAX_APK_BYTES, requestedMaxObj.longValue()))
+            : DEFAULT_MAX_APK_BYTES;
 
         if (!isTrustedGitHubUrl(urlStr)) {
             call.reject("Blocked untrusted APK download URL.");
@@ -287,6 +292,7 @@ public class RabbitUpdaterPlugin extends Plugin {
 
         ioExecutor.execute(() -> {
             File targetApk = null;
+            File tempFile = null;
             try {
                 emitProgress("preparing", 4, 0, 0, "Connecting securely to GitHub...");
 
@@ -299,7 +305,7 @@ public class RabbitUpdaterPlugin extends Plugin {
                 RabbitUpdateReceiver.cleanupUpdateApks(ctx, null);
 
                 targetApk = new File(updatesDir, finalApkName);
-                File tempFile = new File(updatesDir, finalApkName + ".part");
+                tempFile = new File(updatesDir, finalApkName + ".part");
                 if (tempFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     tempFile.delete();
@@ -343,22 +349,46 @@ public class RabbitUpdaterPlugin extends Plugin {
                 }
 
                 long contentLength = conn.getContentLengthLong();
-                if (contentLength > MAX_APK_BYTES) {
+                if (contentLength > effectiveMaxApkBytes) {
                     conn.disconnect();
-                    throw new SecurityException("APK exceeds maximum allowed size.");
+                    throw new SecurityException(
+                        String.format(
+                            Locale.US,
+                            "APK (%.1f MB) exceeds maximum allowed size (%.0f MB).",
+                            contentLength / (1024.0 * 1024.0),
+                            effectiveMaxApkBytes / (1024.0 * 1024.0)
+                        )
+                    );
+                }
+
+                // Verify device has enough free cache space before streaming a large APK
+                if (contentLength > 0) {
+                    long usableBytes = updatesDir.getUsableSpace();
+                    long neededBytes = contentLength + (32L * 1024L * 1024L);
+                    if (usableBytes > 0 && usableBytes < neededBytes) {
+                        conn.disconnect();
+                        throw new IllegalStateException(
+                            String.format(
+                                Locale.US,
+                                "Not enough free storage (need %.0f MB, %.0f MB free).",
+                                neededBytes / (1024.0 * 1024.0),
+                                usableBytes / (1024.0 * 1024.0)
+                            )
+                        );
+                    }
                 }
 
                 MessageDigest sha256Digest = MessageDigest.getInstance("SHA-256");
                 long loaded = 0L;
                 long lastEmitMs = 0L;
 
-                try (InputStream in = new BufferedInputStream(conn.getInputStream(), 16384);
+                try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
                      FileOutputStream out = new FileOutputStream(tempFile)) {
-                    byte[] buf = new byte[16384];
+                    byte[] buf = new byte[65536];
                     int read;
                     while ((read = in.read(buf)) != -1) {
                         loaded += read;
-                        if (loaded > MAX_APK_BYTES) {
+                        if (loaded > effectiveMaxApkBytes) {
                             throw new SecurityException("Downloaded APK exceeded safety ceiling.");
                         }
                         out.write(buf, 0, read);
@@ -449,6 +479,10 @@ public class RabbitUpdaterPlugin extends Plugin {
                 call.resolve(res);
 
             } catch (Exception err) {
+                if (tempFile != null && tempFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tempFile.delete();
+                }
                 if (targetApk != null && targetApk.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     targetApk.delete();
@@ -592,7 +626,7 @@ public class RabbitUpdaterPlugin extends Plugin {
         final boolean preferShared = Boolean.TRUE.equals(call.getBoolean("preferShared", true));
 
         if (content == null || content.length() > MAX_VAULT_FILE_BYTES) {
-            call.reject("Vault payload exceeds 6 MB safety cap.");
+            call.reject("Vault payload exceeds 8 MB safety cap.");
             return;
         }
 
