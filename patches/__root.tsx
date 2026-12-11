@@ -11,6 +11,7 @@ import { Screensaver } from "@/components/Screensaver";
 import { SplashIntro } from "@/components/SplashIntro";
 import { reconcileSplashRoleDefault } from "@/lib/splash-intros";
 import { APP_VERSION } from "@/lib/version";
+import { resolveRepoAsset } from "@/lib/assets";
 import { ProfileSwitcherModal } from "@/components/ProfileSwitcherModal";
 import { MascotAvatar } from "@/components/MascotAvatar";
 import {
@@ -207,38 +208,60 @@ const STARTUP_ROUTED_KEY = "rabtv_startup_tab_applied";
 
 const HEADER_ICON_URL = "https://avatars.githubusercontent.com/u/330663733?v=4";
 
-const RABBITHEADERWALL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rootheaderrabbittv.jpg";
+const RABBITHEADERWALL = resolveRepoAsset(
+  "rootheaderrabbittv.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rootheaderrabbittv.jpg"
+);
 
-const RABBIT_LOGO_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/homelogo.png";
+const RABBIT_LOGO_URL = resolveRepoAsset(
+  "homelogo.png",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/homelogo.png"
+);
 
-const SIDEBAR_BUTTON_BG_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/sidebar.png";
+const SIDEBAR_BUTTON_BG_URL = resolveRepoAsset(
+  "sidebar.png",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/sidebar.png"
+);
 
-const SEARCHWRAPPER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/search.png";
+const SEARCHWRAPPER = resolveRepoAsset(
+  "search.png",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/search.png"
+);
 
-export const BUTTON_WRAPPER_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/buttonwrapper.png";
+export const BUTTON_WRAPPER_URL = resolveRepoAsset(
+  "buttonwrapper.png",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/buttonwrapper.png"
+);
 
-export const SEARCH_BUTTON_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/searchbutton.png";
+export const SEARCH_BUTTON_URL = resolveRepoAsset(
+  "searchbutton.png",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/searchbutton.png"
+);
 
-export const BACK_TO_HOME_BTN_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/Backtohome.png";
+export const BACK_TO_HOME_BTN_URL = resolveRepoAsset(
+  "Backtohome.png",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/Backtohome.png"
+);
 
-export const TV_DETAILS_BTN_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/TvDetails.png";
+export const TV_DETAILS_BTN_URL = resolveRepoAsset(
+  "TvDetails.png",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/TvDetails.png"
+);
 
-export const REAL_SURPRISE_ME_BTN_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/real_surprisemmebutton.png";
+export const REAL_SURPRISE_ME_BTN_URL = resolveRepoAsset(
+  "real_surprisemmebutton.png",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/real_surprisemmebutton.png"
+);
 
-const ROOT_FOOTER_CARD_FRAME_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg";
+const ROOT_FOOTER_CARD_FRAME_URL = resolveRepoAsset(
+  "rabbit-tv-community-card-frame.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg"
+);
 
-const ROOT_FOOTER_BTN_IDLE_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-action-secondary.jpg";
+const ROOT_FOOTER_BTN_IDLE_URL = resolveRepoAsset(
+  "rabbit-tv-button-action-secondary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-action-secondary.jpg"
+);
 
 /**
  * Viewport-locked header geometry so logo, search wrapper, search button, and
