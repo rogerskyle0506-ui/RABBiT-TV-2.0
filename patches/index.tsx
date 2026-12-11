@@ -91,10 +91,10 @@ const navTabs = [
   "Home",
   "TV Shows",
   "Movies",
-  "In Theaters",
-  "Sports On Demand",
   "Live TV & Sports",
+  "Sports On Demand",
   "Movie Club",
+  "In Theaters",
   "My List",
 ] as const;
 type NavTab = (typeof navTabs)[number];
@@ -227,15 +227,137 @@ const MOVIE_NIGHT_VIBES: MovieNightVibe[] = [
   { id: "wild", label: "Anything Great", icon: "🎲", genres: "", tagline: "Top-rated crowd-pleasers across every genre" },
 ];
 
-const NAV_TAB_META: Record<NavTab, { icon: string; shortLabel: string }> = {
-  Home: { icon: "🏠", shortLabel: "Home" },
-  "TV Shows": { icon: "📺", shortLabel: "TV Shows" },
-  Movies: { icon: "🎬", shortLabel: "Movies" },
-  "In Theaters": { icon: "🎟️", shortLabel: "In Theaters" },
-  "Sports On Demand": { icon: "🏆", shortLabel: "Sports" },
-  "Live TV & Sports": { icon: "📡", shortLabel: "Live TV" },
-  "Movie Club": { icon: "🎭", shortLabel: "Movie Club" },
-  "My List": { icon: "⭐", shortLabel: "My List" },
+interface PuzzleNavTabConfig {
+  label: string;
+  title: string;
+  assetUrl: string;
+  /** Seam-to-seam aspect ratio (width / height) measured from the PNG alpha core */
+  seamAspect: number;
+  /** Rendered PNG width % relative to seam-to-seam button box */
+  imgWidthPct: number;
+  /** Rendered PNG height % relative to seam-to-seam button box */
+  imgHeightPct: number;
+  /** Horizontal offset % aligning the left seam to x = 0 */
+  imgLeftPct: number;
+  /** Vertical offset % aligning the bar top edge to y = 0 */
+  imgTopPct: number;
+  /** Glow tint when active */
+  activeGlow: string;
+}
+
+const PUZZLE_NAV_CONFIG: Record<NavTab, PuzzleNavTabConfig> = {
+  Home: {
+    label: "Home",
+    title: "Home — Featured & Personalized",
+    assetUrl: resolveRepoAsset(
+      "NavigationBarAssets/HomePuzzleButton.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/HomePuzzleButton.png"
+    ),
+    seamAspect: 4.091,
+    imgWidthPct: 145.45,
+    imgHeightPct: 297.52,
+    imgLeftPct: -17.58,
+    imgTopPct: -98.76,
+    activeGlow: "rgba(244, 63, 94, 0.72)",
+  },
+  "TV Shows": {
+    label: "TV Shows",
+    title: "TV Shows & Series",
+    assetUrl: resolveRepoAsset(
+      "NavigationBarAssets/TVShowsPuzzleButton.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/TVShowsPuzzleButton.png"
+    ),
+    seamAspect: 2.565,
+    imgWidthPct: 200.14,
+    imgHeightPct: 256.68,
+    imgLeftPct: -50.03,
+    imgTopPct: -78.25,
+    activeGlow: "rgba(168, 85, 247, 0.72)",
+  },
+  Movies: {
+    label: "Movies",
+    title: "Movies Catalog",
+    assetUrl: resolveRepoAsset(
+      "NavigationBarAssets/MoviesPuzzleButton.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/MoviesPuzzleButton.png"
+    ),
+    seamAspect: 2.456,
+    imgWidthPct: 200.42,
+    imgHeightPct: 246.15,
+    imgLeftPct: -50.17,
+    imgTopPct: -72.99,
+    activeGlow: "rgba(192, 132, 252, 0.75)",
+  },
+  "Live TV & Sports": {
+    label: "Live TV",
+    title: "Live TV & Sports Broadcasts",
+    assetUrl: resolveRepoAsset(
+      "NavigationBarAssets/LiveTVPuzzleButton.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/LiveTVPuzzleButton.png"
+    ),
+    seamAspect: 2.992,
+    imgWidthPct: 200.14,
+    imgHeightPct: 299.38,
+    imgLeftPct: -50.03,
+    imgTopPct: -99.17,
+    activeGlow: "rgba(168, 85, 247, 0.75)",
+  },
+  "Sports On Demand": {
+    label: "Sports",
+    title: "Sports On Demand & Replays",
+    assetUrl: resolveRepoAsset(
+      "NavigationBarAssets/SportsPuzzleButton.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/SportsPuzzleButton.png"
+    ),
+    seamAspect: 3.867,
+    imgWidthPct: 156.78,
+    imgHeightPct: 303.16,
+    imgLeftPct: -25.97,
+    imgTopPct: -101.47,
+    activeGlow: "rgba(251, 191, 36, 0.75)",
+  },
+  "Movie Club": {
+    label: "Movie Club",
+    title: "RABBiT TV Movie Club Community",
+    assetUrl: resolveRepoAsset(
+      "NavigationBarAssets/MovieClubPuzzleButton.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/MovieClubPuzzleButton.png"
+    ),
+    seamAspect: 3.146,
+    imgWidthPct: 178.77,
+    imgHeightPct: 281.25,
+    imgLeftPct: -34.64,
+    imgTopPct: -90.62,
+    activeGlow: "rgba(217, 70, 239, 0.75)",
+  },
+  "In Theaters": {
+    label: "In Theaters",
+    title: "Movies In Theaters Now",
+    assetUrl: resolveRepoAsset(
+      "NavigationBarAssets/InTheatresPuzzleButton.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/InTheatresPuzzleButton.png"
+    ),
+    seamAspect: 2.628,
+    imgWidthPct: 199.58,
+    imgHeightPct: 262.30,
+    imgLeftPct: -49.76,
+    imgTopPct: -81.06,
+    activeGlow: "rgba(244, 63, 94, 0.72)",
+  },
+  "My List": {
+    label: "My Page",
+    title: "My Page — Saved for Later, Favorites & In Progress",
+    assetUrl: resolveRepoAsset(
+      "NavigationBarAssets/MyPagePuzzleButton.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/MyPagePuzzleButton.png"
+    ),
+    seamAspect: 4.382,
+    imgWidthPct: 134.39,
+    imgHeightPct: 294.48,
+    imgLeftPct: -17.17,
+    imgTopPct: -97.14,
+    activeGlow: "rgba(251, 191, 36, 0.78)",
+  },
 };
 
 const GENRE_NAME_TO_TMDB_MOVIE: Record<string, number> = {
@@ -437,6 +559,117 @@ const INDEX_OVERHAUL_STYLES = `
     --idx-accent-grad: linear-gradient(135deg, rgb(8, 145, 178), rgb(13, 148, 136), rgb(37, 99, 235));
     --idx-glow: 0 0 24px rgba(34, 211, 238, 0.34);
     --idx-text-accent: rgb(103, 232, 249);
+  }
+
+  /* Interlocking Puzzle Navigation Bar (8 Individual PNGs Locked Side-by-Side into ONE Seamless Strip) */
+  .rabtv-puzzle-nav-shell {
+    --puzzle-h: 42px;
+    position: relative;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 4px 0 6px;
+    background: transparent;
+    box-sizing: border-box;
+  }
+  @media (min-width: 640px) {
+    .rabtv-puzzle-nav-shell {
+      --puzzle-h: 44px;
+    }
+  }
+  @media (min-width: 1120px) {
+    .rabtv-puzzle-nav-shell {
+      --puzzle-h: clamp(42px, 3.45vw, 48px);
+    }
+  }
+  .rabtv-puzzle-nav-viewport {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: visible;
+    -webkit-overflow-scrolling: touch;
+    padding: 12px 10px;
+    box-sizing: border-box;
+  }
+  .rabtv-puzzle-nav-strip {
+    display: inline-flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: center;
+    min-width: 100%;
+    gap: 0;
+    isolation: isolate;
+  }
+  .rabtv-puzzle-piece {
+    position: relative;
+    flex: 0 0 auto;
+    height: var(--puzzle-h);
+    width: calc(var(--puzzle-h) * var(--piece-aspect));
+    padding: 0;
+    margin: 0;
+    margin-left: -1px;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), filter 180ms ease, opacity 180ms ease;
+    opacity: 0.84;
+    filter: brightness(0.92) saturate(0.95);
+  }
+  .rabtv-puzzle-piece:first-child {
+    margin-left: 0;
+  }
+  .rabtv-puzzle-piece:hover,
+  .rabtv-puzzle-piece:focus-visible {
+    opacity: 1;
+    filter: brightness(1.12) saturate(1.12) drop-shadow(0 0 10px var(--piece-glow));
+    outline: none;
+  }
+  .rabtv-puzzle-piece--active {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.02);
+    filter: brightness(1.18) saturate(1.18) drop-shadow(0 0 14px var(--piece-glow));
+  }
+  .rabtv-puzzle-piece-img {
+    position: absolute;
+    max-width: none !important;
+    max-height: none !important;
+    pointer-events: none;
+    display: block;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+  .rabtv-puzzle-active-bar {
+    position: absolute;
+    left: 14%;
+    right: 14%;
+    bottom: -6px;
+    height: 3px;
+    border-radius: 9999px;
+    background: var(--idx-accent);
+    box-shadow: 0 0 10px var(--idx-accent), 0 0 16px var(--piece-glow);
+    pointer-events: none;
+  }
+  .rabtv-puzzle-page-badge {
+    position: absolute;
+    top: -6px;
+    right: 10%;
+    z-index: 40;
+    border-radius: 9999px;
+    padding: 1px 6px;
+    font-size: 9px;
+    font-weight: 900;
+    line-height: 1.3;
+    color: #fef08a;
+    background: rgba(8, 6, 14, 0.92);
+    border: 1px solid rgba(251, 191, 36, 0.55);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+    pointer-events: none;
   }
 
   /* Clean Individual Pill Tab Bar (ZERO Background Pillar Bar — Portrait & Landscape Friendly!) */
@@ -910,6 +1143,208 @@ function toggleItemInStorageList(
   }
   return { added: !exists, list: next };
 }
+
+/**
+ * Interlocking Puzzle Navigation Bar:
+ * - Renders the 8 individual transparent PNG puzzle buttons from `/assets/NavigationBarAssets/`
+ *   locked seamlessly side-by-side into ONE continuous neon puzzle strip.
+ * - Calibrated per-piece seam geometry normalizes all 8 buttons to the exact same visual bar
+ *   height with right knobs snapping directly inside adjacent left transparent notches.
+ * - Full-width unbroken bar on desktop/TV/landscape; smooth touch-swipeable auto-centering
+ *   puzzle bar on portrait phones with zero background pillar container.
+ */
+const PuzzleNavBar = memo(function PuzzleNavBar({
+  tabs,
+  activeTab,
+  onSelect,
+  savedPageByTab,
+}: {
+  tabs: NavTab[];
+  activeTab: NavTab;
+  onSelect: (tab: NavTab) => void;
+  savedPageByTab: Partial<Record<NavTab, number>>;
+}) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const btnRefs = useRef<Partial<Record<NavTab, HTMLButtonElement | null>>>({});
+  const scrollTimerRef = useRef<number | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const updateScrollCue = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 6);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 6);
+  }, []);
+
+  useEffect(() => {
+    updateScrollCue();
+    window.addEventListener("resize", updateScrollCue);
+    return () => {
+      window.removeEventListener("resize", updateScrollCue);
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+    };
+  }, [tabs.length, updateScrollCue]);
+
+  // Smoothly keep the active puzzle piece centered on scrollable portrait viewports
+  useEffect(() => {
+    const container = viewportRef.current;
+    const activeBtn = btnRefs.current[activeTab];
+    if (!container || !activeBtn) return;
+
+    const idx = tabs.indexOf(activeTab);
+    if (idx <= 0) {
+      container.scrollTo({ left: 0, behavior: "smooth" });
+    } else if (idx === tabs.length - 1) {
+      container.scrollTo({ left: container.scrollWidth, behavior: "smooth" });
+    } else {
+      const targetLeft =
+        activeBtn.offsetLeft - container.clientWidth / 2 + activeBtn.offsetWidth / 2;
+      container.scrollTo({
+        left: Math.max(0, targetLeft),
+        behavior: "smooth",
+      });
+    }
+    const t = window.setTimeout(updateScrollCue, 340);
+    return () => window.clearTimeout(t);
+  }, [activeTab, tabs, updateScrollCue]);
+
+  const scrollStep = (dir: -1 | 1) => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const step = Math.max(200, Math.round(el.clientWidth * 0.72));
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const nextLeft =
+      dir < 0
+        ? el.scrollLeft - step <= 64
+          ? 0
+          : el.scrollLeft - step
+        : el.scrollLeft + step >= maxScroll - 64
+          ? maxScroll
+          : el.scrollLeft + step;
+    el.scrollTo({ left: Math.max(0, nextLeft), behavior: "smooth" });
+    if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = window.setTimeout(() => {
+      scrollTimerRef.current = null;
+      updateScrollCue();
+    }, 340);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      const next = tabs[(idx + 1) % tabs.length];
+      if (next) onSelect(next);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      const prev = tabs[(idx - 1 + tabs.length) % tabs.length];
+      if (prev) onSelect(prev);
+    }
+  };
+
+  const hasOverflow = canScrollLeft || canScrollRight;
+
+  return (
+    <div className="rabtv-puzzle-nav-shell">
+      {hasOverflow && (
+        <button
+          type="button"
+          onClick={() => scrollStep(-1)}
+          disabled={!canScrollLeft}
+          aria-label="Scroll navigation tabs left"
+          className="h-8 w-7 shrink-0 rounded-full bg-black/65 hover:bg-black/90 border border-white/20 text-base font-black text-white flex items-center justify-center cursor-pointer transition active:scale-90 disabled:opacity-20 disabled:cursor-default"
+        >
+          ‹
+        </button>
+      )}
+
+      <div
+        ref={viewportRef}
+        onScroll={updateScrollCue}
+        className="rabtv-puzzle-nav-viewport scrollbar-none"
+      >
+        <div
+          role="tablist"
+          aria-label="RABBiT TV Categories"
+          className="rabtv-puzzle-nav-strip"
+        >
+          {tabs.map((tab, idx) => {
+            const cfg = PUZZLE_NAV_CONFIG[tab];
+            const isActive = tab === activeTab;
+            const savedPg = savedPageByTab[tab];
+            // Layer left pieces slightly above right pieces so each right knob slides cleanly
+            // into the next piece's transparent left notch; active piece elevates for crisp glow.
+            const zIndex = isActive ? 30 : 20 - idx;
+
+            return (
+              <button
+                key={tab}
+                ref={(el) => {
+                  btnRefs.current[tab] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                aria-label={cfg.label}
+                title={cfg.title}
+                onClick={() => onSelect(tab)}
+                onKeyDown={(e) => handleKeyDown(e, idx)}
+                style={
+                  {
+                    "--piece-aspect": String(cfg.seamAspect),
+                    "--piece-glow": cfg.activeGlow,
+                    zIndex,
+                  } as React.CSSProperties
+                }
+                className={`rabtv-puzzle-piece ${
+                  isActive ? "rabtv-puzzle-piece--active" : ""
+                }`}
+              >
+                <img
+                  src={cfg.assetUrl}
+                  alt={cfg.label}
+                  draggable={false}
+                  loading="eager"
+                  decoding="async"
+                  className="rabtv-puzzle-piece-img"
+                  style={{
+                    width: `${cfg.imgWidthPct}%`,
+                    height: `${cfg.imgHeightPct}%`,
+                    left: `${cfg.imgLeftPct}%`,
+                    top: `${cfg.imgTopPct}%`,
+                  }}
+                />
+                {savedPg && savedPg > 1 && !isActive && (
+                  <span className="rabtv-puzzle-page-badge" aria-hidden="true">
+                    P{savedPg}
+                  </span>
+                )}
+                {isActive && (
+                  <span className="rabtv-puzzle-active-bar" aria-hidden="true" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {hasOverflow && (
+        <button
+          type="button"
+          onClick={() => scrollStep(1)}
+          disabled={!canScrollRight}
+          aria-label="Scroll navigation tabs right"
+          className="h-8 w-7 shrink-0 rounded-full bg-black/65 hover:bg-black/90 border border-white/20 text-base font-black text-white flex items-center justify-center cursor-pointer transition active:scale-90 disabled:opacity-20 disabled:cursor-default"
+        >
+          ›
+        </button>
+      )}
+    </div>
+  );
+});
 
 /**
  * Clean Individual Pill Tab Bar (ZERO Background Pillar Bar, ZERO Portrait Truncation!):
@@ -3128,29 +3563,16 @@ function Home() {
       <style>{INDEX_OVERHAUL_STYLES}</style>
       <AppWallpaper />
       <div className="relative z-10 w-full box-border">
-        {/* Top Navigation Tabs (Clean Individual Pill Tabs — Zero Pillar Bar, Zero Portrait Truncation!) */}
-        <nav aria-label="Main Categories" className="mb-3 sm:mb-4 mt-1 px-2.5 sm:px-6">
+        {/* Top Navigation Bar — 8 Interlocking Puzzle Buttons Forming ONE Seamless Neon Bar */}
+        <nav aria-label="Main Categories" className="mb-2 sm:mb-3 mt-1 px-1.5 sm:px-4">
           <div className="mx-auto flex max-w-7xl items-center justify-center text-center">
-            <ArmoredTabBar
-              options={visibleNavTabs.map((tab) => {
-                const meta = NAV_TAB_META[tab];
-                const savedTabPage = perTabMemoryRef.current[tab]?.page;
-                return {
-                  id: tab,
-                  label: meta.shortLabel,
-                  icon: meta.icon,
-                  title: tab,
-                  badge:
-                    savedTabPage && savedTabPage > 1 && tab !== activeTab
-                      ? `P${savedTabPage}`
-                      : undefined,
-                };
-              })}
-              activeId={activeTab}
-              onSelect={(id) => handleTabSelect(id as NavTab)}
-              variant="primary"
-              ariaLabel="RABBiT TV Categories"
-              maxWidthClass="max-w-7xl"
+            <PuzzleNavBar
+              tabs={visibleNavTabs}
+              activeTab={activeTab}
+              onSelect={handleTabSelect}
+              savedPageByTab={Object.fromEntries(
+                visibleNavTabs.map((t) => [t, perTabMemoryRef.current[t]?.page])
+              )}
             />
           </div>
         </nav>
@@ -4185,7 +4607,7 @@ function Home() {
                   <div className="flex items-baseline gap-2 flex-wrap text-left min-w-0">
                     <h3 className="text-base sm:text-xl font-black text-white truncate">
                       {activeTab === "My List"
-                        ? "Saved Catalog"
+                        ? "⭐ My Page — Saved Catalog"
                         : moodPreset !== "none"
                           ? `${MOOD_PRESETS.find((m) => m.id === moodPreset)?.icon || ""} ${
                               MOOD_PRESETS.find((m) => m.id === moodPreset)?.label
