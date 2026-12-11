@@ -45,6 +45,15 @@ const BUNDLED_NOTIFICATION_SOUNDS_GLOB = import.meta.glob(
   }
 ) as Record<string, string>;
 
+const BUNDLED_NAV_BAR_ASSETS_GLOB = import.meta.glob(
+  "/assets/NavigationBarAssets/*.{jpg,jpeg,png,webp,gif,svg,JPG,JPEG,PNG,WEBP,GIF,SVG}",
+  {
+    eager: true,
+    query: "?url",
+    import: "default",
+  }
+) as Record<string, string>;
+
 function safeDecodeURIComponent(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -118,6 +127,7 @@ function registerBundledGlobMap(
 
 registerBundledGlobMap(BUNDLED_ROOT_IMAGES_GLOB, true);
 registerBundledGlobMap(BUNDLED_NOTIFICATION_SOUNDS_GLOB, false);
+registerBundledGlobMap(BUNDLED_NAV_BAR_ASSETS_GLOB, false);
 
 /**
  * Builds the canonical GitHub Raw CDN URL for a relative path inside `assets/`.
