@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import { AdminBugInbox } from "@/components/AdminBugInbox";
 import { AdminReferralModal } from "@/components/AdminReferralModal";
+import { resolveRepoAsset } from "@/lib/assets";
 import {
   AppTheme,
   verifyAgeLockPin,
@@ -67,12 +68,18 @@ interface AdminPanelProps {
   getPrimaryAccentColor: (theme: AppTheme) => string;
 }
 
-const RABBIT_HEADER_PILL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-legal-tab-idle.jpg";
-const IMG_AP_TAB_ACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-active.jpg";
-const RABBIT_DIVIDER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/main/assets/rabbit-divider.jpg";
+const RABBIT_HEADER_PILL = resolveRepoAsset(
+  "rabbit-tv-legal-tab-idle.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-legal-tab-idle.jpg"
+);
+const IMG_AP_TAB_ACTIVE = resolveRepoAsset(
+  "rabbit-tv-referral-tab-active.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-active.jpg"
+);
+const RABBIT_DIVIDER = resolveRepoAsset(
+  "rabbit-divider.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/main/assets/rabbit-divider.jpg"
+);
 
 const ADMIN_PANEL_MOTION_STYLES = `
   @keyframes rabtvApDropIn {
