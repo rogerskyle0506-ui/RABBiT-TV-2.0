@@ -229,134 +229,169 @@ const MOVIE_NIGHT_VIBES: MovieNightVibe[] = [
 
 interface PuzzleNavTabConfig {
   label: string;
+  icon: string;
   title: string;
   assetUrl: string;
-  /** Seam-to-seam aspect ratio (width / height) measured from the PNG alpha core */
-  seamAspect: number;
-  /** Rendered PNG width % relative to seam-to-seam button box */
-  imgWidthPct: number;
-  /** Rendered PNG height % relative to seam-to-seam button box */
-  imgHeightPct: number;
-  /** Horizontal offset % aligning the left seam to x = 0 */
-  imgLeftPct: number;
-  /** Vertical offset % aligning the bar top edge to y = 0 */
-  imgTopPct: number;
-  /** Glow tint when active */
+  /** Exact width/height aspect ratio of the tightly-cropped 156px-tall puzzle PNG */
+  croppedAspect: number;
+  /** Left glow padding as a fraction of total PNG height (12/156 = 0.0769) */
+  leftPadRatio: number;
+  /** Right knob + glow overhang past the straight seam as a fraction of total PNG height */
+  rightOverhangRatio: number;
+  /** Legacy 2880x1440 uncropped PNG fallback transform (auto-applied only if old 4K PNG is detected) */
+  legacyScaleX: number;
+  legacyScaleY: number;
+  legacyLeftPct: number;
+  legacyTopPct: number;
+  /** Glow & accent tint when active or loading */
   activeGlow: string;
+  fallbackBorder: string;
 }
 
 const PUZZLE_NAV_CONFIG: Record<NavTab, PuzzleNavTabConfig> = {
   Home: {
     label: "Home",
+    icon: "🏠",
     title: "Home — Featured & Personalized",
     assetUrl: resolveRepoAsset(
       "NavigationBarAssets/HomePuzzleButton.png",
       "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/HomePuzzleButton.png"
     ),
-    seamAspect: 4.091,
-    imgWidthPct: 145.45,
-    imgHeightPct: 297.52,
-    imgLeftPct: -17.58,
-    imgTopPct: -98.76,
-    activeGlow: "rgba(244, 63, 94, 0.72)",
+    croppedAspect: 3.6218,
+    leftPadRatio: 0.0769,
+    rightOverhangRatio: 0.3987,
+    legacyScaleX: 126.7,
+    legacyScaleY: 228.5,
+    legacyLeftPct: -15.3,
+    legacyTopPct: -64.2,
+    activeGlow: "rgba(244, 63, 94, 0.78)",
+    fallbackBorder: "border-rose-500/60",
   },
   "TV Shows": {
     label: "TV Shows",
+    icon: "📺",
     title: "TV Shows & Series",
     assetUrl: resolveRepoAsset(
       "NavigationBarAssets/TVShowsPuzzleButton.png",
       "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/TVShowsPuzzleButton.png"
     ),
-    seamAspect: 2.565,
-    imgWidthPct: 200.14,
-    imgHeightPct: 256.68,
-    imgLeftPct: -50.03,
-    imgTopPct: -78.25,
-    activeGlow: "rgba(168, 85, 247, 0.72)",
+    croppedAspect: 2.3782,
+    leftPadRatio: 0.0769,
+    rightOverhangRatio: 0.3292,
+    legacyScaleX: 165.9,
+    legacyScaleY: 197.2,
+    legacyLeftPct: -41.5,
+    legacyTopPct: -48.6,
+    activeGlow: "rgba(168, 85, 247, 0.78)",
+    fallbackBorder: "border-purple-500/60",
   },
   Movies: {
     label: "Movies",
+    icon: "🎬",
     title: "Movies Catalog",
     assetUrl: resolveRepoAsset(
       "NavigationBarAssets/MoviesPuzzleButton.png",
       "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/MoviesPuzzleButton.png"
     ),
-    seamAspect: 2.456,
-    imgWidthPct: 200.42,
-    imgHeightPct: 246.15,
-    imgLeftPct: -50.17,
-    imgTopPct: -72.99,
-    activeGlow: "rgba(192, 132, 252, 0.75)",
+    croppedAspect: 2.2756,
+    leftPadRatio: 0.0769,
+    rightOverhangRatio: 0.3086,
+    legacyScaleX: 166.7,
+    legacyScaleY: 189.1,
+    legacyLeftPct: -41.7,
+    legacyTopPct: -44.5,
+    activeGlow: "rgba(192, 132, 252, 0.80)",
+    fallbackBorder: "border-violet-500/60",
   },
   "Live TV & Sports": {
     label: "Live TV",
+    icon: "📡",
     title: "Live TV & Sports Broadcasts",
     assetUrl: resolveRepoAsset(
       "NavigationBarAssets/LiveTVPuzzleButton.png",
       "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/LiveTVPuzzleButton.png"
     ),
-    seamAspect: 2.992,
-    imgWidthPct: 200.14,
-    imgHeightPct: 299.38,
-    imgLeftPct: -50.03,
-    imgTopPct: -99.17,
-    activeGlow: "rgba(168, 85, 247, 0.75)",
+    croppedAspect: 2.7692,
+    leftPadRatio: 0.0769,
+    rightOverhangRatio: 0.3906,
+    legacyScaleX: 166.4,
+    legacyScaleY: 230.0,
+    legacyLeftPct: -41.6,
+    legacyTopPct: -65.0,
+    activeGlow: "rgba(168, 85, 247, 0.80)",
+    fallbackBorder: "border-fuchsia-500/60",
   },
   "Sports On Demand": {
     label: "Sports",
+    icon: "🏆",
     title: "Sports On Demand & Replays",
     assetUrl: resolveRepoAsset(
       "NavigationBarAssets/SportsPuzzleButton.png",
       "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/SportsPuzzleButton.png"
     ),
-    seamAspect: 3.867,
-    imgWidthPct: 156.78,
-    imgHeightPct: 303.16,
-    imgLeftPct: -25.97,
-    imgTopPct: -101.47,
-    activeGlow: "rgba(251, 191, 36, 0.75)",
+    croppedAspect: 3.4487,
+    leftPadRatio: 0.0769,
+    rightOverhangRatio: 0.3976,
+    legacyScaleX: 135.4,
+    legacyScaleY: 232.9,
+    legacyLeftPct: -22.4,
+    legacyTopPct: -66.5,
+    activeGlow: "rgba(251, 191, 36, 0.80)",
+    fallbackBorder: "border-amber-500/60",
   },
   "Movie Club": {
     label: "Movie Club",
+    icon: "🎭",
     title: "RABBiT TV Movie Club Community",
     assetUrl: resolveRepoAsset(
       "NavigationBarAssets/MovieClubPuzzleButton.png",
       "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/MovieClubPuzzleButton.png"
     ),
-    seamAspect: 3.146,
-    imgWidthPct: 178.77,
-    imgHeightPct: 281.25,
-    imgLeftPct: -34.64,
-    imgTopPct: -90.62,
-    activeGlow: "rgba(217, 70, 239, 0.75)",
+    croppedAspect: 2.8782,
+    leftPadRatio: 0.0769,
+    rightOverhangRatio: 0.3816,
+    legacyScaleX: 150.3,
+    legacyScaleY: 216.1,
+    legacyLeftPct: -29.1,
+    legacyTopPct: -58.0,
+    activeGlow: "rgba(217, 70, 239, 0.80)",
+    fallbackBorder: "border-purple-400/60",
   },
   "In Theaters": {
     label: "In Theaters",
+    icon: "🍿",
     title: "Movies In Theaters Now",
     assetUrl: resolveRepoAsset(
       "NavigationBarAssets/InTheatresPuzzleButton.png",
       "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/InTheatresPuzzleButton.png"
     ),
-    seamAspect: 2.628,
-    imgWidthPct: 199.58,
-    imgHeightPct: 262.30,
-    imgLeftPct: -49.76,
-    imgTopPct: -81.06,
-    activeGlow: "rgba(244, 63, 94, 0.72)",
+    croppedAspect: 2.4551,
+    leftPadRatio: 0.0769,
+    rightOverhangRatio: 0.3566,
+    legacyScaleX: 164.6,
+    legacyScaleY: 201.5,
+    legacyLeftPct: -41.0,
+    legacyTopPct: -50.8,
+    activeGlow: "rgba(244, 63, 94, 0.78)",
+    fallbackBorder: "border-rose-400/60",
   },
   "My List": {
     label: "My Page",
+    icon: "⭐",
     title: "My Page — Saved for Later, Favorites & In Progress",
     assetUrl: resolveRepoAsset(
       "NavigationBarAssets/MyPagePuzzleButton.png",
       "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/NavigationBarAssets/MyPagePuzzleButton.png"
     ),
-    seamAspect: 4.382,
-    imgWidthPct: 134.39,
-    imgHeightPct: 294.48,
-    imgLeftPct: -17.17,
-    imgTopPct: -97.14,
-    activeGlow: "rgba(251, 191, 36, 0.78)",
+    croppedAspect: 3.5256,
+    leftPadRatio: 0.0769,
+    rightOverhangRatio: 0.0769,
+    legacyScaleX: 129.0,
+    legacyScaleY: 226.2,
+    legacyLeftPct: -16.5,
+    legacyTopPct: -63.1,
+    activeGlow: "rgba(251, 191, 36, 0.82)",
+    fallbackBorder: "border-amber-400/65",
   },
 };
 
@@ -561,27 +596,27 @@ const INDEX_OVERHAUL_STYLES = `
     --idx-text-accent: rgb(103, 232, 249);
   }
 
-  /* Interlocking Puzzle Navigation Bar (8 Individual PNGs Locked Side-by-Side into ONE Seamless Strip) */
+  /* Interlocking Puzzle Navigation Bar — Tightly Cropped PNGs Locked Side-by-Side (Zero Clipping!) */
   .rabtv-puzzle-nav-shell {
-    --puzzle-h: 42px;
+    --puzzle-h: 52px;
     position: relative;
     width: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    padding: 4px 0 6px;
+    gap: 4px;
+    padding: 2px 0 6px;
     background: transparent;
     box-sizing: border-box;
   }
   @media (min-width: 640px) {
     .rabtv-puzzle-nav-shell {
-      --puzzle-h: 44px;
+      --puzzle-h: clamp(40px, 4.7vw, 52px);
     }
   }
-  @media (min-width: 1120px) {
+  @media (min-width: 1024px) {
     .rabtv-puzzle-nav-shell {
-      --puzzle-h: clamp(42px, 3.45vw, 48px);
+      --puzzle-h: clamp(46px, 4.3vw, 58px);
     }
   }
   .rabtv-puzzle-nav-viewport {
@@ -589,9 +624,9 @@ const INDEX_OVERHAUL_STYLES = `
     flex: 1 1 auto;
     min-width: 0;
     overflow-x: auto;
-    overflow-y: visible;
+    overflow-y: hidden;
     -webkit-overflow-scrolling: touch;
-    padding: 12px 10px;
+    padding: 6px 6px 10px;
     box-sizing: border-box;
   }
   .rabtv-puzzle-nav-strip {
@@ -601,25 +636,24 @@ const INDEX_OVERHAUL_STYLES = `
     justify-content: center;
     min-width: 100%;
     gap: 0;
-    isolation: isolate;
   }
   .rabtv-puzzle-piece {
     position: relative;
     flex: 0 0 auto;
     height: var(--puzzle-h);
     width: calc(var(--puzzle-h) * var(--piece-aspect));
+    margin-left: calc(var(--puzzle-h) * -1 * var(--piece-overlap, 0));
     padding: 0;
-    margin: 0;
-    margin-left: -1px;
     border: 0;
     background: transparent;
-    overflow: visible;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
     user-select: none;
     -webkit-tap-highlight-color: transparent;
-    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), filter 180ms ease, opacity 180ms ease;
-    opacity: 0.84;
-    filter: brightness(0.92) saturate(0.95);
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+    opacity: 0.88;
   }
   .rabtv-puzzle-piece:first-child {
     margin-left: 0;
@@ -627,38 +661,67 @@ const INDEX_OVERHAUL_STYLES = `
   .rabtv-puzzle-piece:hover,
   .rabtv-puzzle-piece:focus-visible {
     opacity: 1;
-    filter: brightness(1.12) saturate(1.12) drop-shadow(0 0 10px var(--piece-glow));
+    transform: translateY(-1px) scale(1.02);
     outline: none;
   }
   .rabtv-puzzle-piece--active {
     opacity: 1;
-    transform: translateY(-2px) scale(1.02);
-    filter: brightness(1.18) saturate(1.18) drop-shadow(0 0 14px var(--piece-glow));
+    transform: translateY(-2px) scale(1.03);
   }
   .rabtv-puzzle-piece-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+  .rabtv-puzzle-piece-legacy-wrap {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .rabtv-puzzle-piece-legacy-img {
     position: absolute;
     max-width: none !important;
     max-height: none !important;
     pointer-events: none;
     display: block;
-    user-select: none;
-    -webkit-user-drag: none;
+  }
+  .rabtv-puzzle-fallback-pill {
+    position: absolute;
+    inset: 11% 8%;
+    border-radius: 9999px;
+    background: linear-gradient(135deg, rgba(20, 14, 28, 0.94), rgba(10, 8, 16, 0.96));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 900;
+    color: #ffffff;
+    white-space: nowrap;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.75);
+    pointer-events: none;
   }
   .rabtv-puzzle-active-bar {
     position: absolute;
-    left: 14%;
-    right: 14%;
-    bottom: -6px;
+    left: 16%;
+    right: 22%;
+    bottom: -2px;
     height: 3px;
     border-radius: 9999px;
     background: var(--idx-accent);
     box-shadow: 0 0 10px var(--idx-accent), 0 0 16px var(--piece-glow);
     pointer-events: none;
+    z-index: 35;
   }
   .rabtv-puzzle-page-badge {
     position: absolute;
-    top: -6px;
-    right: 10%;
+    top: -2px;
+    right: 16%;
     z-index: 40;
     border-radius: 9999px;
     padding: 1px 6px;
@@ -666,9 +729,9 @@ const INDEX_OVERHAUL_STYLES = `
     font-weight: 900;
     line-height: 1.3;
     color: #fef08a;
-    background: rgba(8, 6, 14, 0.92);
-    border: 1px solid rgba(251, 191, 36, 0.55);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+    background: rgba(8, 6, 14, 0.94);
+    border: 1px solid rgba(251, 191, 36, 0.6);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
     pointer-events: none;
   }
 
@@ -1169,6 +1232,9 @@ const PuzzleNavBar = memo(function PuzzleNavBar({
   const scrollTimerRef = useRef<number | null>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
+  const [imgStateByTab, setImgStateByTab] = useState<
+    Partial<Record<NavTab, "cropped" | "legacy" | "error">>
+  >({});
 
   const updateScrollCue = useCallback(() => {
     const el = viewportRef.current;
@@ -1255,7 +1321,7 @@ const PuzzleNavBar = memo(function PuzzleNavBar({
           onClick={() => scrollStep(-1)}
           disabled={!canScrollLeft}
           aria-label="Scroll navigation tabs left"
-          className="h-8 w-7 shrink-0 rounded-full bg-black/65 hover:bg-black/90 border border-white/20 text-base font-black text-white flex items-center justify-center cursor-pointer transition active:scale-90 disabled:opacity-20 disabled:cursor-default"
+          className="h-8 w-7 shrink-0 rounded-full bg-black/70 hover:bg-black/95 border border-white/25 text-base font-black text-white flex items-center justify-center cursor-pointer transition active:scale-90 disabled:opacity-20 disabled:cursor-default"
         >
           ‹
         </button>
@@ -1273,10 +1339,16 @@ const PuzzleNavBar = memo(function PuzzleNavBar({
         >
           {tabs.map((tab, idx) => {
             const cfg = PUZZLE_NAV_CONFIG[tab];
+            const prevCfg = idx > 0 ? PUZZLE_NAV_CONFIG[tabs[idx - 1]] : null;
+            const overlapRatio = prevCfg
+              ? Math.max(0, prevCfg.rightOverhangRatio + cfg.leftPadRatio - 0.01)
+              : 0;
             const isActive = tab === activeTab;
             const savedPg = savedPageByTab[tab];
-            // Layer left pieces slightly above right pieces so each right knob slides cleanly
-            // into the next piece's transparent left notch; active piece elevates for crisp glow.
+            const imgState = imgStateByTab[tab];
+            const isImageReady = imgState === "cropped" || imgState === "legacy";
+            // Layer left pieces above right pieces so each right knob snaps cleanly into the
+            // next piece's transparent left notch; active piece sits slightly elevated.
             const zIndex = isActive ? 30 : 20 - idx;
 
             return (
@@ -1294,7 +1366,8 @@ const PuzzleNavBar = memo(function PuzzleNavBar({
                 onKeyDown={(e) => handleKeyDown(e, idx)}
                 style={
                   {
-                    "--piece-aspect": String(cfg.seamAspect),
+                    "--piece-aspect": String(cfg.croppedAspect),
+                    "--piece-overlap": String(overlapRatio),
                     "--piece-glow": cfg.activeGlow,
                     zIndex,
                   } as React.CSSProperties
@@ -1303,20 +1376,59 @@ const PuzzleNavBar = memo(function PuzzleNavBar({
                   isActive ? "rabtv-puzzle-piece--active" : ""
                 }`}
               >
-                <img
-                  src={cfg.assetUrl}
-                  alt={cfg.label}
-                  draggable={false}
-                  loading="eager"
-                  decoding="async"
-                  className="rabtv-puzzle-piece-img"
-                  style={{
-                    width: `${cfg.imgWidthPct}%`,
-                    height: `${cfg.imgHeightPct}%`,
-                    left: `${cfg.imgLeftPct}%`,
-                    top: `${cfg.imgTopPct}%`,
-                  }}
-                />
+                {/* Instant fallback pill visible while image loads or if image is missing — NEVER blank! */}
+                {!isImageReady && (
+                  <span
+                    className={`rabtv-puzzle-fallback-pill border ${cfg.fallbackBorder}`}
+                    aria-hidden="true"
+                  >
+                    <span>{cfg.icon}</span>
+                    <span>{cfg.label}</span>
+                  </span>
+                )}
+
+                {imgState === "legacy" ? (
+                  <span className="rabtv-puzzle-piece-legacy-wrap">
+                    <img
+                      src={cfg.assetUrl}
+                      alt={cfg.label}
+                      draggable={false}
+                      loading="eager"
+                      className="rabtv-puzzle-piece-legacy-img"
+                      style={{
+                        width: `${cfg.legacyScaleX}%`,
+                        height: `${cfg.legacyScaleY}%`,
+                        left: `${cfg.legacyLeftPct}%`,
+                        top: `${cfg.legacyTopPct}%`,
+                      }}
+                    />
+                  </span>
+                ) : imgState !== "error" ? (
+                  <img
+                    src={cfg.assetUrl}
+                    alt={cfg.label}
+                    draggable={false}
+                    loading="eager"
+                    onLoad={(e) => {
+                      const imgEl = e.currentTarget;
+                      const isLegacy4k =
+                        imgEl.naturalHeight >= 600 &&
+                        Math.abs(imgEl.naturalWidth / Math.max(1, imgEl.naturalHeight) - 2) < 0.15;
+                      const mode: "cropped" | "legacy" = isLegacy4k ? "legacy" : "cropped";
+                      setImgStateByTab((prev) =>
+                        prev[tab] === mode ? prev : { ...prev, [tab]: mode }
+                      );
+                    }}
+                    onError={() => {
+                      setImgStateByTab((prev) =>
+                        prev[tab] === "error" ? prev : { ...prev, [tab]: "error" }
+                      );
+                    }}
+                    style={{ opacity: isImageReady ? 1 : 0 }}
+                    className="rabtv-puzzle-piece-img"
+                  />
+                ) : null}
+
                 {savedPg && savedPg > 1 && !isActive && (
                   <span className="rabtv-puzzle-page-badge" aria-hidden="true">
                     P{savedPg}
@@ -1337,7 +1449,7 @@ const PuzzleNavBar = memo(function PuzzleNavBar({
           onClick={() => scrollStep(1)}
           disabled={!canScrollRight}
           aria-label="Scroll navigation tabs right"
-          className="h-8 w-7 shrink-0 rounded-full bg-black/65 hover:bg-black/90 border border-white/20 text-base font-black text-white flex items-center justify-center cursor-pointer transition active:scale-90 disabled:opacity-20 disabled:cursor-default"
+          className="h-8 w-7 shrink-0 rounded-full bg-black/70 hover:bg-black/95 border border-white/25 text-base font-black text-white flex items-center justify-center cursor-pointer transition active:scale-90 disabled:opacity-20 disabled:cursor-default"
         >
           ›
         </button>
@@ -1864,8 +1976,8 @@ interface QuickPreviewDetails {
   overview: string;
 }
 
-const INDEX_VIEW_STATE_KEY = "rabtv_index_view_state_v2";
-const LEGACY_INDEX_VIEW_STATE_KEY = "rabtv_index_view_state_v1";
+// Uses sessionStorage + "cache" in key name so Cloud Sync NEVER overwrites live tab/provider state!
+const INDEX_VIEW_STATE_KEY = "rabtv_cache_index_view_state_v3";
 
 interface PerTabViewState {
   selectedGenre: string;
@@ -1883,16 +1995,10 @@ interface SavedIndexViewStateV2 {
 }
 
 function getDefaultPerTabState(): PerTabViewState {
-  const savedProvider =
-    typeof window !== "undefined"
-      ? localStorage.getItem("rabtv_provider_filter") || "All (Default)"
-      : "All (Default)";
   return {
     selectedGenre: "Trending",
     moodPreset: "none",
-    providerFilter: (providerCategories as readonly string[]).includes(savedProvider)
-      ? savedProvider
-      : "All (Default)",
+    providerFilter: "All (Default)",
     catalogSort: "featured",
     quickFilter: "",
     myListSubTab: "all",
@@ -1942,9 +2048,7 @@ function readSavedIndexViewState(): SavedIndexViewStateV2 {
     return { activeTab: "Home", tabs: {} };
   }
   try {
-    const raw =
-      sessionStorage.getItem(INDEX_VIEW_STATE_KEY) ||
-      localStorage.getItem(INDEX_VIEW_STATE_KEY);
+    const raw = sessionStorage.getItem(INDEX_VIEW_STATE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedIndexViewStateV2>;
       if (parsed && typeof parsed === "object") {
@@ -1961,21 +2065,6 @@ function readSavedIndexViewState(): SavedIndexViewStateV2 {
         };
       }
     }
-    // Seamless migration from v1 sessionStorage
-    const legacyRaw = sessionStorage.getItem(LEGACY_INDEX_VIEW_STATE_KEY);
-    if (legacyRaw) {
-      const leg = JSON.parse(legacyRaw);
-      if (leg && typeof leg === "object") {
-        const tab =
-          leg.activeTab && navTabs.includes(leg.activeTab as NavTab)
-            ? (leg.activeTab as NavTab)
-            : "Home";
-        return {
-          activeTab: tab,
-          tabs: { [tab]: normalizePerTabState(leg) },
-        };
-      }
-    }
   } catch {
     // ignore storage errors
   }
@@ -1984,14 +2073,8 @@ function readSavedIndexViewState(): SavedIndexViewStateV2 {
 
 function writeSavedIndexViewState(state: SavedIndexViewStateV2): void {
   if (typeof window === "undefined") return;
-  const serialized = JSON.stringify(state);
   try {
-    sessionStorage.setItem(INDEX_VIEW_STATE_KEY, serialized);
-  } catch {
-    // ignore
-  }
-  try {
-    localStorage.setItem(INDEX_VIEW_STATE_KEY, serialized);
+    sessionStorage.setItem(INDEX_VIEW_STATE_KEY, JSON.stringify(state));
   } catch {
     // ignore
   }
@@ -2134,18 +2217,23 @@ function Home() {
     ]
   );
 
-  // Respect explicit URL ?tab=... changes cleanly without losing per-tab memory
+  const lastSyncedSearchTabRef = useRef<string | undefined>(search.tab);
+  const switchTabRef = useRef(switchToTabPreservingState);
+  switchTabRef.current = switchToTabPreservingState;
+
+  // Respect explicit URL ?tab=... changes ONLY when the URL query itself actually changes
+  // (NEVER when activeTab changes from user clicks, so you are never trapped on startup tab!)
   useEffect(() => {
+    if (!search.tab || search.tab === lastSyncedSearchTabRef.current) return;
+    lastSyncedSearchTabRef.current = search.tab;
     if (
-      search.tab &&
       navTabs.includes(search.tab as NavTab) &&
       search.tab !== "Live TV & Sports" &&
-      search.tab !== "Movie Club" &&
-      search.tab !== activeTab
+      search.tab !== "Movie Club"
     ) {
-      switchToTabPreservingState(search.tab as NavTab);
+      switchTabRef.current(search.tab as NavTab);
     }
-  }, [search.tab, activeTab, switchToTabPreservingState]);
+  }, [search.tab]);
 
   const handleTabSelect = (tab: NavTab) => {
     tapClick();
@@ -2157,7 +2245,12 @@ function Home() {
       navigate({ to: "/community" as any });
       return;
     }
+    lastSyncedSearchTabRef.current = tab;
     switchToTabPreservingState(tab);
+    // Clear any stale ?tab=... query param from startup routing so it can never pull you back
+    if (search.tab) {
+      navigate({ to: "/", search: {}, replace: true });
+    }
   };
 
   const handleGenreSelect = (genre: string) => {
@@ -2183,9 +2276,6 @@ function Home() {
     if (provider !== providerFilter) {
       setProviderFilter(provider);
       setPage(1);
-    }
-    if (typeof window !== "undefined") {
-      localStorage.setItem("rabtv_provider_filter", provider);
     }
   };
 
@@ -4332,7 +4422,7 @@ function Home() {
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveTab("My List");
+                    switchToTabPreservingState("My List");
                     setMyListSubTab("in_progress");
                   }}
                   className="relative z-10 rounded-full bg-black/75 border border-white/20 px-3 py-1 text-[11px] font-extrabold text-white hover:bg-white/15 cursor-pointer shrink-0"
