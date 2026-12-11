@@ -22,7 +22,7 @@
  *          • Browser Keyboard & Gamepad Shortcuts Cheat Sheet + 1-Tap Share
  */
 
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import {
   isWebAuthEnforced,
   getCurrentWebSession,
@@ -46,10 +46,36 @@ import {
 } from "@/lib/updater";
 import {
   type AppTheme,
+  type CardSize,
+  type StreamQuality,
   getSavedTheme,
   saveTheme,
+  getSavedCardSize,
+  saveCardSize,
+  getSavedStreamQuality,
+  saveStreamQuality,
+  getHelpfulMouse,
+  setHelpfulMouse,
+  getRamMode,
+  setRamMode,
+  getLargeButtons,
+  setLargeButtons,
+  getAutoPlayNext,
+  setAutoPlayNext,
+  saveAgeLockPinSecure,
+  isValidAgeLockPin,
+  applyAllSettingsToDocument,
 } from "@/lib/settings";
 import { triggerOpenTrialUpgradeChat } from "@/lib/activation-chat";
+import { bgAudio } from "@/lib/background-audio";
+import { getDefaultHeartbeatStationUrl } from "@/components/sidebar";
+import { RegistrationProfileSetup } from "@/components/RegistrationProfileSetup";
+import {
+  EMPTY_ONBOARDING_TASTE_DRAFT,
+  validateOnboardingRegistration,
+  applyOnboardingProfileAndTaste,
+  type OnboardingTasteDraft,
+} from "@/lib/onboarding-taste";
 
 const RABBIT_LOGO_URL =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/homelogo.png";
@@ -64,6 +90,25 @@ const THEME_SWATCHES: { id: AppTheme; label: string; dot: string; glow: string }
   { id: "amber", label: "Amber", dot: "bg-amber-400", glow: "rgba(245,158,11,0.28)" },
   { id: "cyan", label: "Cyan", dot: "bg-cyan-400", glow: "rgba(6,182,212,0.28)" },
 ];
+
+const SUPPORT_PHONE_RAW = "17058093865";
+const SUPPORT_PHONE_DISPLAY = "(705) 809-3865";
+
+const WEB_THEME_PRIMARY_BG: Record<AppTheme, string> = {
+  violet: "bg-gradient-to-r from-violet-600 via-purple-600 to-indigo-600 text-white shadow-lg shadow-violet-600/30",
+  red: "bg-gradient-to-r from-red-600 via-rose-600 to-orange-600 text-white shadow-lg shadow-red-600/30",
+  midnight: "bg-gradient-to-r from-blue-600 via-cyan-600 to-sky-600 text-white shadow-lg shadow-blue-600/30",
+  emerald: "bg-gradient-to-r from-emerald-600 via-teal-600 to-green-600 text-white shadow-lg shadow-emerald-600/30",
+  amber: "bg-gradient-to-r from-amber-500 via-amber-600 to-yellow-600 text-white shadow-lg shadow-amber-600/30",
+  cyan: "bg-gradient-to-r from-cyan-600 via-teal-600 to-blue-600 text-white shadow-lg shadow-cyan-600/30",
+};
+
+interface WebRadioPreset {
+  id: string;
+  label: string;
+  vibe: string;
+  url: string;
+}
 
 type GateMode = "login" | "trial" | "register";
 
@@ -250,6 +295,60 @@ export function WebAuthGate({
 
   // Live theme customization right on the web gate & dock
   const [activeTheme, setActiveTheme] = useState<AppTheme>(() => getSavedTheme());
+
+  // Full Registration & Setup Parity with ActivationModal (Mascot, Age-Gated Movie Club/Messenger Name,
+  // Optional Movies/TV/Sports Taste Seeder, 4-6 Digit Age-Lock PIN, Grid/Quality/Radio/Hardware Prefs)
+  const [ageInputValue, setAgeInputValue] = useState<string>("");
+  const [selectedMascot, setSelectedMascot] = useState<string>("");
+  const [clubHandleInput, setClubHandleInput] = useState<string>("");
+  const [onboardingTaste, setOnboardingTaste] = useState<OnboardingTasteDraft>(
+    EMPTY_ONBOARDING_TASTE_DRAFT
+  );
+  const [mascotErrorMsg, setMascotErrorMsg] = useState<string | null>(null);
+  const [handleErrorMsg, setHandleErrorMsg] = useState<string | null>(null);
+  const [ageLockInput, setAgeLockInput] = useState<string>("");
+  const [showPinDigits, setShowPinDigits] = useState<boolean>(false);
+  const [ageLockErrorMsg, setAgeLockErrorMsg] = useState<string | null>(null);
+  const [setupExpanded, setSetupExpanded] = useState<boolean>(false);
+  const [selectedCardSize, setSelectedCardSize] = useState<CardSize>(() =>
+    getSavedCardSize()
+  );
+  const [selectedQuality, setSelectedQuality] = useState<StreamQuality>(() =>
+    getSavedStreamQuality()
+  );
+  const [ramModeLocal, setRamModeLocal] = useState<"low" | "high">(() =>
+    getRamMode() === "low" ? "low" : "high"
+  );
+  const [helpfulMouseLocal, setHelpfulMouseLocal] = useState<boolean>(() =>
+    getHelpfulMouse()
+  );
+  const [largeButtonsLocal, setLargeButtonsLocal] = useState<boolean>(() =>
+    getLargeButtons()
+  );
+  const [autoPlayLocal, setAutoPlayLocal] = useState<boolean>(() =>
+    getAutoPlayNext()
+  );
+  const radioPresets = useMemo<WebRadioPreset[]>(() => {
+    const defaultHeartbeat =
+      getDefaultHeartbeatStationUrl() ||
+      "https://stream.zeno.fm/0r0xa792kwzuv";
+    return [
+      { id: "heartbeat", label: "💓 Heartbeat 2000s", vibe: "Default Lobby", url: defaultHeartbeat },
+      { id: "hiphop", label: "🎤 Hip-Hop & R&B", vibe: "Urban Beats", url: "https://streams.ilovemusic.de/iloveradio3.mp3" },
+      { id: "edm", label: "⚡ House & EDM", vibe: "Club Energy", url: "https://streams.ilovemusic.de/iloveradio2.mp3" },
+      { id: "rock", label: "🎸 Classic Rock", vibe: "Anthems", url: "https://ice1.somafm.com/metal-128-mp3" },
+      { id: "lofi", label: "🌙 Chill Lo-Fi", vibe: "Late Night", url: "https://ice1.somafm.com/groovesalad-128-mp3" },
+      { id: "off", label: "🔇 Radio Off", vibe: "Silent Lobby", url: "" },
+    ];
+  }, []);
+  const [selectedRadioId, setSelectedRadioId] = useState<string>(() => {
+    if (typeof window === "undefined") return "heartbeat";
+    return localStorage.getItem("rabtv_bg_music_state") === "paused"
+      ? "off"
+      : "heartbeat";
+  });
+  const [isPreviewingRadio, setIsPreviewingRadio] = useState<boolean>(false);
+  const [supportCopyFeedback, setSupportCopyFeedback] = useState<string | null>(null);
 
   // Live Latest Android APK release metadata (resolved dynamically from GitHub Releases)
   const [apkInfo, setApkInfo] = useState<LatestApkDownloadInfo>({
@@ -560,6 +659,50 @@ export function WebAuthGate({
       flashDockToast(`Link: ${shareUrl}`);
     }
   }, [flashDockToast]);
+
+  useEffect(() => {
+    if ((verified || mode === "login") && isPreviewingRadio) {
+      bgAudio.pause();
+      setIsPreviewingRadio(false);
+    }
+  }, [verified, mode, isPreviewingRadio]);
+
+  const handleRadioSelect = useCallback(
+    (preset: WebRadioPreset) => {
+      setSelectedRadioId(preset.id);
+      if (typeof window === "undefined") return;
+      if (!preset.url) {
+        localStorage.setItem("rabtv_bg_music_state", "paused");
+        bgAudio.pause();
+        setIsPreviewingRadio(false);
+      } else {
+        localStorage.setItem("rabtv_radio_url", preset.url);
+        localStorage.setItem("rabtv_bg_music_state", "playing");
+        bgAudio.setStation(preset.url);
+        if (isPreviewingRadio) {
+          bgAudio.play();
+        }
+      }
+    },
+    [isPreviewingRadio]
+  );
+
+  const handleToggleRadioPreview = useCallback(() => {
+    const active = radioPresets.find((r) => r.id === selectedRadioId);
+    if (!active || !active.url) {
+      bgAudio.pause();
+      setIsPreviewingRadio(false);
+      return;
+    }
+    if (isPreviewingRadio) {
+      bgAudio.pause();
+      setIsPreviewingRadio(false);
+    } else {
+      bgAudio.setStation(active.url);
+      bgAudio.play();
+      setIsPreviewingRadio(true);
+    }
+  }, [radioPresets, selectedRadioId, isPreviewingRadio]);
 
   const handleThemePick = useCallback(
     (nextTheme: AppTheme) => {
@@ -1022,22 +1165,18 @@ export function WebAuthGate({
     setErrorCode(null);
     setSuggestSignInUser(null);
     setSuggestedUsernames([]);
+    setMascotErrorMsg(null);
+    setHandleErrorMsg(null);
+    setAgeLockErrorMsg(null);
 
     const username = (userRef.current?.value || "").trim();
     const password = passRef.current?.value || "";
     const activationKey = (keyRef.current?.value || "").trim();
-    const rawAgeStr = (ageRef.current?.value || "").trim();
+    const rawAgeStr = (ageInputValue || ageRef.current?.value || "").trim();
     const parsedAge = rawAgeStr ? parseInt(rawAgeStr, 10) : NaN;
 
     if (username.length < 3) {
       setErrorMsg("Enter a username (at least 3 characters).");
-      return;
-    }
-
-    if ((mode === "register" || mode === "trial") && !pwStrength.meetsMinimum) {
-      setErrorMsg(
-        "Password must be at least 10 characters with uppercase, lowercase, and a number or symbol."
-      );
       return;
     }
 
@@ -1050,7 +1189,39 @@ export function WebAuthGate({
       (mode === "register" || mode === "trial") &&
       (!Number.isFinite(parsedAge) || parsedAge < 1 || parsedAge > 120)
     ) {
-      setErrorMsg("Please enter a valid age (1–120) for content ratings & 16+ Community Chat.");
+      setErrorMsg("Please enter a valid age (1–120) for content ratings, 13+ Movie Club & 16+ Messenger.");
+      return;
+    }
+
+    if (mode === "register" || mode === "trial") {
+      const onboardingCheck = validateOnboardingRegistration({
+        age: parsedAge,
+        selectedMascot,
+        clubHandle: clubHandleInput,
+      });
+      if (!onboardingCheck.ok) {
+        setMascotErrorMsg(onboardingCheck.mascotError || null);
+        setHandleErrorMsg(onboardingCheck.handleError || null);
+        setErrorMsg(
+          onboardingCheck.mascotError ||
+            onboardingCheck.handleError ||
+            "Please complete your account mascot and profile name."
+        );
+        return;
+      }
+
+      if (!isValidAgeLockPin(ageLockInput.trim())) {
+        const pinErr = "Please enter a 4 to 6 digit numeric Age-Lock PIN (numbers only).";
+        setAgeLockErrorMsg(pinErr);
+        setErrorMsg(pinErr);
+        return;
+      }
+    }
+
+    if ((mode === "register" || mode === "trial") && !pwStrength.meetsMinimum) {
+      setErrorMsg(
+        "Password must be at least 10 characters with uppercase, lowercase, and a number or symbol."
+      );
       return;
     }
 
@@ -1096,9 +1267,44 @@ export function WebAuthGate({
         return;
       }
 
+      if (mode === "trial" || mode === "register") {
+        // Apply all setup preferences (matching ActivationModal) + required mascot + Movie Club/Messenger handle + optional taste seeder
+        await saveAgeLockPinSecure(ageLockInput.trim());
+        saveCardSize(selectedCardSize);
+        saveStreamQuality(selectedQuality);
+        saveTheme(activeTheme);
+        setHelpfulMouse(helpfulMouseLocal);
+        setRamMode(ramModeLocal);
+        setLargeButtons(largeButtonsLocal);
+        setAutoPlayNext(autoPlayLocal);
+
+        const chosenRadio = radioPresets.find((r) => r.id === selectedRadioId);
+        if (chosenRadio) {
+          if (!chosenRadio.url) {
+            localStorage.setItem("rabtv_bg_music_state", "paused");
+            bgAudio.pause();
+          } else {
+            localStorage.setItem("rabtv_radio_url", chosenRadio.url);
+            localStorage.setItem("rabtv_bg_music_state", "playing");
+            bgAudio.setStation(chosenRadio.url);
+          }
+        }
+        setIsPreviewingRadio(false);
+
+        applyOnboardingProfileAndTaste({
+          age: parsedAge,
+          selectedMascot,
+          clubHandle: clubHandleInput,
+          taste: onboardingTaste,
+        });
+        applyAllSettingsToDocument();
+        window.dispatchEvent(new Event("rabtv_settings_updated"));
+      }
+
       if (passRef.current) passRef.current.value = "";
       if (keyRef.current) keyRef.current.value = "";
       setPwPreview("");
+      setAgeLockInput("");
       if (mode === "trial" && res.trialCode) {
         setNewlyCreatedTrialCode(res.trialCode);
       }
@@ -1199,7 +1405,7 @@ export function WebAuthGate({
         backgroundImage: `radial-gradient(circle at 18% 12%, ${currentGlow}, transparent 48%), radial-gradient(circle at 82% 88%, rgba(6,182,212,0.22), transparent 48%)`,
       }}
     >
-      <div className="w-full max-w-lg rounded-3xl border border-white/15 bg-zinc-950/94 p-4 sm:p-6 shadow-[0_24px_80px_rgba(0,0,0,0.95)] space-y-4 my-auto">
+      <div className={`w-full ${mode === "login" ? "max-w-lg" : "max-w-2xl"} rounded-3xl border border-white/15 bg-zinc-950/94 p-4 sm:p-6 shadow-[0_24px_80px_rgba(0,0,0,0.95)] space-y-4 my-auto transition-all duration-200`}>
         {/* Top Row: Brand Logo + Live 6-Color Theme Swatches */}
         <div className="flex flex-col items-center text-center space-y-2">
           <div className="w-full flex items-center justify-between gap-2">
@@ -1628,12 +1834,16 @@ export function WebAuthGate({
                     </label>
                     <input
                       ref={ageRef}
-                      type="number"
-                      min={1}
-                      max={120}
+                      type="text"
                       inputMode="numeric"
+                      dir="ltr"
+                      maxLength={3}
+                      value={ageInputValue}
+                      onChange={(e) =>
+                        setAgeInputValue(e.target.value.replace(/\D/g, "").slice(0, 3))
+                      }
                       placeholder="e.g. 25"
-                      className="w-full h-11 rounded-xl border border-white/20 bg-black/80 px-3.5 text-base font-bold text-white placeholder-zinc-500 focus:outline-none"
+                      className="w-full h-11 rounded-xl border border-white/20 bg-black/80 px-3.5 text-center text-base font-bold text-white placeholder-zinc-500 focus:outline-none"
                     />
                   </div>
                 </div>
@@ -1694,6 +1904,385 @@ export function WebAuthGate({
                   </div>
                 )}
               </div>
+
+              {(mode === "register" || mode === "trial") && (
+                <>
+                  {/* Required Mascot Picker (No Default), Age-Gated 13+ Movie Club / 16+ Messenger Name & Optional Taste Seeder */}
+                  <RegistrationProfileSetup
+                    age={ageInputValue.trim() ? parseInt(ageInputValue.trim(), 10) : null}
+                    selectedMascot={selectedMascot}
+                    onSelectMascot={(id) => {
+                      setSelectedMascot(id);
+                      if (mascotErrorMsg) setMascotErrorMsg(null);
+                    }}
+                    mascotError={mascotErrorMsg}
+                    clubHandle={clubHandleInput}
+                    onClubHandleChange={(val) => {
+                      setClubHandleInput(val);
+                      if (handleErrorMsg) setHandleErrorMsg(null);
+                    }}
+                    handleError={handleErrorMsg}
+                    taste={onboardingTaste}
+                    onTasteChange={setOnboardingTaste}
+                    appTheme={activeTheme}
+                    inputClass="border-white/20 bg-black/80 text-white placeholder-zinc-500 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/50"
+                    labelAccentClass="text-cyan-300"
+                    sectionBorderClass="border-white/10"
+                    secondaryBtnClass="bg-white/10 hover:bg-white/20 border-white/20 text-zinc-100"
+                    activeBtnBgClass={WEB_THEME_PRIMARY_BG[activeTheme]}
+                  />
+
+                  {/* Mandatory 4–6 Digit Age-Lock PIN (Matches ActivationModal) */}
+                  <div className="space-y-1.5 border-t border-white/10 pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-200 truncate">
+                        Age-Lock PIN (4–6 Digits) <span className="text-red-400">*</span>
+                      </label>
+                      <span
+                        className={`whitespace-nowrap shrink-0 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                          isValidAgeLockPin(ageLockInput)
+                            ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300"
+                            : "bg-white/10 border-white/20 text-zinc-300"
+                        }`}
+                      >
+                        {ageLockInput.length}/6 • Parental Lock
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type={showPinDigits ? "text" : "password"}
+                        inputMode="numeric"
+                        dir="ltr"
+                        autoComplete="new-password"
+                        maxLength={6}
+                        value={ageLockInput}
+                        onChange={(e) => {
+                          setAgeLockInput(e.target.value.replace(/\D/g, "").slice(0, 6));
+                          if (ageLockErrorMsg) setAgeLockErrorMsg(null);
+                        }}
+                        placeholder="4–6 digit PIN"
+                        className="flex-1 min-w-0 h-11 rounded-xl border border-white/20 bg-black/80 px-3.5 text-center text-base font-black tracking-[0.28em] text-white placeholder-zinc-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPinDigits((p) => !p)}
+                        className="h-11 px-3 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-xs font-extrabold text-white cursor-pointer shrink-0"
+                      >
+                        {showPinDigits ? "Hide" : "Show"}
+                      </button>
+                    </div>
+                    {ageLockErrorMsg && (
+                      <p className="text-[11px] font-bold text-red-400">{ageLockErrorMsg}</p>
+                    )}
+                  </div>
+
+                  {/* Full Console, Poster Grid, Quality, Lobby Radio & Hardware Preferences (Parity with ActivationModal) */}
+                  <div className="space-y-2 border-t border-white/10 pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-200">
+                          ⚙️ App Theme, Quality, Radio &amp; Device Setup
+                        </p>
+                        <p className="text-[10px] text-zinc-400">
+                          {activeTheme.toUpperCase()} • {selectedCardSize} grid • {selectedQuality} •{" "}
+                          {radioPresets.find((r) => r.id === selectedRadioId)?.label || "Radio"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSetupExpanded((v) => !v)}
+                        className="shrink-0 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 px-3 py-1.5 text-[11px] font-extrabold text-white cursor-pointer"
+                      >
+                        {setupExpanded ? "▲ Hide Setup" : "🎛️ Customize"}
+                      </button>
+                    </div>
+
+                    {setupExpanded && (
+                      <div className="rounded-2xl border border-white/15 bg-black/65 p-3 space-y-3">
+                        {/* Neon App Theme */}
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-300">
+                            🎨 Console Neon Theme:
+                          </p>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {THEME_SWATCHES.map((sw) => (
+                              <button
+                                key={sw.id}
+                                type="button"
+                                onClick={() => handleThemePick(sw.id)}
+                                className={`rounded-xl border py-2 px-2 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                                  activeTheme === sw.id
+                                    ? `${WEB_THEME_PRIMARY_BG[sw.id]} border-white/60`
+                                    : "border-white/10 bg-black/70 text-zinc-300 hover:bg-white/10"
+                                }`}
+                              >
+                                <span className={`h-2.5 w-2.5 rounded-full ${sw.dot}`} />
+                                <span>{sw.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Poster Grid Size & Stream Quality */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-300">
+                              🖼️ Poster Grid Size:
+                            </p>
+                            <div className="grid grid-cols-3 gap-1.5">
+                              {(
+                                [
+                                  { id: "small", title: "Small", sub: "TV Grid" },
+                                  { id: "medium", title: "Medium", sub: "Balanced" },
+                                  { id: "large", title: "Large", sub: "Cinema" },
+                                ] as { id: CardSize; title: string; sub: string }[]
+                              ).map((sz) => (
+                                <button
+                                  key={sz.id}
+                                  type="button"
+                                  onClick={() => setSelectedCardSize(sz.id)}
+                                  className={`rounded-xl border py-2 px-1 text-center cursor-pointer transition ${
+                                    selectedCardSize === sz.id
+                                      ? `${WEB_THEME_PRIMARY_BG[activeTheme]} border-white/60`
+                                      : "border-white/10 bg-black/70 text-zinc-300 hover:bg-white/10"
+                                  }`}
+                                >
+                                  <span className="block text-xs font-extrabold">{sz.title}</span>
+                                  <span className="block text-[9px] opacity-80">{sz.sub}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-300">
+                              📺 Preferred Quality:
+                            </p>
+                            <div className="grid grid-cols-4 gap-1.5">
+                              {(["auto", "480p", "720p", "1080p"] as StreamQuality[]).map((q) => (
+                                <button
+                                  key={q}
+                                  type="button"
+                                  onClick={() => setSelectedQuality(q)}
+                                  className={`rounded-xl border py-2.5 px-1 text-xs font-extrabold uppercase text-center cursor-pointer transition ${
+                                    selectedQuality === q
+                                      ? `${WEB_THEME_PRIMARY_BG[activeTheme]} border-white/60`
+                                      : "border-white/10 bg-black/70 text-zinc-300 hover:bg-white/10"
+                                  }`}
+                                >
+                                  {q}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Lobby Background Radio Station Picker */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-300">
+                              📻 Lobby Background Radio:
+                            </p>
+                            {selectedRadioId !== "off" && (
+                              <button
+                                type="button"
+                                onClick={handleToggleRadioPreview}
+                                className="rounded-full border border-white/20 bg-white/10 hover:bg-white/20 px-2.5 py-0.5 text-[10px] font-extrabold text-cyan-200 cursor-pointer"
+                              >
+                                {isPreviewingRadio ? "⏹ Stop Preview" : "▶ Preview"}
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                            {radioPresets.map((station) => (
+                              <button
+                                key={station.id}
+                                type="button"
+                                onClick={() => handleRadioSelect(station)}
+                                className={`rounded-xl border py-2 px-2 text-left cursor-pointer transition ${
+                                  selectedRadioId === station.id
+                                    ? `${WEB_THEME_PRIMARY_BG[activeTheme]} border-white/60`
+                                    : "border-white/10 bg-black/70 text-zinc-300 hover:bg-white/10"
+                                }`}
+                              >
+                                <span className="block text-[11px] font-extrabold truncate">
+                                  {station.label}
+                                </span>
+                                <span className="block text-[9px] opacity-80 truncate">
+                                  {station.vibe}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Hardware, Remote & Playback Toggles */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={ramModeLocal === "low"}
+                            onClick={() =>
+                              setRamModeLocal((prev) => (prev === "low" ? "high" : "low"))
+                            }
+                            className="flex items-center justify-between gap-2 rounded-xl bg-black/75 border border-white/15 px-3 py-2 text-left cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <span className="block text-[11px] font-extrabold text-cyan-300">
+                                📟 Low RAM Mode
+                              </span>
+                              <span className="block text-[9.5px] text-zinc-400">
+                                Lighter effects for older devices
+                              </span>
+                            </div>
+                            <span
+                              className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
+                                ramModeLocal === "low" ? "bg-emerald-600" : "bg-zinc-700"
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                  ramModeLocal === "low" ? "translate-x-5" : "translate-x-1"
+                                }`}
+                              />
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={helpfulMouseLocal}
+                            onClick={() => setHelpfulMouseLocal((v) => !v)}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-black/75 border border-white/15 px-3 py-2 text-left cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <span className="block text-[11px] font-extrabold text-zinc-100">
+                                🖱️ XL Mouse Pointer
+                              </span>
+                              <span className="block text-[9.5px] text-zinc-400">
+                                3× larger cursor for TVs/projectors
+                              </span>
+                            </div>
+                            <span
+                              className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
+                                helpfulMouseLocal ? "bg-cyan-600" : "bg-zinc-700"
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                  helpfulMouseLocal ? "translate-x-5" : "translate-x-1"
+                                }`}
+                              />
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={largeButtonsLocal}
+                            onClick={() => setLargeButtonsLocal((v) => !v)}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-black/75 border border-white/15 px-3 py-2 text-left cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <span className="block text-[11px] font-extrabold text-zinc-100">
+                                🛋️ Large TV Buttons
+                              </span>
+                              <span className="block text-[9.5px] text-zinc-400">
+                                Bigger touch &amp; remote targets
+                              </span>
+                            </div>
+                            <span
+                              className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
+                                largeButtonsLocal ? "bg-cyan-600" : "bg-zinc-700"
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                  largeButtonsLocal ? "translate-x-5" : "translate-x-1"
+                                }`}
+                              />
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={autoPlayLocal}
+                            onClick={() => setAutoPlayLocal((v) => !v)}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-black/75 border border-white/15 px-3 py-2 text-left cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <span className="block text-[11px] font-extrabold text-zinc-100">
+                                ⏭️ Auto-Play Next Ep
+                              </span>
+                              <span className="block text-[9.5px] text-zinc-400">
+                                Binge series seamlessly
+                              </span>
+                            </div>
+                            <span
+                              className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
+                                autoPlayLocal ? "bg-cyan-600" : "bg-zinc-700"
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                  autoPlayLocal ? "translate-x-5" : "translate-x-1"
+                                }`}
+                              />
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Need an Activation Code? Direct Contact Bar (Matches ActivationModal) */}
+                  {mode === "register" && (
+                    <div className="rounded-2xl border border-white/12 bg-black/65 p-2.5 space-y-2">
+                      <p className="text-[11px] font-extrabold text-zinc-200">
+                        Need an activation code? Contact Rabbit directly:
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                        <a
+                          href={`https://api.whatsapp.com/send?phone=${SUPPORT_PHONE_RAW}&text=${encodeURIComponent(
+                            `Hi Rabbit, requesting a RABBiT TV activation key. Username: ${(userRef.current?.value || "").trim() || "[My Username]"}, Age: ${ageInputValue.trim() || "[My Age]"}`
+                          )}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded-xl bg-emerald-600/85 hover:bg-emerald-500 py-2 px-2 text-center text-[11px] font-extrabold text-white transition"
+                        >
+                          💬 WhatsApp Rabbit
+                        </a>
+                        <a
+                          href={`sms:+${SUPPORT_PHONE_RAW}?body=${encodeURIComponent(
+                            `Hi Rabbit, requesting a RABBiT TV activation key. Username: ${(userRef.current?.value || "").trim() || "[My Username]"}, Age: ${ageInputValue.trim() || "[My Age]"}`
+                          )}`}
+                          className="rounded-xl bg-cyan-700/85 hover:bg-cyan-600 py-2 px-2 text-center text-[11px] font-extrabold text-white transition"
+                        >
+                          📱 Text {SUPPORT_PHONE_DISPLAY}
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            try {
+                              void navigator.clipboard?.writeText(
+                                `Rabbit Support: ${SUPPORT_PHONE_DISPLAY}`
+                              );
+                              setSupportCopyFeedback("✓ Copied Number!");
+                            } catch {
+                              setSupportCopyFeedback(SUPPORT_PHONE_DISPLAY);
+                            }
+                            window.setTimeout(() => setSupportCopyFeedback(null), 2500);
+                          }}
+                          className="rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 py-2 px-2 text-[11px] font-extrabold text-white cursor-pointer"
+                        >
+                          {supportCopyFeedback || "📋 Copy # (TVs)"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
 
               <button
                 type="submit"
