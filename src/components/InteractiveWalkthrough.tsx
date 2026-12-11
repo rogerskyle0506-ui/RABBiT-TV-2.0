@@ -7,24 +7,39 @@ import React, {
   useMemo,
 } from "react";
 import { createPortal } from "react-dom";
+import { resolveRepoAsset } from "@/lib/assets";
 
 // =============================================================================
-// COMMITTED WALKTHROUGH GRAPHIC UI ASSETS (7 FILES)
+// COMMITTED WALKTHROUGH GRAPHIC UI ASSETS (7 FILES — PHYSICALLY BUNDLED IN APK)
 // =============================================================================
-const IMG_WT_WELCOME_BANNER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-welcome-banner.jpg";
-const IMG_WT_CARD_FRAME =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-card-frame.jpg";
-const IMG_WT_HINT_CARD =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-hint-card.jpg";
-const IMG_WT_BTN_PRIMARY =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-btn-primary.jpg";
-const IMG_WT_BTN_IDLE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-btn-idle.jpg";
-const IMG_WT_CHAPTER_ACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-chapter-active.jpg";
-const IMG_WT_PROGRESS_TRACK =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-progress-track.jpg";
+const IMG_WT_WELCOME_BANNER = resolveRepoAsset(
+  "rabbit-tv-tour-welcome-banner.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-welcome-banner.jpg"
+);
+const IMG_WT_CARD_FRAME = resolveRepoAsset(
+  "rabbit-tv-tour-card-frame.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-card-frame.jpg"
+);
+const IMG_WT_HINT_CARD = resolveRepoAsset(
+  "rabbit-tv-tour-hint-card.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-hint-card.jpg"
+);
+const IMG_WT_BTN_PRIMARY = resolveRepoAsset(
+  "rabbit-tv-tour-btn-primary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-btn-primary.jpg"
+);
+const IMG_WT_BTN_IDLE = resolveRepoAsset(
+  "rabbit-tv-tour-btn-idle.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-btn-idle.jpg"
+);
+const IMG_WT_CHAPTER_ACTIVE = resolveRepoAsset(
+  "rabbit-tv-tour-chapter-active.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-chapter-active.jpg"
+);
+const IMG_WT_PROGRESS_TRACK = resolveRepoAsset(
+  "rabbit-tv-tour-progress-track.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-tour-progress-track.jpg"
+);
 
 export const WALKTHROUGH_COMPLETED_KEY = "rabtv_walkthrough_completed";
 export const WALKTHROUGH_STEP_KEY = "rabtv_walkthrough_step";
