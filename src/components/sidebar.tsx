@@ -65,6 +65,7 @@ import {
 } from "@/lib/mascots";
 import { MascotAvatar } from "@/components/MascotAvatar";
 import { SplashIntroSelector } from "@/components/SplashIntroSelector";
+import { resolveRepoAsset } from "@/lib/assets";
 import { sendPermanentActivationAlert } from "@/lib/report";
 import {
   isGistConfigured,
@@ -321,25 +322,43 @@ function formatCompactThemeLabel(themeId: AppTheme, fallback: string): string {
   }
 }
 
-// Unified Punk-Neon Console Assets (Full Armored Theme Suite across Drawer, Panels, Dropdowns & Buttons)
-const RABBIT_PILL_ACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg";
-const RABBIT_PILL_INACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg";
-const RABBIT_DRAWER_FRAME =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg";
-const RABBIT_SUBPANEL_BG =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-details-panel-background.jpg";
-const RABBIT_STAT_CARD_BG =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-stat-card-background.jpg";
-const RABBIT_ACTION_BTN_IDLE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-action-secondary.jpg";
-const RABBIT_ACTION_BTN_PRIMARY =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg";
-const RABBIT_DROPDOWN_BG =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-dropdown-trigger-idle.jpg";
-const RABBIT_DIVIDER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/main/assets/rabbit-divider.jpg";
+// Unified Punk-Neon Console Assets (Physically Bundled into APK via @/lib/assets — Zero Network Wait)
+const RABBIT_PILL_ACTIVE = resolveRepoAsset(
+  "rabbit-tv-pill-active-crimson.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg"
+);
+const RABBIT_PILL_INACTIVE = resolveRepoAsset(
+  "rabbit-tv-pill-inactive-dark.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg"
+);
+const RABBIT_DRAWER_FRAME = resolveRepoAsset(
+  "rabbit-tv-community-card-frame.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg"
+);
+const RABBIT_SUBPANEL_BG = resolveRepoAsset(
+  "rabbit-tv-details-panel-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-details-panel-background.jpg"
+);
+const RABBIT_STAT_CARD_BG = resolveRepoAsset(
+  "rabbit-tv-stat-card-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-stat-card-background.jpg"
+);
+const RABBIT_ACTION_BTN_IDLE = resolveRepoAsset(
+  "rabbit-tv-button-action-secondary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-action-secondary.jpg"
+);
+const RABBIT_ACTION_BTN_PRIMARY = resolveRepoAsset(
+  "rabbit-tv-button-play-primary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg"
+);
+const RABBIT_DROPDOWN_BG = resolveRepoAsset(
+  "rabbit-tv-search-dropdown-trigger-idle.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-dropdown-trigger-idle.jpg"
+);
+const RABBIT_DIVIDER = resolveRepoAsset(
+  "rabbit-divider.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/main/assets/rabbit-divider.jpg"
+);
 
 // Module-level throttled cache so reopening the sidebar is instant (0 network stall!)
 const SIDEBAR_POLL_COOLDOWN_MS = 60_000;
