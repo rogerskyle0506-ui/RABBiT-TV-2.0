@@ -67,6 +67,7 @@ import {
   applyAllSettingsToDocument,
 } from "@/lib/settings";
 import { triggerOpenTrialUpgradeChat } from "@/lib/activation-chat";
+import { resolveRepoAsset } from "@/lib/assets";
 import { bgAudio } from "@/lib/background-audio";
 import { getDefaultHeartbeatStationUrl } from "@/components/sidebar";
 import { RegistrationProfileSetup } from "@/components/RegistrationProfileSetup";
@@ -77,8 +78,10 @@ import {
   type OnboardingTasteDraft,
 } from "@/lib/onboarding-taste";
 
-const RABBIT_LOGO_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/homelogo.png";
+const RABBIT_LOGO_URL = resolveRepoAsset(
+  "homelogo.png",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/homelogo.png"
+);
 const FALLBACK_RELEASES_URL =
   "https://github.com/rogerskyle0506-ui/RABBiT-TV-2.0/releases";
 
