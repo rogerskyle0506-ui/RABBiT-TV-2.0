@@ -4566,36 +4566,63 @@ function Home() {
               </section>
             )}
 
-          {/* GENRES, ARMORED MOOD PRESETS TRACK & STATIC CENTERED SCALING PROVIDERS */}
+          {/* GENRES & MOOD PRESETS PANEL (Pre-Made Theme-Shifted RABBiT TV Panel) + STATIC CENTERED PROVIDERS */}
           {activeTab !== "My List" && activeTab !== "Sports On Demand" && (
             <section className="space-y-3 flex flex-col items-center justify-center text-center w-full">
-              {/* Genre Pill Tabs (Zero Pillar Bar, Full Portrait Visibility!) */}
-              <div className="flex justify-center w-full">
-                <ArmoredTabBar
-                  options={genreCategories.map((genre) => ({ id: genre, label: genre }))}
-                  activeId={selectedGenre}
-                  onSelect={handleGenreSelect}
-                  variant="sub"
-                  ariaLabel="Genre Filter Tabs"
-                  maxWidthClass="max-w-5xl"
-                />
-              </div>
+              {/* Pre-Made RABBiT TV Theme-Shifted Panel Wrapper for Genres & Moods (Zero Static Colors!) */}
+              <div
+                className={`rabtv-idx-hero-info-wrap ${
+                  isLowRam ? "" : "rabtv-idx-hero-info-wrap--rich"
+                } w-full`}
+              >
+                {!isLowRam && (
+                  <>
+                    <div
+                      className="rabtv-idx-hero-info-bg"
+                      aria-hidden="true"
+                      style={{ backgroundImage: `url(${IMG_IDX_DETAILS_PANEL_BG})` }}
+                    />
+                    <div className="rabtv-idx-hero-info-scrim" aria-hidden="true" />
+                  </>
+                )}
 
-              {/* Mood & Era Pill Tabs (Zero Pillar Bar, Full Portrait Visibility!) */}
-              <div className="flex justify-center w-full">
-                <ArmoredTabBar
-                  options={MOOD_PRESETS.map((m) => ({
-                    id: m.id,
-                    label: m.label,
-                    icon: m.icon,
-                    title: m.description,
-                  }))}
-                  activeId={moodPreset}
-                  onSelect={(id) => handleMoodSelect(id as MoodPresetId)}
-                  variant="sub"
-                  ariaLabel="Mood & Era Tabs"
-                  maxWidthClass="max-w-5xl"
-                />
+                <div className="relative z-10 w-full space-y-3">
+                  {/* Genre Filter Tabs */}
+                  <div className="flex justify-center w-full">
+                    <ArmoredTabBar
+                      options={genreCategories.map((genre) => ({ id: genre, label: genre }))}
+                      activeId={selectedGenre}
+                      onSelect={handleGenreSelect}
+                      variant="sub"
+                      ariaLabel="Genre Filter Tabs"
+                      maxWidthClass="max-w-5xl"
+                    />
+                  </div>
+
+                  {/* Subtle Theme-Synced Divider Between Genres & Moods */}
+                  <div
+                    className="w-full h-px opacity-60"
+                    style={{ background: "var(--idx-border-subtle)" }}
+                    aria-hidden="true"
+                  />
+
+                  {/* Mood & Era Filter Tabs */}
+                  <div className="flex justify-center w-full">
+                    <ArmoredTabBar
+                      options={MOOD_PRESETS.map((m) => ({
+                        id: m.id,
+                        label: m.label,
+                        icon: m.icon,
+                        title: m.description,
+                      }))}
+                      activeId={moodPreset}
+                      onSelect={(id) => handleMoodSelect(id as MoodPresetId)}
+                      variant="sub"
+                      ariaLabel="Mood & Era Tabs"
+                      maxWidthClass="max-w-5xl"
+                    />
+                  </div>
+                </div>
               </div>
 
               {/* Static Centered Provider Logo Pills (No Track Bar, Smooth Zoom on Selected!) */}
