@@ -4,6 +4,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, memo } from "
 import { createPortal } from "react-dom";
 import type { MediaItem } from "@/lib/tmdb-scraper";
 import { scrapeCategoryContent } from "@/lib/tmdb-scraper";
+import { resolveRepoAsset } from "@/lib/assets";
+import {
+  buildHomeFeaturedBundle,
+  buildBalancedFeaturedMix,
+  type FeaturedMediaItem,
+  type HomeFeaturedResult,
+} from "@/lib/home-featured-engine";
 import {
   getCachedArtworkSrcSync,
   queueArtworkDownload,
@@ -220,30 +227,85 @@ const MOVIE_NIGHT_VIBES: MovieNightVibe[] = [
   { id: "wild", label: "Anything Great", icon: "🎲", genres: "", tagline: "Top-rated crowd-pleasers across every genre" },
 ];
 
-const IMG_IDX_PILL_TRACK =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-track-background.jpg";
-const IMG_IDX_PILL_ACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg";
-const IMG_IDX_PILL_INACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg";
-const IMG_IDX_MOVIE_CLUB_BANNER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-club-header-panel.jpg";
-const IMG_IDX_TOP_TRAY =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-top-tray-bg.jpg";
-const IMG_IDX_CATALOG_VAULT =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-catalog-vault-bg.jpg";
-const IMG_IDX_BROWSE_SHEET =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-browse-sheet-bg.jpg";
-const IMG_IDX_SECTION_BANNER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-section-banner.jpg";
-const IMG_IDX_PLAY_BTN =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg";
-const IMG_IDX_DETAILS_PANEL_BG =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-details-panel-background.jpg";
-const IMG_IDX_BTN_IDLE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-idle.jpg";
-const IMG_IDX_BTN_ACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-active.jpg";
+const NAV_TAB_META: Record<NavTab, { icon: string; shortLabel: string }> = {
+  Home: { icon: "🏠", shortLabel: "Home" },
+  "TV Shows": { icon: "📺", shortLabel: "TV Shows" },
+  Movies: { icon: "🎬", shortLabel: "Movies" },
+  "In Theaters": { icon: "🎟️", shortLabel: "In Theaters" },
+  "Sports On Demand": { icon: "🏆", shortLabel: "Sports" },
+  "Live TV & Sports": { icon: "📡", shortLabel: "Live TV" },
+  "Movie Club": { icon: "🎭", shortLabel: "Movie Club" },
+  "My List": { icon: "⭐", shortLabel: "My List" },
+};
+
+const GENRE_NAME_TO_TMDB_MOVIE: Record<string, number> = {
+  Action: 28,
+  Drama: 18,
+  Comedy: 35,
+  "Sci-Fi": 878,
+  Horror: 27,
+  Thriller: 53,
+  Animation: 16,
+  Documentary: 99,
+};
+
+const GENRE_NAME_TO_TMDB_TV: Record<string, number> = {
+  Action: 10759,
+  Drama: 18,
+  Comedy: 35,
+  "Sci-Fi": 10765,
+  Horror: 9648,
+  Thriller: 9648,
+  Animation: 16,
+  Documentary: 99,
+};
+
+const PROVIDER_TO_TMDB_ID: Record<string, string> = {
+  Netflix: "8",
+  Prime: "9",
+  "Disney+": "337",
+};
+
+const IMG_IDX_PILL_ACTIVE = resolveRepoAsset(
+  "rabbit-tv-pill-active-crimson.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg"
+);
+const IMG_IDX_PILL_INACTIVE = resolveRepoAsset(
+  "rabbit-tv-pill-inactive-dark.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg"
+);
+const IMG_IDX_TOP_TRAY = resolveRepoAsset(
+  "rabbit-tv-livetv-top-tray-bg.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-top-tray-bg.jpg"
+);
+const IMG_IDX_CATALOG_VAULT = resolveRepoAsset(
+  "rabbit-tv-livetv-catalog-vault-bg.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-catalog-vault-bg.jpg"
+);
+const IMG_IDX_BROWSE_SHEET = resolveRepoAsset(
+  "rabbit-tv-livetv-browse-sheet-bg.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-browse-sheet-bg.jpg"
+);
+const IMG_IDX_SECTION_BANNER = resolveRepoAsset(
+  "rabbit-tv-livetv-section-banner.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-section-banner.jpg"
+);
+const IMG_IDX_PLAY_BTN = resolveRepoAsset(
+  "rabbit-tv-button-play-primary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg"
+);
+const IMG_IDX_DETAILS_PANEL_BG = resolveRepoAsset(
+  "rabbit-tv-details-panel-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-details-panel-background.jpg"
+);
+const IMG_IDX_BTN_IDLE = resolveRepoAsset(
+  "rabbit-tv-player-button-action-idle.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-idle.jpg"
+);
+const IMG_IDX_BTN_ACTIVE = resolveRepoAsset(
+  "rabbit-tv-player-button-action-active.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-active.jpg"
+);
 
 const PROVIDER_LOGO_CONFIG: {
   id: (typeof providerCategories)[number];
@@ -256,30 +318,38 @@ const PROVIDER_LOGO_CONFIG: {
     id: "All (Default)",
     label: "All Streams",
     title: "All On-Demand Sources (Netflix, Prime Video, Disney+ & Full Catalog)",
-    logoUrl:
-      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/AllDefault.jpg",
+    logoUrl: resolveRepoAsset(
+      "AllDefault.jpg",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/AllDefault.jpg"
+    ),
     isTriple: true,
   },
   {
     id: "Netflix",
     label: "Netflix",
     title: "Filter catalog to Netflix",
-    logoUrl:
-      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/netflix-.png",
+    logoUrl: resolveRepoAsset(
+      "netflix-.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/netflix-.png"
+    ),
   },
   {
     id: "Prime",
     label: "Prime Video",
     title: "Filter catalog to Prime Video",
-    logoUrl:
-      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/Prime.png",
+    logoUrl: resolveRepoAsset(
+      "Prime.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/Prime.png"
+    ),
   },
   {
     id: "Disney+",
     label: "Disney+",
     title: "Filter catalog to Disney+",
-    logoUrl:
-      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/disney-plus-logo-white.png",
+    logoUrl: resolveRepoAsset(
+      "disney-plus-logo-white.png",
+      "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/disney-plus-logo-white.png"
+    ),
   },
 ];
 
@@ -369,26 +439,54 @@ const INDEX_OVERHAUL_STYLES = `
     --idx-text-accent: rgb(103, 232, 249);
   }
 
-  /* Custom Armored Pill Track (Used by Top Nav, Genres & Moods — Generous Metal End-Cap Clearance!) */
-  .rabtv-idx-pill-track {
+  /* Clean Individual Pill Tab Bar (ZERO Background Pillar Bar — Portrait & Landscape Friendly!) */
+  .rabtv-idx-tab-bar {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 4px 2px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    box-sizing: border-box;
+  }
+  @media (min-width: 640px) {
+    .rabtv-idx-tab-bar {
+      gap: 8px;
+      padding: 6px 4px 12px;
+    }
+  }
+  .rabtv-idx-tab-bar--sub {
+    border-bottom: 0;
+    padding: 2px 2px 4px;
+    gap: 6px;
+  }
+  .rabtv-idx-tab-pill {
     position: relative;
     overflow: hidden;
     background-color: transparent;
-    border-radius: 20px;
-    padding: clamp(9px, 1.5vw, 15px) clamp(24px, 6.2%, 72px);
-    box-sizing: border-box;
+    border: 0 !important;
     contain: layout paint;
+    transition: transform 170ms ease, opacity 170ms ease, box-shadow 170ms ease;
   }
-  .rabtv-idx-pill-track-bg {
+  .rabtv-idx-tab-pill:hover:not(:disabled) { transform: translateY(-1px) scale(1.03); }
+  .rabtv-idx-tab-pill:active:not(:disabled) { transform: scale(0.97); }
+  .rabtv-idx-tab-pill--active {
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.72), var(--idx-glow);
+  }
+  .rabtv-idx-tab-pill--active::after {
+    content: "";
     position: absolute;
-    inset: 0;
-    background-size: 100% 100%;
-    background-position: center center;
-    background-repeat: no-repeat;
-    opacity: 0.94;
-    filter: var(--rabtv-idx-plate-filter);
+    left: 16%;
+    right: 16%;
+    bottom: 0;
+    height: 2.5px;
+    border-radius: 9999px;
+    background: var(--idx-accent);
+    box-shadow: 0 0 10px var(--idx-accent);
+    z-index: 20;
     pointer-events: none;
-    z-index: 0;
   }
   .rabtv-idx-pill-btn {
     position: relative;
@@ -814,186 +912,94 @@ function toggleItemInStorageList(
 }
 
 /**
- * Custom Armored Pill Rail (Zero Left/Right Cut-Off!):
- * - Uses `w-max min-w-full justify-center` inside `overflow-x-auto` so items
- *   center cleanly when they fit AND scroll cleanly from exact `scrollLeft = 0`
- *   (Home is NEVER cut off!) to the end (`My List` is NEVER cut off!).
- * - Left/Right arrow buttons appear cleanly and smoothly scroll all the way to 0 / max.
+ * Clean Individual Pill Tab Bar (ZERO Background Pillar Bar, ZERO Portrait Truncation!):
+ * - Displays individual armored pill buttons styled as true interactive tabs with
+ *   a glowing bottom active indicator (`role="tablist"` / `role="tab"`).
+ * - Automatically wraps cleanly on portrait phones so EVERY category is 100% readable
+ *   and 1-tap accessible with zero horizontal clipping or awkward arrow scrolling.
+ * - Supports TV Remote / Keyboard Left & Right arrow switching smoothly.
  */
-const ArmoredPillRail = memo(function ArmoredPillRail({
+const ArmoredTabBar = memo(function ArmoredTabBar({
   options,
   activeId,
   onSelect,
-  isLowRam = false,
-  maxWidthClass = "max-w-5xl",
+  variant = "primary",
+  ariaLabel = "Navigation Tabs",
+  maxWidthClass = "max-w-6xl",
 }: {
-  options: Array<{ id: string; label: string; icon?: string; title?: string }>;
+  options: Array<{ id: string; label: string; icon?: string; title?: string; badge?: string }>;
   activeId: string;
   onSelect: (id: string) => void;
-  isLowRam?: boolean;
+  variant?: "primary" | "sub";
+  ariaLabel?: string;
   maxWidthClass?: string;
 }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const scrollStepTimerRef = useRef<number | null>(null);
-  const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const [canScrollRight, setCanScrollRight] = useState(false);
+  const isPrimary = variant === "primary";
 
-  const updateScrollArrows = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    setCanScrollLeft(el.scrollLeft > 4);
-    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
-  }, []);
-
-  useEffect(() => {
-    updateScrollArrows();
-    window.addEventListener("resize", updateScrollArrows);
-    return () => {
-      window.removeEventListener("resize", updateScrollArrows);
-      if (scrollStepTimerRef.current !== null) {
-        window.clearTimeout(scrollStepTimerRef.current);
-        scrollStepTimerRef.current = null;
-      }
-    };
-  }, [options.length, updateScrollArrows]);
-
-  // Smoothly keep the selected pill 100% inside the visible scroll bay (Home ALWAYS snaps cleanly to 0!)
-  useEffect(() => {
-    const container = scrollRef.current;
-    const btn = btnRefs.current[activeId];
-    if (!container || !btn) return;
-    const activeIdx = options.findIndex((o) => o.id === activeId);
-    if (activeIdx <= 0) {
-      container.scrollTo({ left: 0, behavior: "smooth" });
-    } else if (activeIdx === options.length - 1) {
-      container.scrollTo({ left: container.scrollWidth, behavior: "smooth" });
-    } else {
-      const containerRect = container.getBoundingClientRect();
-      const btnRect = btn.getBoundingClientRect();
-      const pad = 20;
-      if (btnRect.left < containerRect.left + pad) {
-        const delta = btnRect.left - (containerRect.left + pad);
-        container.scrollTo({ left: Math.max(0, container.scrollLeft + delta), behavior: "smooth" });
-      } else if (btnRect.right > containerRect.right - pad) {
-        const delta = btnRect.right - (containerRect.right - pad);
-        container.scrollTo({ left: container.scrollLeft + delta, behavior: "smooth" });
-      }
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      const next = options[(idx + 1) % options.length];
+      if (next) onSelect(next.id);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      const prev = options[(idx - 1 + options.length) % options.length];
+      if (prev) onSelect(prev.id);
     }
-    const t = window.setTimeout(updateScrollArrows, 340);
-    return () => window.clearTimeout(t);
-  }, [activeId, options, updateScrollArrows]);
-
-  const scrollByStep = (direction: -1 | 1) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const step = Math.max(180, Math.round(el.clientWidth * 0.7));
-    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-    const target =
-      direction < 0
-        ? el.scrollLeft - step <= 80
-          ? 0
-          : el.scrollLeft - step
-        : el.scrollLeft + step >= maxScroll - 80
-          ? maxScroll
-          : el.scrollLeft + step;
-    el.scrollTo({ left: Math.max(0, target), behavior: "smooth" });
-    if (scrollStepTimerRef.current !== null) {
-      window.clearTimeout(scrollStepTimerRef.current);
-    }
-    scrollStepTimerRef.current = window.setTimeout(() => {
-      scrollStepTimerRef.current = null;
-      updateScrollArrows();
-    }, 340);
   };
-
-  const hasOverflow = canScrollLeft || canScrollRight;
 
   return (
     <div
-      className={`rabtv-idx-pill-track w-full ${maxWidthClass} flex items-center gap-1.5 ${
-        isLowRam ? "border border-white/15 bg-black/75" : ""
-      }`}
+      role="tablist"
+      aria-label={ariaLabel}
+      className={`rabtv-idx-tab-bar ${
+        isPrimary ? "" : "rabtv-idx-tab-bar--sub"
+      } ${maxWidthClass} mx-auto`}
     >
-      {!isLowRam && (
-        <div
-          className="rabtv-idx-pill-track-bg"
-          aria-hidden="true"
-          style={{ backgroundImage: `url(${IMG_IDX_PILL_TRACK})` }}
-        />
-      )}
-
-      {/* Left Scroll Arrow (Fixed Footprint When Overflowing — Zero Layout Shift, Always Reaches 0!) */}
-      {hasOverflow && (
-        <button
-          type="button"
-          onClick={() => scrollByStep(-1)}
-          disabled={!canScrollLeft}
-          aria-label="Scroll options left"
-          className="relative z-20 h-8 w-8 shrink-0 rounded-full bg-black/85 hover:bg-black border border-white/25 text-sm font-black text-white flex items-center justify-center cursor-pointer shadow-lg transition active:scale-95 disabled:opacity-25 disabled:cursor-default"
-        >
-          ‹
-        </button>
-      )}
-
-      {/* Relative Scrollable Viewport (Accurate Rect Math, Exact Left=0 Start for Home!) */}
-      <div
-        ref={scrollRef}
-        onScroll={updateScrollArrows}
-        className="relative z-10 flex-1 min-w-0 overflow-x-auto scrollbar-none py-1"
-      >
-        <div className="w-max min-w-full flex items-center justify-center gap-2 px-2">
-          {options.map((opt) => {
-            const isActive = opt.id === activeId;
-            return (
-              <button
-                key={opt.id}
-                ref={(el) => {
-                  btnRefs.current[opt.id] = el;
-                }}
-                type="button"
-                title={opt.title || opt.label}
-                aria-pressed={isActive}
-                onClick={() => onSelect(opt.id)}
-                className={`rabtv-idx-pill-btn shrink-0 rounded-xl px-3.5 sm:px-4 py-2 text-[11px] sm:text-xs font-black text-white whitespace-nowrap cursor-pointer ${
-                  isActive
-                    ? "scale-[1.04] ring-1 ring-white/55 shadow-lg opacity-100"
-                    : "opacity-85 hover:opacity-100"
-                }`}
-              >
-                <span
-                  className="rabtv-idx-pill-btn-bg"
-                  aria-hidden="true"
-                  style={{
-                    backgroundImage: `url(${
-                      isActive ? IMG_IDX_PILL_ACTIVE : IMG_IDX_PILL_INACTIVE
-                    })`,
-                    opacity: isActive ? 0.98 : 0.88,
-                  }}
-                />
-                <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
-                <span className="relative z-10 inline-flex items-center gap-1.5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                  {opt.icon && <span>{opt.icon}</span>}
-                  <span>{opt.label}</span>
+      {options.map((opt, idx) => {
+        const isActive = opt.id === activeId;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            role="tab"
+            aria-selected={isActive}
+            title={opt.title || opt.label}
+            onClick={() => onSelect(opt.id)}
+            onKeyDown={(e) => handleTabKeyDown(e, idx)}
+            className={`rabtv-idx-tab-pill shrink-0 rounded-xl ${
+              isPrimary
+                ? "px-3 sm:px-4 py-2 text-[11.5px] sm:text-xs min-h-[36px]"
+                : "px-2.5 sm:px-3.5 py-1.5 text-[10.5px] sm:text-[11.5px] min-h-[32px]"
+            } font-black text-white whitespace-nowrap cursor-pointer ${
+              isActive
+                ? "rabtv-idx-tab-pill--active ring-1 ring-white/60 opacity-100 scale-[1.03]"
+                : "opacity-82 hover:opacity-100"
+            }`}
+          >
+            <span
+              className="rabtv-idx-pill-btn-bg"
+              aria-hidden="true"
+              style={{
+                backgroundImage: `url(${
+                  isActive ? IMG_IDX_PILL_ACTIVE : IMG_IDX_PILL_INACTIVE
+                })`,
+                opacity: isActive ? 0.98 : 0.86,
+              }}
+            />
+            <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+            <span className="relative z-10 inline-flex items-center gap-1.5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+              {opt.icon && <span aria-hidden="true">{opt.icon}</span>}
+              <span>{opt.label}</span>
+              {opt.badge && (
+                <span className="rounded-full bg-black/75 border border-white/25 px-1.5 py-0.2 text-[9px] font-black text-amber-200 tabular-nums">
+                  {opt.badge}
                 </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Right Scroll Arrow (Fixed Footprint When Overflowing) */}
-      {hasOverflow && (
-        <button
-          type="button"
-          onClick={() => scrollByStep(1)}
-          disabled={!canScrollRight}
-          aria-label="Scroll options right"
-          className="relative z-20 h-8 w-8 shrink-0 rounded-full bg-black/85 hover:bg-black border border-white/25 text-sm font-black text-white flex items-center justify-center cursor-pointer shadow-lg transition active:scale-95 disabled:opacity-25 disabled:cursor-default"
-        >
-          ›
-        </button>
-      )}
+              )}
+            </span>
+          </button>
+        );
+      })}
     </div>
   );
 });
@@ -1423,10 +1429,10 @@ interface QuickPreviewDetails {
   overview: string;
 }
 
-const INDEX_VIEW_STATE_KEY = "rabtv_index_view_state_v1";
+const INDEX_VIEW_STATE_KEY = "rabtv_index_view_state_v2";
+const LEGACY_INDEX_VIEW_STATE_KEY = "rabtv_index_view_state_v1";
 
-interface SavedIndexViewState {
-  activeTab: NavTab;
+interface PerTabViewState {
   selectedGenre: string;
   moodPreset: MoodPresetId;
   providerFilter: string;
@@ -1436,15 +1442,123 @@ interface SavedIndexViewState {
   page: number;
 }
 
-function readSavedIndexViewState(): Partial<SavedIndexViewState> {
-  if (typeof window === "undefined") return {};
+interface SavedIndexViewStateV2 {
+  activeTab: NavTab;
+  tabs: Partial<Record<NavTab, Partial<PerTabViewState>>>;
+}
+
+function getDefaultPerTabState(): PerTabViewState {
+  const savedProvider =
+    typeof window !== "undefined"
+      ? localStorage.getItem("rabtv_provider_filter") || "All (Default)"
+      : "All (Default)";
+  return {
+    selectedGenre: "Trending",
+    moodPreset: "none",
+    providerFilter: (providerCategories as readonly string[]).includes(savedProvider)
+      ? savedProvider
+      : "All (Default)",
+    catalogSort: "featured",
+    quickFilter: "",
+    myListSubTab: "all",
+    page: 1,
+  };
+}
+
+function normalizePerTabState(raw?: Partial<PerTabViewState>): PerTabViewState {
+  const def = getDefaultPerTabState();
+  if (!raw || typeof raw !== "object") return def;
+  return {
+    selectedGenre:
+      typeof raw.selectedGenre === "string" && genreCategories.includes(raw.selectedGenre)
+        ? raw.selectedGenre
+        : def.selectedGenre,
+    moodPreset:
+      raw.moodPreset && MOOD_PRESETS.some((m) => m.id === raw.moodPreset)
+        ? raw.moodPreset
+        : def.moodPreset,
+    providerFilter:
+      typeof raw.providerFilter === "string" &&
+      (providerCategories as readonly string[]).includes(raw.providerFilter)
+        ? raw.providerFilter
+        : def.providerFilter,
+    catalogSort:
+      raw.catalogSort === "rating" ||
+      raw.catalogSort === "newest" ||
+      raw.catalogSort === "az"
+        ? raw.catalogSort
+        : "featured",
+    quickFilter: typeof raw.quickFilter === "string" ? raw.quickFilter : "",
+    myListSubTab:
+      raw.myListSubTab === "in_progress" ||
+      raw.myListSubTab === "mylist" ||
+      raw.myListSubTab === "favorites"
+        ? raw.myListSubTab
+        : "all",
+    page:
+      typeof raw.page === "number" && Number.isFinite(raw.page) && raw.page >= 1
+        ? Math.floor(raw.page)
+        : 1,
+  };
+}
+
+function readSavedIndexViewState(): SavedIndexViewStateV2 {
+  if (typeof window === "undefined") {
+    return { activeTab: "Home", tabs: {} };
+  }
   try {
-    const raw = sessionStorage.getItem(INDEX_VIEW_STATE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
+    const raw =
+      sessionStorage.getItem(INDEX_VIEW_STATE_KEY) ||
+      localStorage.getItem(INDEX_VIEW_STATE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SavedIndexViewStateV2>;
+      if (parsed && typeof parsed === "object") {
+        const tab =
+          parsed.activeTab &&
+          navTabs.includes(parsed.activeTab as NavTab) &&
+          parsed.activeTab !== "Live TV & Sports" &&
+          parsed.activeTab !== "Movie Club"
+            ? (parsed.activeTab as NavTab)
+            : "Home";
+        return {
+          activeTab: tab,
+          tabs: parsed.tabs && typeof parsed.tabs === "object" ? parsed.tabs : {},
+        };
+      }
+    }
+    // Seamless migration from v1 sessionStorage
+    const legacyRaw = sessionStorage.getItem(LEGACY_INDEX_VIEW_STATE_KEY);
+    if (legacyRaw) {
+      const leg = JSON.parse(legacyRaw);
+      if (leg && typeof leg === "object") {
+        const tab =
+          leg.activeTab && navTabs.includes(leg.activeTab as NavTab)
+            ? (leg.activeTab as NavTab)
+            : "Home";
+        return {
+          activeTab: tab,
+          tabs: { [tab]: normalizePerTabState(leg) },
+        };
+      }
+    }
   } catch {
-    return {};
+    // ignore storage errors
+  }
+  return { activeTab: "Home", tabs: {} };
+}
+
+function writeSavedIndexViewState(state: SavedIndexViewStateV2): void {
+  if (typeof window === "undefined") return;
+  const serialized = JSON.stringify(state);
+  try {
+    sessionStorage.setItem(INDEX_VIEW_STATE_KEY, serialized);
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.setItem(INDEX_VIEW_STATE_KEY, serialized);
+  } catch {
+    // ignore
   }
 }
 
@@ -1463,22 +1577,35 @@ export const Route = createFileRoute("/")({
 function Home() {
   const navigate = useNavigate();
   const search = Route.useSearch();
-  const initialSavedView = useMemo(() => readSavedIndexViewState(), []);
-  const skipFirstPageResetRef = useRef<boolean>(true);
+  const initialSavedStore = useMemo(() => readSavedIndexViewState(), []);
+  const perTabMemoryRef = useRef<Partial<Record<NavTab, PerTabViewState>>>(
+    Object.fromEntries(
+      Object.entries(initialSavedStore.tabs || {}).map(([k, v]) => [
+        k,
+        normalizePerTabState(v),
+      ])
+    )
+  );
   const restoredScrollDoneRef = useRef<boolean>(false);
 
-  const [activeTab, setActiveTab] = useState<NavTab>(() => {
-    if (search.tab && navTabs.includes(search.tab as NavTab)) {
+  const initialTab: NavTab = useMemo(() => {
+    if (
+      search.tab &&
+      navTabs.includes(search.tab as NavTab) &&
+      search.tab !== "Live TV & Sports" &&
+      search.tab !== "Movie Club"
+    ) {
       return search.tab as NavTab;
     }
-    if (
-      initialSavedView.activeTab &&
-      navTabs.includes(initialSavedView.activeTab as NavTab)
-    ) {
-      return initialSavedView.activeTab;
-    }
-    return "Home";
-  });
+    return initialSavedStore.activeTab || "Home";
+  }, [search.tab, initialSavedStore.activeTab]);
+
+  const initialTabState = useMemo(
+    () => normalizePerTabState(perTabMemoryRef.current[initialTab]),
+    [initialTab]
+  );
+
+  const [activeTab, setActiveTab] = useState<NavTab>(initialTab);
 
   const [remoteBranding, setRemoteBranding] = useState<BrandingAndFlagsConfig>(() =>
     getCachedBrandingConfig()
@@ -1494,52 +1621,17 @@ function Home() {
   const [glowOff, setGlowOff] = useState<boolean>(() => getGlowIntensity() === "off");
   const [clockFormat, setClockFormatState] = useState<"12h" | "24h">(() => getClockFormat());
 
-  useEffect(() => {
-    if (search.tab && navTabs.includes(search.tab as NavTab)) {
-      setActiveTab(search.tab as NavTab);
-    }
-  }, [search.tab]);
-
-  const [selectedGenre, setSelectedGenre] = useState<string>(() =>
-    typeof initialSavedView.selectedGenre === "string" &&
-    genreCategories.includes(initialSavedView.selectedGenre)
-      ? initialSavedView.selectedGenre
-      : "Trending"
-  );
-  const [moodPreset, setMoodPreset] = useState<MoodPresetId>(() =>
-    initialSavedView.moodPreset &&
-    MOOD_PRESETS.some((m) => m.id === initialSavedView.moodPreset)
-      ? initialSavedView.moodPreset
-      : "none"
-  );
+  const [selectedGenre, setSelectedGenre] = useState<string>(initialTabState.selectedGenre);
+  const [moodPreset, setMoodPreset] = useState<MoodPresetId>(initialTabState.moodPreset);
   const [moodItems, setMoodItems] = useState<MediaItem[]>([]);
   const [loadingMood, setLoadingMood] = useState<boolean>(false);
-  const [catalogSort, setCatalogSort] = useState<CatalogSortMode>(() =>
-    initialSavedView.catalogSort === "rating" ||
-    initialSavedView.catalogSort === "newest" ||
-    initialSavedView.catalogSort === "az"
-      ? initialSavedView.catalogSort
-      : "featured"
-  );
-  const [quickFilter, setQuickFilter] = useState<string>(() =>
-    typeof initialSavedView.quickFilter === "string" ? initialSavedView.quickFilter : ""
-  );
-
-  const [providerFilter, setProviderFilter] = useState<string>(() => {
-    if (
-      typeof initialSavedView.providerFilter === "string" &&
-      (providerCategories as readonly string[]).includes(initialSavedView.providerFilter)
-    ) {
-      return initialSavedView.providerFilter;
-    }
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("rabtv_provider_filter") || "All (Default)";
-      if ((providerCategories as readonly string[]).includes(saved)) {
-        return saved;
-      }
-    }
-    return "All (Default)";
-  });
+  const [catalogSort, setCatalogSort] = useState<CatalogSortMode>(initialTabState.catalogSort);
+  const [quickFilter, setQuickFilter] = useState<string>(initialTabState.quickFilter);
+  const [providerFilter, setProviderFilter] = useState<string>(initialTabState.providerFilter);
+  const [myListSubTab, setMyListSubTab] = useState<
+    "all" | "in_progress" | "mylist" | "favorites"
+  >(initialTabState.myListSubTab);
+  const [page, setPage] = useState<number>(initialTabState.page);
 
   const [globalFeedOverride, setGlobalFeedOverride] = useState<string>(() => {
     if (typeof window !== "undefined") {
@@ -1547,6 +1639,9 @@ function Home() {
     }
     return "All (Default)";
   });
+
+  // Home Featured Personalization Engine State
+  const [homeFeatured, setHomeFeatured] = useState<HomeFeaturedResult | null>(null);
 
   const visibleNavTabs = useMemo(() => {
     return navTabs.filter((tab) => {
@@ -1564,6 +1659,59 @@ function Home() {
     if (getUiClickSounds()) playSoftUiClick();
   };
 
+  // Switch tab while preserving BOTH the outgoing tab's exact genre/mood/provider/page
+  // AND immediately restoring the incoming tab's previously saved genre/mood/provider/page!
+  const switchToTabPreservingState = useCallback(
+    (nextTab: NavTab) => {
+      if (nextTab === activeTab) return;
+
+      // Save outgoing tab snapshot first
+      perTabMemoryRef.current[activeTab] = {
+        selectedGenre,
+        moodPreset,
+        providerFilter,
+        catalogSort,
+        quickFilter,
+        myListSubTab,
+        page,
+      };
+
+      // Hydrate incoming tab's saved state (e.g. Movies -> Horror -> Page 4 stays intact!)
+      const restored = normalizePerTabState(perTabMemoryRef.current[nextTab]);
+      setActiveTab(nextTab);
+      setSelectedGenre(restored.selectedGenre);
+      setMoodPreset(restored.moodPreset);
+      setProviderFilter(restored.providerFilter);
+      setCatalogSort(restored.catalogSort);
+      setQuickFilter(restored.quickFilter);
+      setMyListSubTab(restored.myListSubTab);
+      setPage(restored.page);
+    },
+    [
+      activeTab,
+      selectedGenre,
+      moodPreset,
+      providerFilter,
+      catalogSort,
+      quickFilter,
+      myListSubTab,
+      page,
+    ]
+  );
+
+  // Respect explicit URL ?tab=... changes cleanly without losing per-tab memory
+  useEffect(() => {
+    if (
+      search.tab &&
+      navTabs.includes(search.tab as NavTab) &&
+      search.tab !== "Live TV & Sports" &&
+      search.tab !== "Movie Club" &&
+      search.tab !== activeTab
+    ) {
+      switchToTabPreservingState(search.tab as NavTab);
+    }
+  }, [search.tab, activeTab, switchToTabPreservingState]);
+
   const handleTabSelect = (tab: NavTab) => {
     tapClick();
     if (tab === "Live TV & Sports") {
@@ -1574,12 +1722,33 @@ function Home() {
       navigate({ to: "/community" as any });
       return;
     }
-    setActiveTab(tab);
+    switchToTabPreservingState(tab);
+  };
+
+  const handleGenreSelect = (genre: string) => {
+    tapClick();
+    setMoodPreset("none");
+    if (genre !== selectedGenre || moodPreset !== "none") {
+      setSelectedGenre(genre);
+      setPage(1);
+    }
+  };
+
+  const handleMoodSelect = (picked: MoodPresetId) => {
+    tapClick();
+    const nextMood = moodPreset === picked && picked !== "none" ? "none" : picked;
+    if (nextMood !== moodPreset) {
+      setMoodPreset(nextMood);
+      setPage(1);
+    }
   };
 
   const handleProviderSelect = (provider: string) => {
     tapClick();
-    setProviderFilter(provider);
+    if (provider !== providerFilter) {
+      setProviderFilter(provider);
+      setPage(1);
+    }
     if (typeof window !== "undefined") {
       localStorage.setItem("rabtv_provider_filter", provider);
     }
@@ -1591,13 +1760,7 @@ function Home() {
 
   const [appTheme, setAppTheme] = useState<AppTheme>(() => getSavedTheme());
   const [userAge, setUserAge] = useState<number>(() => getSavedUserAge());
-  const [myListSubTab, setMyListSubTab] = useState<"all" | "in_progress" | "mylist" | "favorites">(() =>
-    initialSavedView.myListSubTab === "in_progress" ||
-    initialSavedView.myListSubTab === "mylist" ||
-    initialSavedView.myListSubTab === "favorites"
-      ? initialSavedView.myListSubTab
-      : "all"
-  );
+  // myListSubTab & page are managed inside per-tab persistent view state above
   const [savedMyList, setSavedMyList] = useState<MediaItem[]>([]);
   const [savedFavorites, setSavedFavorites] = useState<MediaItem[]>([]);
   const [historyItems, setHistoryItems] = useState<MediaItem[]>([]);
@@ -1649,11 +1812,7 @@ function Home() {
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [showTrailerFrame, setShowTrailerFrame] = useState(false);
 
-  const [page, setPage] = useState<number>(() =>
-    typeof initialSavedView.page === "number" && initialSavedView.page >= 1
-      ? Math.floor(initialSavedView.page)
-      : 1
-  );
+  // page state is restored per-tab above so pagination stays intact when returning
   const [totalPages, setTotalPages] = useState(1);
   const [jumpPageInput, setJumpPageInput] = useState<string>("");
   const [cardSize, setCardSize] = useState<CardSize>(() => getSavedCardSize());
@@ -1772,6 +1931,7 @@ function Home() {
       const customEvent = e as CustomEvent;
       if (customEvent.detail) {
         setGlobalFeedOverride(customEvent.detail);
+        setPage(1);
       }
     };
 
@@ -1805,32 +1965,25 @@ function Home() {
     };
   }, [loadSavedListsAndTheme]);
 
-  useEffect(() => {
-    if (skipFirstPageResetRef.current) {
-      skipFirstPageResetRef.current = false;
-      return;
-    }
-    setPage(1);
-  }, [activeTab, selectedGenre, globalFeedOverride, providerFilter, moodPreset]);
-
-  // Persist every Home selection so hitting Back/Return restores exact Disney+/Action/Page state!
+  // Persist full per-tab memory to BOTH sessionStorage & localStorage so returning from
+  // Details, Live TV, Movie Club, or reopening the app brings users RIGHT BACK to their
+  // exact Tab + Genre + Provider + Mood + Page!
   useEffect(() => {
     if (typeof window === "undefined") return;
-    try {
-      const snapshot: SavedIndexViewState = {
-        activeTab,
-        selectedGenre,
-        moodPreset,
-        providerFilter,
-        catalogSort,
-        quickFilter,
-        myListSubTab,
-        page,
-      };
-      sessionStorage.setItem(INDEX_VIEW_STATE_KEY, JSON.stringify(snapshot));
-    } catch {
-      // ignore storage errors
-    }
+    const currentTabSnap: PerTabViewState = {
+      selectedGenre,
+      moodPreset,
+      providerFilter,
+      catalogSort,
+      quickFilter,
+      myListSubTab,
+      page,
+    };
+    perTabMemoryRef.current[activeTab] = currentTabSnap;
+    writeSavedIndexViewState({
+      activeTab,
+      tabs: perTabMemoryRef.current,
+    });
   }, [
     activeTab,
     selectedGenre,
@@ -1841,6 +1994,25 @@ function Home() {
     myListSubTab,
     page,
   ]);
+
+  // Home Featured Personalization Engine: connects watched, in-progress, favorites, watch later,
+  // onboarding taste, actors, studios, ratings & genres — with smart recent TMDB fallback!
+  useEffect(() => {
+    if (activeTab !== "Home") return;
+    let active = true;
+    const controller = new AbortController();
+
+    void buildHomeFeaturedBundle({ signal: controller.signal }).then((bundle) => {
+      if (active && !controller.signal.aborted) {
+        setHomeFeatured(bundle);
+      }
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [activeTab, affinityTick, savedFavorites.length, savedMyList.length, historyItems.length, userAge]);
 
   // Restore exact vertical scroll position when returning via Back/Return
   useEffect(() => {
@@ -1881,19 +2053,21 @@ function Home() {
     return () => window.removeEventListener("keydown", onKey);
   }, [movieNightOpen, surpriseOpen, previewItem, handleCloseQuickPreview]);
 
-  // Personalized Sports Carousel & Alerts (Auto-populates Featured Sports on Sports On Demand even on fresh browsers!)
+  // Personalized Sports Carousel & Alerts (Active for Home, TV Shows & Sports On Demand; skipped on Movies!)
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
     const isSportsTab = activeTab === "Sports On Demand";
+    const includeDefaultSports =
+      isSportsTab || activeTab === "Home" || activeTab === "TV Shows";
 
     async function syncPersonalizedSports() {
       try {
         const [bundle, alerts] = await Promise.all([
           fetchPersonalizedSportsCarouselSlots({
             maxLiveSlots: 3,
-            maxOnDemandSlots: isSportsTab ? 5 : 4,
-            includeDefaultIfEmpty: isSportsTab,
+            maxOnDemandSlots: isSportsTab ? 5 : 3,
+            includeDefaultIfEmpty: includeDefaultSports,
             signal: controller.signal,
           }),
           fetchPersonalizedSportAlerts({
@@ -1971,7 +2145,7 @@ function Home() {
     };
   }, [activeTab, page, selectedGenre, globalFeedOverride, providerFilter]);
 
-  // Interactive Mood Preset Loader (Discover by Mood/Era directly on Index!)
+  // Interactive Mood Preset Loader (Respects Tab Media Purity, Genre, Streaming Provider & Age!)
   useEffect(() => {
     if (moodPreset === "none" || !TMDB_API_KEY) {
       setMoodItems([]);
@@ -1985,56 +2159,117 @@ function Home() {
     const controller = new AbortController();
     setLoadingMood(true);
 
-    const mediaEndpoint = activeTab === "TV Shows" ? "discover/tv" : "discover/movie";
-    const qs = new URLSearchParams({
-      api_key: TMDB_API_KEY,
-      language: "en-US",
-      include_adult: "false",
-      page: String(page),
-      ...spec.tmdbParams,
-    });
-    if (mediaEndpoint === "discover/tv" && qs.has("primary_release_date.gte")) {
-      qs.set("first_air_date.gte", qs.get("primary_release_date.gte")!);
-      qs.delete("primary_release_date.gte");
-    }
-    if (mediaEndpoint === "discover/tv" && qs.has("primary_release_date.lte")) {
-      qs.set("first_air_date.lte", qs.get("primary_release_date.lte")!);
-      qs.delete("primary_release_date.lte");
-    }
-    if (mediaEndpoint === "discover/tv" && qs.get("sort_by") === "primary_release_date.desc") {
-      qs.set("sort_by", "first_air_date.desc");
-    }
+    const buildDiscoverUrl = (mType: "movie" | "tv") => {
+      const qs = new URLSearchParams({
+        api_key: TMDB_API_KEY,
+        language: "en-US",
+        include_adult: "false",
+        page: String(page),
+        ...spec.tmdbParams,
+      });
 
-    fetch(`${TMDB_BASE_URL}${mediaEndpoint}?${qs.toString()}`, {
-      signal: controller.signal,
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active || controller.signal.aborted || !data?.results) return;
-        const mType: "movie" | "tv" = mediaEndpoint === "discover/tv" ? "tv" : "movie";
-        const mapped: MediaItem[] = [];
-        for (const row of data.results) {
-          if (!row?.id || !row?.poster_path) continue;
-          const title = row.title || row.name;
-          if (!title) continue;
-          mapped.push({
-            id: `${mType}-${row.id}`,
-            title,
-            description: row.overview || "",
-            image: `https://image.tmdb.org/t/p/w500${row.poster_path}`,
-            backdrop: row.backdrop_path
-              ? `https://image.tmdb.org/t/p/w1280${row.backdrop_path}`
-              : undefined,
-            href: `/details?id=${row.id}&type=${mType}`,
-            genre: spec.label,
-            year: (row.release_date || row.first_air_date || "").slice(0, 4),
-            rating: row.vote_average ? Number(row.vote_average).toFixed(1) : undefined,
-            mediaType: mType,
-            releaseDate: row.release_date || row.first_air_date,
-          } as MediaItem);
+      // Combine user's chosen Genre tab when not on Trending
+      if (selectedGenre && selectedGenre !== "Trending") {
+        const gId =
+          mType === "tv"
+            ? GENRE_NAME_TO_TMDB_TV[selectedGenre]
+            : GENRE_NAME_TO_TMDB_MOVIE[selectedGenre];
+        if (gId) {
+          qs.set("with_genres", String(gId));
         }
-        setMoodItems(mapped);
-        setTotalPages(Math.min(20, Number(data.total_pages) || 1));
+      }
+
+      // Respect Streaming Provider pill (Netflix / Prime / Disney+)
+      const provId = PROVIDER_TO_TMDB_ID[providerFilter];
+      if (provId) {
+        qs.set("with_watch_providers", provId);
+        qs.set("watch_region", "US");
+      }
+
+      // Respect Age rating safety
+      if (userAge < 13 && mType === "movie") {
+        qs.set("certification_country", "US");
+        qs.set("certification.lte", "PG");
+      }
+
+      if (mType === "tv") {
+        if (qs.has("primary_release_date.gte")) {
+          qs.set("first_air_date.gte", qs.get("primary_release_date.gte")!);
+          qs.delete("primary_release_date.gte");
+        }
+        if (qs.has("primary_release_date.lte")) {
+          qs.set("first_air_date.lte", qs.get("primary_release_date.lte")!);
+          qs.delete("primary_release_date.lte");
+        }
+        if (qs.get("sort_by") === "primary_release_date.desc") {
+          qs.set("sort_by", "first_air_date.desc");
+        }
+      }
+      return `${TMDB_BASE_URL}discover/${mType}?${qs.toString()}`;
+    };
+
+    const mapRows = (rows: any[], mType: "movie" | "tv"): MediaItem[] => {
+      const out: MediaItem[] = [];
+      for (const row of rows || []) {
+        if (!row?.id || !row?.poster_path) continue;
+        const title = row.title || row.name;
+        if (!title) continue;
+        out.push({
+          id: `${mType}-${row.id}`,
+          title,
+          description: row.overview || "",
+          image: `https://image.tmdb.org/t/p/w500${row.poster_path}`,
+          backdrop: row.backdrop_path
+            ? `https://image.tmdb.org/t/p/w1280${row.backdrop_path}`
+            : undefined,
+          href: `/details?id=${row.id}&type=${mType}`,
+          genre: spec.label,
+          year: (row.release_date || row.first_air_date || "").slice(0, 4),
+          rating: row.vote_average ? Number(row.vote_average).toFixed(1) : undefined,
+          mediaType: mType,
+          releaseDate: row.release_date || row.first_air_date,
+          genreIds: Array.isArray(row.genre_ids) ? row.genre_ids : [],
+        } as MediaItem);
+      }
+      return out;
+    };
+
+    const endpoints: Array<"movie" | "tv"> =
+      activeTab === "TV Shows"
+        ? ["tv"]
+        : activeTab === "Home"
+          ? ["movie", "tv"]
+          : ["movie"];
+
+    Promise.all(
+      endpoints.map((mType) =>
+        fetch(buildDiscoverUrl(mType), { signal: controller.signal })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => ({
+            mType,
+            items: mapRows(data?.results || [], mType),
+            totalPages: Number(data?.total_pages) || 1,
+          }))
+      )
+    )
+      .then((results) => {
+        if (!active || controller.signal.aborted) return;
+        let combined: MediaItem[] = [];
+        if (results.length === 2) {
+          // Strict Movie -> TV -> Movie -> TV alternation on Home!
+          const mList = results[0].items;
+          const tList = results[1].items;
+          const maxL = Math.max(mList.length, tList.length);
+          for (let i = 0; i < maxL; i++) {
+            if (mList[i]) combined.push(mList[i]);
+            if (tList[i]) combined.push(tList[i]);
+          }
+        } else {
+          combined = results[0]?.items || [];
+        }
+        const maxPages = Math.max(...results.map((r) => r.totalPages), 1);
+        setMoodItems(combined);
+        setTotalPages(Math.min(20, maxPages));
       })
       .catch((err: unknown) => {
         if ((err as { name?: string })?.name === "AbortError") return;
@@ -2048,7 +2283,7 @@ function Home() {
       active = false;
       controller.abort();
     };
-  }, [moodPreset, activeTab, page]);
+  }, [moodPreset, activeTab, page, selectedGenre, providerFilter, userAge]);
 
   // Smart Suggestions for My List
   useEffect(() => {
@@ -2540,6 +2775,15 @@ function Home() {
       if (isTitleDisliked(item.id) || isTitleBroken(item.id)) return false;
       if (!isAllowedForAge((item as any).certification, item.genre, userAge)) return false;
 
+      // Strict Tab Media Purity: Movies & In Theaters = Movies ONLY; TV Shows = TV ONLY
+      const itemKind = getDetailsSearch(item).type;
+      if ((activeTab === "Movies" || activeTab === "In Theaters") && itemKind !== "movie") {
+        return false;
+      }
+      if (activeTab === "TV Shows" && itemKind !== "tv") {
+        return false;
+      }
+
       const releaseDateStr = (item as any).releaseDate || (item as any).release_date || (item as any).first_air_date;
       if (releaseDateStr) {
         const releaseTime = new Date(releaseDateStr).getTime();
@@ -2590,6 +2834,16 @@ function Home() {
       const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
       if (watchedIdSet.has(cleanId)) return false;
       if (isTitleDisliked(item.id) || isTitleDisliked(cleanId)) return false;
+      if (isTitleBroken(item.id) || isTitleBroken(cleanId)) return false;
+      if (!isAllowedForAge((item as any).certification, item.genre, userAge)) return false;
+
+      const itemKind = getDetailsSearch(item).type;
+      if ((activeTab === "Movies" || activeTab === "In Theaters") && itemKind !== "movie") {
+        return false;
+      }
+      if (activeTab === "TV Shows" && itemKind !== "tv") {
+        return false;
+      }
 
       const releaseDateStr = (item as any).releaseDate || (item as any).release_date || (item as any).first_air_date;
       if (releaseDateStr) {
@@ -2600,10 +2854,10 @@ function Home() {
       }
       return true;
     });
-  }, [heroSourceList, watchedIdSet]);
+  }, [heroSourceList, watchedIdSet, activeTab, userAge]);
 
   type HeroCarouselSlide =
-    | { kind: "media"; key: string; item: MediaItem }
+    | { kind: "media"; key: string; item: MediaItem & { matchReason?: string } }
     | {
         kind: "live_sport";
         key: string;
@@ -2616,12 +2870,6 @@ function Home() {
       };
 
   const carouselSlides = useMemo<HeroCarouselSlide[]>(() => {
-    const mediaSlides: HeroCarouselSlide[] = heroItems.slice(0, 12).map((item) => ({
-      kind: "media",
-      key: `media-${item.id}`,
-      item,
-    }));
-
     const liveSlides: HeroCarouselSlide[] = sportsCarousel.liveMatches.map((match) => ({
       kind: "live_sport",
       key: `live-${match.id}`,
@@ -2634,47 +2882,113 @@ function Home() {
       item,
     }));
 
+    // Strictly alternate Live Sports & Sports On Demand
+    const balancedSports: HeroCarouselSlide[] = [];
+    const maxSports = Math.max(liveSlides.length, odSlides.length);
+    for (let i = 0; i < maxSports; i++) {
+      if (liveSlides[i]) balancedSports.push(liveSlides[i]);
+      if (odSlides[i]) balancedSports.push(odSlides[i]);
+    }
+
+    // 1. SPORTS ON DEMAND TAB -> Strictly Sports ONLY
     if (activeTab === "Sports On Demand") {
-      const combinedSports: HeroCarouselSlide[] = [];
-      const maxLen = Math.max(liveSlides.length, odSlides.length);
-      for (let i = 0; i < maxLen; i++) {
-        if (liveSlides[i]) combinedSports.push(liveSlides[i]);
-        if (odSlides[i]) combinedSports.push(odSlides[i]);
-      }
-      return combinedSports;
+      return buildBalancedFeaturedMix({
+        mode: "sports_only",
+        movies: [],
+        tvShows: [],
+        sports: balancedSports,
+        maxSlides: 12,
+      }).map((entry) => entry.value);
     }
 
-    if (liveSlides.length === 0 && odSlides.length === 0) {
-      return mediaSlides;
+    // 2. MOVIES & IN THEATERS TABS -> Strictly Movies ONLY (Zero TV, Zero Sports!)
+    if (activeTab === "Movies" || activeTab === "In Theaters") {
+      const pureMovies = heroItems.filter((item) => getDetailsSearch(item).type === "movie");
+      return buildBalancedFeaturedMix({
+        mode: "movies_only",
+        movies: pureMovies,
+        tvShows: [],
+        sports: [],
+        maxSlides: 12,
+      }).map((entry) => ({
+        kind: "media" as const,
+        key: `media-${entry.value.id}`,
+        item: entry.value,
+      }));
     }
 
-    const extraSports: HeroCarouselSlide[] = [];
-    const maxExtra = Math.max(liveSlides.length, odSlides.length);
-    for (let i = 0; i < maxExtra; i++) {
-      if (liveSlides[i]) extraSports.push(liveSlides[i]);
-      if (odSlides[i]) extraSports.push(odSlides[i]);
+    // 3. TV SHOWS TAB -> Strictly TV-Appropriate Content ONLY (TV Shows + TV Sports, Zero Movies!)
+    if (activeTab === "TV Shows") {
+      const pureTv = heroItems.filter((item) => getDetailsSearch(item).type === "tv");
+      return buildBalancedFeaturedMix({
+        mode: "tv_and_sports",
+        movies: [],
+        tvShows: pureTv,
+        sports: balancedSports,
+        maxSlides: 12,
+      }).map((entry) =>
+        entry.bucket === "sport"
+          ? entry.value
+          : {
+              kind: "media" as const,
+              key: `media-${entry.value.id}`,
+              item: entry.value,
+            }
+      );
     }
 
-    const interleaved: HeroCarouselSlide[] = [];
-    let sportCursor = 0;
+    // 4. HOME TAB -> Personalized Algorithm (Watched + In-Progress + Favorites + Saved + Cast + Studios + Ratings + Genres)
+    //    with Recent Top-Liked TMDB / In Theaters / Just-Released TV + Sports Fallback,
+    //    STRICTLY spaced in comforting Movie -> TV -> Movie -> TV -> Sport cadence (ZERO clumping!)
+    if (activeTab === "Home") {
+      const fallbackMovies = heroItems.filter(
+        (item) => getDetailsSearch(item).type === "movie"
+      ) as FeaturedMediaItem[];
+      const fallbackTv = heroItems.filter(
+        (item) => getDetailsSearch(item).type === "tv"
+      ) as FeaturedMediaItem[];
 
-    if (extraSports[0]?.kind === "live_sport" && extraSports[0].match.isLive) {
-      interleaved.push(extraSports[sportCursor++]);
+      const algoMovies =
+        homeFeatured && homeFeatured.movies.length > 0
+          ? homeFeatured.movies
+          : fallbackMovies;
+      const algoTv =
+        homeFeatured && homeFeatured.tvShows.length > 0
+          ? homeFeatured.tvShows
+          : fallbackTv;
+
+      return buildBalancedFeaturedMix({
+        mode: "home",
+        movies: algoMovies,
+        tvShows: algoTv,
+        sports: balancedSports,
+        maxSlides: 15,
+      }).map((entry) =>
+        entry.bucket === "sport"
+          ? entry.value
+          : {
+              kind: "media" as const,
+              key: `media-${entry.value.id}`,
+              item: entry.value,
+            }
+      );
     }
 
-    for (let i = 0; i < mediaSlides.length; i++) {
-      interleaved.push(mediaSlides[i]);
-      if ((i + 1) % 2 === 0 && sportCursor < extraSports.length) {
-        interleaved.push(extraSports[sportCursor++]);
-      }
-    }
-
-    while (sportCursor < extraSports.length) {
-      interleaved.push(extraSports[sportCursor++]);
-    }
-
-    return interleaved;
-  }, [heroItems, sportsCarousel, activeTab]);
+    // 5. MY LIST TAB -> Balanced Movie -> TV -> Movie -> TV suggestions
+    const listMovies = heroItems.filter((item) => getDetailsSearch(item).type === "movie");
+    const listTv = heroItems.filter((item) => getDetailsSearch(item).type === "tv");
+    return buildBalancedFeaturedMix({
+      mode: "home",
+      movies: listMovies,
+      tvShows: listTv,
+      sports: [],
+      maxSlides: 12,
+    }).map((entry) => ({
+      kind: "media" as const,
+      key: `media-${entry.value.id}`,
+      item: entry.value as MediaItem,
+    }));
+  }, [heroItems, homeFeatured, sportsCarousel, activeTab]);
 
   useEffect(() => {
     setCurrentHeroIndex(0);
@@ -2814,18 +3128,32 @@ function Home() {
       <style>{INDEX_OVERHAUL_STYLES}</style>
       <AppWallpaper />
       <div className="relative z-10 w-full box-border">
-        {/* Top Navigation Bar (Clean Transparent Container — Zero Ugly Black Box, Zero Home Cut-Off!) */}
-        <div className="mb-3 sm:mb-4 mt-1 px-3 sm:px-6">
+        {/* Top Navigation Tabs (Clean Individual Pill Tabs — Zero Pillar Bar, Zero Portrait Truncation!) */}
+        <nav aria-label="Main Categories" className="mb-3 sm:mb-4 mt-1 px-2.5 sm:px-6">
           <div className="mx-auto flex max-w-7xl items-center justify-center text-center">
-            <ArmoredPillRail
-              options={visibleNavTabs.map((tab) => ({ id: tab, label: tab }))}
+            <ArmoredTabBar
+              options={visibleNavTabs.map((tab) => {
+                const meta = NAV_TAB_META[tab];
+                const savedTabPage = perTabMemoryRef.current[tab]?.page;
+                return {
+                  id: tab,
+                  label: meta.shortLabel,
+                  icon: meta.icon,
+                  title: tab,
+                  badge:
+                    savedTabPage && savedTabPage > 1 && tab !== activeTab
+                      ? `P${savedTabPage}`
+                      : undefined,
+                };
+              })}
               activeId={activeTab}
               onSelect={(id) => handleTabSelect(id as NavTab)}
-              isLowRam={isLowRam}
+              variant="primary"
+              ariaLabel="RABBiT TV Categories"
               maxWidthClass="max-w-7xl"
             />
           </div>
-        </div>
+        </nav>
 
         {/* Floating Quick Action Toast */}
         {toastMsg && (
@@ -2969,9 +3297,16 @@ function Home() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                           <span
-                            className={`rounded-full border border-white/20 bg-black/80 px-3 py-1 text-[10px] font-black uppercase tracking-[0.18em] ${themeStyles.accentText}`}
+                            className={`rounded-full border border-white/20 bg-black/80 px-3 py-1 text-[10px] font-black uppercase tracking-[0.14em] ${themeStyles.accentText}`}
                           >
-                            ★ Featured • {activeSlide.item.genre ?? "Entertainment"}
+                            ★{" "}
+                            {activeSlide.item.matchReason ||
+                              `Featured • ${activeSlide.item.genre ?? "Entertainment"}`}
+                          </span>
+                          <span className="rounded-full border border-white/15 bg-black/80 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-cyan-200">
+                            {getDetailsSearch(activeSlide.item).type === "tv"
+                              ? "📺 TV Series"
+                              : "🎬 Movie"}
                           </span>
                           {activeSlide.item.rating && (
                             <span className="rounded-full border border-yellow-400/45 bg-black/80 px-2.5 py-1 text-[10.5px] font-black text-yellow-300">
@@ -3722,24 +4057,21 @@ function Home() {
           {/* GENRES, ARMORED MOOD PRESETS TRACK & STATIC CENTERED SCALING PROVIDERS */}
           {activeTab !== "My List" && activeTab !== "Sports On Demand" && (
             <section className="space-y-3 flex flex-col items-center justify-center text-center w-full">
-              {/* Genre Armored Pill Rail (Zero Cut-Off!) */}
+              {/* Genre Pill Tabs (Zero Pillar Bar, Full Portrait Visibility!) */}
               <div className="flex justify-center w-full">
-                <ArmoredPillRail
+                <ArmoredTabBar
                   options={genreCategories.map((genre) => ({ id: genre, label: genre }))}
                   activeId={selectedGenre}
-                  onSelect={(id) => {
-                    tapClick();
-                    setMoodPreset("none");
-                    setSelectedGenre(id);
-                  }}
-                  isLowRam={isLowRam}
+                  onSelect={handleGenreSelect}
+                  variant="sub"
+                  ariaLabel="Genre Filter Tabs"
                   maxWidthClass="max-w-5xl"
                 />
               </div>
 
-              {/* Mood & Era Quick-Vibe Bar Inside Custom Armored Pill Track Wrapper + Pill Button Wrappers */}
+              {/* Mood & Era Pill Tabs (Zero Pillar Bar, Full Portrait Visibility!) */}
               <div className="flex justify-center w-full">
-                <ArmoredPillRail
+                <ArmoredTabBar
                   options={MOOD_PRESETS.map((m) => ({
                     id: m.id,
                     label: m.label,
@@ -3747,12 +4079,9 @@ function Home() {
                     title: m.description,
                   }))}
                   activeId={moodPreset}
-                  onSelect={(id) => {
-                    tapClick();
-                    const picked = id as MoodPresetId;
-                    setMoodPreset(moodPreset === picked && picked !== "none" ? "none" : picked);
-                  }}
-                  isLowRam={isLowRam}
+                  onSelect={(id) => handleMoodSelect(id as MoodPresetId)}
+                  variant="sub"
+                  ariaLabel="Mood & Era Tabs"
                   maxWidthClass="max-w-5xl"
                 />
               </div>
@@ -3864,7 +4193,7 @@ function Home() {
                           : `${activeTab} Catalog`}
                     </h3>
                     <span className={`text-xs font-extrabold whitespace-nowrap ${themeStyles.accentText}`}>
-                      ({filteredItems.length} titles)
+                      ({filteredItems.length} titles{totalPages > 1 ? ` • Page ${page}/${totalPages}` : ""})
                     </span>
                   </div>
 
