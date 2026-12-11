@@ -44,43 +44,63 @@ const FALLBACK_FILENAMES = [
 ];
 
 /**
- * Build-Time Folder Auto-Scraper (Vite / Rolldown Native):
- * Automatically discovers every video placed in /assets/Splash-intros/ at build time
- * without bundling 45+ MB of duplicate video files into the APK.
+ * Build-Time Physical APK Auto-Bundler (Vite / Rolldown Native):
+ * Eagerly bundles EVERY video inside /assets/Splash-intros/ straight into the
+ * compiled APK & web build so splash intros play instantaneously from local
+ * device storage with zero network wait or timeouts (100% offline-ready).
+ * Any future videos added to GitHub later still stream automatically via the
+ * 6-hour remote folder scan until the next APK rebuild bundles them too.
  */
-const BUILD_SPLASH_INTROS_GLOB = import.meta.glob(
+const BUNDLED_SPLASH_INTROS_GLOB = import.meta.glob(
   [
     "/assets/Splash-intros/*.{mp4,webm,mov,m4v,MP4,WEBM,MOV,M4V}",
     "/assets/splash-intros/*.{mp4,webm,mov,m4v,MP4,WEBM,MOV,M4V}",
   ],
   {
-    eager: false,
+    eager: true,
     query: "?url",
     import: "default",
   }
-);
+) as Record<string, string>;
 
-function getBuildScrapedSplashFiles(): { id: string; folder: string }[] {
-  const results: { id: string; folder: string }[] = [];
-  const paths = Object.keys(BUILD_SPLASH_INTROS_GLOB).sort((a, b) =>
+interface BuildBundledSplashEntry {
+  id: string;
+  folder: string;
+  bundledUrl: string;
+}
+
+const BUNDLED_URL_BY_FILENAME = new Map<string, string>();
+const BUNDLED_SPLASH_FILES: BuildBundledSplashEntry[] = (() => {
+  const results: BuildBundledSplashEntry[] = [];
+  const entries = Object.entries(BUNDLED_SPLASH_INTROS_GLOB).sort(([a], [b]) =>
     a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
   );
-  for (const fullPath of paths) {
+  for (const [fullPath, resolvedUrl] of entries) {
     const parts = fullPath.split("/").filter(Boolean);
     const filename = parts[parts.length - 1] || "";
     const folder = parts.length >= 2 ? parts[parts.length - 2] : SPLASH_FOLDER;
-    if (filename && VIDEO_EXT_RE.test(filename)) {
-      results.push({ id: filename, folder });
+    if (
+      filename &&
+      VIDEO_EXT_RE.test(filename) &&
+      typeof resolvedUrl === "string" &&
+      resolvedUrl.length > 0
+    ) {
+      const key = filename.toLowerCase();
+      if (!BUNDLED_URL_BY_FILENAME.has(key)) {
+        BUNDLED_URL_BY_FILENAME.set(key, resolvedUrl);
+        results.push({ id: filename, folder, bundledUrl: resolvedUrl });
+      }
     }
   }
   return results;
-}
+})();
 
 export interface SplashIntroItem {
   id: string; // exact filename with .mp4
   name: string; // full filename without extension
   folder: string;
   isStaffExclusive: boolean;
+  isBundledLocally: boolean;
   sources: string[];
 }
 
@@ -95,15 +115,26 @@ export function stripVideoExtension(filename: string): string {
 
 export function buildSplashVideoSources(
   filename: string,
-  folder = SPLASH_FOLDER
+  folder = SPLASH_FOLDER,
+  bundledUrl?: string
 ): string[] {
+  const clean = String(filename || "").trim();
   const encodedFolder = encodeURIComponent(folder);
-  const encodedFile = encodeURIComponent(filename);
-  return [
-    `/assets/${encodedFolder}/${encodedFile}`,
+  const encodedFile = encodeURIComponent(clean);
+  const resolvedBundled =
+    bundledUrl || BUNDLED_URL_BY_FILENAME.get(clean.toLowerCase()) || "";
+
+  const urls: string[] = [];
+  // 1. Physically bundled APK/local asset FIRST (instant playback, 0ms network wait, works offline!)
+  if (resolvedBundled) {
+    urls.push(resolvedBundled);
+  }
+  // 2. Direct GitHub raw mirrors as fallback for brand-new videos uploaded after the APK was compiled
+  urls.push(
     `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/main/assets/${encodedFolder}/${encodedFile}`,
-    `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/raw/refs/heads/main/assets/${encodedFolder}/${encodedFile}`,
-  ];
+    `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/raw/refs/heads/main/assets/${encodedFolder}/${encodedFile}`
+  );
+  return urls;
 }
 
 /**
@@ -195,20 +226,26 @@ export function getSplashIntroCatalog(options?: {
 
   const byId = new Map<string, SplashIntroItem>();
 
-  const register = (filename: string, folder = SPLASH_FOLDER) => {
+  const register = (
+    filename: string,
+    folder = SPLASH_FOLDER,
+    bundledUrl?: string
+  ) => {
     const clean = String(filename || "").trim();
     if (!clean || !VIDEO_EXT_RE.test(clean)) return;
-    const isStaffExclusive =
-      clean.toLowerCase() === STAFF_SPLASH_FILENAME.toLowerCase();
+    const key = clean.toLowerCase();
+    const isStaffExclusive = key === STAFF_SPLASH_FILENAME.toLowerCase();
     if (isStaffExclusive && !includeStaff) return;
-    if (byId.has(clean)) return;
+    if (byId.has(key)) return;
 
-    byId.set(clean, {
+    const resolvedBundled = bundledUrl || BUNDLED_URL_BY_FILENAME.get(key);
+    byId.set(key, {
       id: clean,
       name: stripVideoExtension(clean),
       folder,
       isStaffExclusive,
-      sources: buildSplashVideoSources(clean, folder),
+      isBundledLocally: Boolean(resolvedBundled),
+      sources: buildSplashVideoSources(clean, folder, resolvedBundled),
     });
   };
 
@@ -217,8 +254,8 @@ export function getSplashIntroCatalog(options?: {
     register(STAFF_SPLASH_FILENAME, SPLASH_FOLDER);
   }
 
-  for (const item of getBuildScrapedSplashFiles()) {
-    register(item.id, item.folder || SPLASH_FOLDER);
+  for (const item of BUNDLED_SPLASH_FILES) {
+    register(item.id, item.folder || SPLASH_FOLDER, item.bundledUrl);
   }
 
   const cached = readCachedRemoteFiles();
