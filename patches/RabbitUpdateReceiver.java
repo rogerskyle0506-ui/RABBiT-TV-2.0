@@ -81,9 +81,12 @@ public class RabbitUpdateReceiver extends BroadcastReceiver {
         File[] files = dir.listFiles();
         if (files == null) return;
         for (File f : files) {
-            if (f != null && f.isFile() && f.getName().toLowerCase().endsWith(".apk")) {
-                //noinspection ResultOfMethodCallIgnored
-                f.delete();
+            if (f != null && f.isFile()) {
+                String lower = f.getName().toLowerCase();
+                if (lower.endsWith(".apk") || lower.endsWith(".apk.part")) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
             }
         }
     }
