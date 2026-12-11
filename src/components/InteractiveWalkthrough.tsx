@@ -685,7 +685,8 @@ function getClampedCardPosition(
     };
   }
 
-  // Right-docked Crystal Sidebar: place card cleanly to the LEFT of the sidebar!
+  // Right-docked Crystal Sidebar: place card cleanly to the LEFT on wide screens,
+  // or opposite the highlighted Sidebar section (top vs bottom) on narrow portrait phones!
   if (needsSidebar || rect.left > vw * 0.42) {
     if (rect.left - cardWidth - margin * 2 >= 0) {
       const idealTop = rect.top + rect.height / 2 - cardHeight / 2;
@@ -695,6 +696,21 @@ function getClampedCardPosition(
           Math.max(margin, vh - cardHeight - margin)
         ),
         left: Math.round(rect.left - cardWidth - margin),
+      };
+    }
+
+    if (needsSidebar) {
+      const targetMidY = rect.top + rect.height / 2;
+      const centeredLeft = Math.max(margin, Math.round((vw - cardWidth) / 2));
+      if (targetMidY > vh * 0.52) {
+        return {
+          top: margin,
+          left: centeredLeft,
+        };
+      }
+      return {
+        top: Math.max(margin, vh - cardHeight - margin),
+        left: centeredLeft,
       };
     }
   }
@@ -805,10 +821,22 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
   const [targetRect, setTargetRect] = useState<SpotlightRect | null>(null);
   const [targetFound, setTargetFound] = useState<boolean>(false);
   const [viewportTick, setViewportTick] = useState<number>(0);
+  const [peekCollapsed, setPeekCollapsed] = useState<boolean>(false);
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const nextBtnRef = useRef<HTMLButtonElement | null>(null);
   const autoLaunchTriggeredRef = useRef<boolean>(false);
+
+  // Keep latest parent callbacks in refs so RootComponent re-renders (e.g. closing the Sidebar)
+  // NEVER re-trigger the step coordination effect or snap the Sidebar back open!
+  const onCloseRef = useRef(onClose);
+  const onCompleteRef = useRef(onComplete);
+  const onNavigateRef = useRef(onNavigate);
+  const onToggleSidebarRef = useRef(onToggleSidebar);
+  onCloseRef.current = onClose;
+  onCompleteRef.current = onComplete;
+  onNavigateRef.current = onNavigate;
+  onToggleSidebarRef.current = onToggleSidebar;
 
   const currentStep = WALKTHROUGH_STEPS[stepIndex] || WALKTHROUGH_STEPS[0];
   const currentChapter = useMemo(
@@ -900,23 +928,25 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
       } catch {
         // ignore
       }
-      onToggleSidebar?.(false);
+      onToggleSidebarRef.current?.(false);
       window.dispatchEvent(
         new CustomEvent(SIDEBAR_TOGGLE_EVENT, { detail: { open: false } })
       );
       setInternalOpen(false);
       setShowChapterMenu(false);
+      setPeekCollapsed(false);
       if (completed) {
-        onComplete?.();
+        onCompleteRef.current?.();
       } else {
-        onClose?.();
+        onCloseRef.current?.();
       }
     },
-    [onClose, onComplete, onToggleSidebar]
+    []
   );
 
   const goNext = useCallback(() => {
     setShowChapterMenu(false);
+    setPeekCollapsed(false);
     if (stepIndex < totalSteps - 1) {
       setStepIndex((prev) => prev + 1);
     } else {
@@ -926,6 +956,7 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
 
   const goPrev = useCallback(() => {
     setShowChapterMenu(false);
+    setPeekCollapsed(false);
     setStepIndex((prev) => Math.max(0, prev - 1));
   }, []);
 
@@ -935,50 +966,52 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
       setStepIndex(idx);
       setShowWelcomeGate(false);
       setShowChapterMenu(false);
+      setPeekCollapsed(false);
     }
   }, []);
 
-  // Coordinate sidebar visibility, active accordion section, scroll & route hints
+  // Coordinate sidebar visibility, active accordion section, scroll & route hints.
+  // Runs STRICTLY once when entering a step (never on parent re-renders) so manually
+  // closing the Sidebar never triggers an infinite re-open loop!
   useEffect(() => {
     if (!isVisible || showWelcomeGate) return;
+    const step = WALKTHROUGH_STEPS[stepIndex] || WALKTHROUGH_STEPS[0];
 
-    if (typeof currentStep.needsSidebar === "boolean") {
-      onToggleSidebar?.(currentStep.needsSidebar);
+    if (typeof step.needsSidebar === "boolean") {
+      onToggleSidebarRef.current?.(step.needsSidebar);
       window.dispatchEvent(
         new CustomEvent(SIDEBAR_TOGGLE_EVENT, {
-          detail: { open: currentStep.needsSidebar },
+          detail: { open: step.needsSidebar },
         })
       );
     }
 
     let sectionTimer: number | undefined;
-    if (currentStep.needsSidebar) {
+    if (step.needsSidebar) {
       sectionTimer = window.setTimeout(() => {
         window.dispatchEvent(
           new CustomEvent(SIDEBAR_SECTION_EVENT, {
             detail: {
               section:
-                currentStep.sidebarSection !== undefined
-                  ? currentStep.sidebarSection
-                  : null,
-              scrollTarget: currentStep.sidebarScrollTarget || null,
+                step.sidebarSection !== undefined ? step.sidebarSection : null,
+              scrollTarget: step.sidebarScrollTarget || null,
             },
           })
         );
       }, 120);
     }
 
-    if (currentStep.routeHint && onNavigate) {
+    if (step.routeHint && onNavigateRef.current) {
       try {
-        if (window.location.pathname !== currentStep.routeHint) {
-          onNavigate(currentStep.routeHint);
+        if (window.location.pathname !== step.routeHint) {
+          onNavigateRef.current(step.routeHint);
         }
       } catch {
         // ignore navigation errors
       }
     }
 
-    if (currentStep.scrollToBottom) {
+    if (step.scrollToBottom) {
       try {
         window.scrollTo({
           top: document.documentElement.scrollHeight,
@@ -992,7 +1025,7 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
     return () => {
       if (sectionTimer) window.clearTimeout(sectionTimer);
     };
-  }, [isVisible, showWelcomeGate, currentStep, onNavigate, onToggleSidebar]);
+  }, [isVisible, showWelcomeGate, stepIndex]);
 
   // Spotlight measurement + optional click-to-advance listener
   useEffect(() => {
@@ -1109,8 +1142,8 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, [isVisible, showWelcomeGate, showChapterMenu, goNext, goPrev, finishWalkthrough]);
 
   // Keep Next button focused for smooth TV remote navigation
@@ -1125,8 +1158,13 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
   }
 
   const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-  const cardWidth = Math.min(430, Math.max(290, vw - 32));
-  const estimatedHeight = cardRef.current?.offsetHeight || 320;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const isCompactSidebarOverlay = Boolean(currentStep.needsSidebar && vw < 820);
+  const cardWidth = Math.min(430, Math.max(290, vw - 24));
+  const fallbackEstHeight = isCompactSidebarOverlay
+    ? Math.min(310, Math.round(vh * 0.44))
+    : 320;
+  const estimatedHeight = cardRef.current?.offsetHeight || fallbackEstHeight;
   const pos = getClampedCardPosition(
     showWelcomeGate ? null : targetRect,
     cardWidth,
@@ -1164,7 +1202,7 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
           --wt-muted: #cbd5e1;
           position: fixed;
           inset: 0;
-          z-index: 99999;
+          z-index: 100080;
           pointer-events: none;
           font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           color: var(--wt-text);
@@ -1176,6 +1214,36 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
           backdrop-filter: blur(3px);
           -webkit-backdrop-filter: blur(3px);
           pointer-events: auto;
+        }
+        .rabtv-wt-backdrop--passthrough {
+          background: rgba(5, 7, 15, 0.28);
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
+          pointer-events: none;
+        }
+        .rabtv-wt-card--compact-sidebar {
+          max-height: min(46dvh, 340px) !important;
+          padding: 14px 18px !important;
+        }
+        .rabtv-wt-peek-pill {
+          position: fixed;
+          bottom: 14px;
+          left: 50%;
+          transform: translateX(-50%);
+          z-index: 20;
+          pointer-events: auto;
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          padding: 8px 14px;
+          border-radius: 999px;
+          background: rgba(12, 10, 9, 0.96);
+          border: 1.5px solid rgba(168, 85, 247, 0.75);
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.88), 0 0 18px rgba(168, 85, 247, 0.35);
+          color: #ffffff;
+          font-size: 12px;
+          font-weight: 800;
+          max-width: calc(100vw - 24px);
         }
         .rabtv-wt-spotlight {
           position: fixed;
@@ -1470,7 +1538,7 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
         }
       `}</style>
 
-      {!showWelcomeGate && targetRect ? (
+      {!showWelcomeGate && !peekCollapsed && targetRect ? (
         <div
           className="rabtv-wt-spotlight"
           style={{
@@ -1480,9 +1548,15 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
             height: targetRect.height,
           }}
         />
-      ) : (
-        <div className="rabtv-wt-backdrop" />
-      )}
+      ) : !peekCollapsed ? (
+        <div
+          className={`rabtv-wt-backdrop ${
+            !showWelcomeGate && currentStep.needsSidebar
+              ? "rabtv-wt-backdrop--passthrough"
+              : ""
+          }`}
+        />
+      ) : null}
 
       {showWelcomeGate ? (
         <div
@@ -1574,10 +1648,38 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
             </div>
           </div>
         </div>
+      ) : peekCollapsed ? (
+        <div className="rabtv-wt-peek-pill">
+          <span style={{ whiteSpace: "nowrap" }}>
+            🧭 Tour {stepIndex + 1}/{totalSteps}
+          </span>
+          <button
+            type="button"
+            className="rabtv-wt-btn"
+            style={{ padding: "5px 12px", fontSize: 11.5 }}
+            onClick={() => setPeekCollapsed(false)}
+          >
+            <span className="rabtv-wt-btn-art" style={{ backgroundImage: `url(${IMG_WT_BTN_IDLE})` }} />
+            <span className="rabtv-wt-btn-scrim" />
+            <span className="rabtv-wt-btn-label">Show Card</span>
+          </button>
+          <button
+            type="button"
+            className="rabtv-wt-btn"
+            style={{ padding: "5px 12px", fontSize: 11.5 }}
+            onClick={goNext}
+          >
+            <span className="rabtv-wt-btn-art" style={{ backgroundImage: `url(${IMG_WT_BTN_PRIMARY})` }} />
+            <span className="rabtv-wt-btn-scrim" />
+            <span className="rabtv-wt-btn-label">Next →</span>
+          </button>
+        </div>
       ) : (
         <div
           ref={cardRef}
-          className="rabtv-wt-card"
+          className={`rabtv-wt-card ${
+            isCompactSidebarOverlay ? "rabtv-wt-card--compact-sidebar" : ""
+          }`}
           style={{
             width: cardWidth,
             top: pos.top,
@@ -1606,10 +1708,23 @@ export const InteractiveWalkthrough: React.FC<InteractiveWalkthroughProps> = ({
                 </span>
               </button>
 
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: "var(--wt-muted)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--wt-muted)", whiteSpace: "nowrap" }}>
                   {stepIndex + 1} / {totalSteps}
                 </span>
+                {currentStep.needsSidebar && (
+                  <button
+                    type="button"
+                    className="rabtv-wt-btn"
+                    style={{ padding: "5px 9px", fontSize: 11 }}
+                    onClick={() => setPeekCollapsed(true)}
+                    title="Minimize card to peek at the Sidebar"
+                  >
+                    <span className="rabtv-wt-btn-art" style={{ backgroundImage: `url(${IMG_WT_BTN_IDLE})` }} />
+                    <span className="rabtv-wt-btn-scrim" />
+                    <span className="rabtv-wt-btn-label">👁️ Peek</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="rabtv-wt-btn"
