@@ -62,6 +62,8 @@ const PERIODIC_CHECK_INTERVAL_MS = 90 * 60 * 1000; // 1.5 hours (90 mins) repeat
 const URGENT_NAG_INTERVAL_MS = 20 * 60 * 1000; // 20 mins nag when within 5 releases of brickwall
 const HARD_BRICKWALL_RELEASES_BEHIND = 11; // >= 11 releases behind -> unbypassable Brickwall
 const WARNING_ZONE_RELEASES_BEHIND = HARD_BRICKWALL_RELEASES_BEHIND - 5; // 6–10 releases behind
+const MAX_NATIVE_APK_BYTES = 1024 * 1024 * 1024; // 1 GB ceiling passed to native RabbitUpdater plugin
+const MAX_JS_SHA256_BYTES = 80 * 1024 * 1024; // Never read >80 MB APKs into WebView Base64 RAM (avoids OOM on 200+ MB builds)
 
 const LAST_CHECK_STORAGE_KEY = "rabtv_updater_last_check_v3";
 const LAST_NAG_STORAGE_KEY = "rabtv_updater_last_nag_v3";
@@ -876,11 +878,13 @@ async function tryNativeDirectApkDownload(
   url: string,
   fileName: string,
   expectedSha256?: string,
-  onProgress?: (p: UpdateDownloadProgress) => void
-): Promise<boolean> {
-  if (typeof window === "undefined") return false;
+  onProgress?: (p: UpdateDownloadProgress) => void,
+  fileSizeBytes?: number
+): Promise<{ ok: boolean; failureReason?: string }> {
+  if (typeof window === "undefined") return { ok: false };
 
   const safeFileName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+  let lastFailureReason = "";
 
   // ── TIER 1: Custom Native Android `RabbitUpdater` Capacitor Plugin ──────────
   const customBridge =
@@ -906,6 +910,9 @@ async function tryNativeDirectApkDownload(
             const loaded = Number(ev?.loadedBytes) || undefined;
             const total = Number(ev?.totalBytes) || undefined;
             const stage = ev?.stage || "downloading";
+            if (stage === "error" && ev?.message) {
+              lastFailureReason = String(ev.message);
+            }
             const sizeInfo =
               loaded && total
                 ? ` (${formatBytesToMb(loaded)} / ${formatBytesToMb(total)})`
@@ -934,6 +941,8 @@ async function tryNativeDirectApkDownload(
         fileName: safeFileName,
         expectedSha256: normalizeSha256(expectedSha256) || "",
         autoRelaunch: true,
+        maxSizeBytes: MAX_NATIVE_APK_BYTES,
+        expectedSizeBytes: fileSizeBytes || 0,
       });
 
       if (res && res.permissionRequired) {
@@ -943,7 +952,7 @@ async function tryNativeDirectApkDownload(
           message:
             "Tap 'Allow from this source' in Android Settings, then tap Update again to install!",
         });
-        return true;
+        return { ok: true };
       }
 
       onProgress?.({
@@ -951,8 +960,10 @@ async function tryNativeDirectApkDownload(
         percent: 100,
         message: "Installer launched — tap Install (and Play Protect if prompted)!",
       });
-      return true;
-    } catch (bridgeErr) {
+      return { ok: true };
+    } catch (bridgeErr: any) {
+      const errMsg = String(bridgeErr?.message || bridgeErr || "").trim();
+      if (errMsg) lastFailureReason = errMsg;
       console.warn("Native RabbitUpdater bridge failed, trying Tier 2:", bridgeErr);
     } finally {
       try {
@@ -973,7 +984,7 @@ async function tryNativeDirectApkDownload(
     const Directory = filesystemModule?.Directory;
 
     if (!Filesystem || typeof Filesystem.downloadFile !== "function") {
-      return false;
+      return { ok: false, failureReason: lastFailureReason || undefined };
     }
 
     let fileOpener: any = null;
@@ -994,7 +1005,17 @@ async function tryNativeDirectApkDownload(
     }
 
     if (!fileOpener || typeof fileOpener.open !== "function") {
-      return false;
+      return { ok: false, failureReason: lastFailureReason || undefined };
+    }
+
+    // Clear any stale partial APK before downloading fresh bytes
+    try {
+      await Filesystem.deleteFile({
+        path: safeFileName,
+        directory: Directory?.Cache ?? "CACHE",
+      });
+    } catch {
+      // ignore if file didn't exist
     }
 
     onProgress?.({
@@ -1003,12 +1024,15 @@ async function tryNativeDirectApkDownload(
       message: "Downloading APK directly inside RABBiT TV...",
     });
 
+    let observedBytes = fileSizeBytes || 0;
+
     if (typeof Filesystem.addListener === "function") {
       try {
         fsProgressHandle = await Filesystem.addListener("progress", (ev: any) => {
           if (ev?.url && ev.url !== url) return;
           const loaded = Number(ev?.bytes) || 0;
-          const total = Number(ev?.contentLength) || 0;
+          const total = Number(ev?.contentLength) || fileSizeBytes || 0;
+          observedBytes = Math.max(observedBytes, loaded, total);
           const pct =
             total > 0 ? Math.min(95, Math.round((loaded / total) * 100)) : 45;
           onProgress?.({
@@ -1035,12 +1059,22 @@ async function tryNativeDirectApkDownload(
     });
 
     const savedPath = downloadResult?.path;
-    if (!savedPath) return false;
+    if (!savedPath) {
+      return { ok: false, failureReason: lastFailureReason || "Download returned empty file path." };
+    }
 
-    // Verify SHA-256 on devices with sufficient RAM (skip reading whole APK into JS RAM on 1–2GB sticks)
+    // Verify SHA-256 in JS ONLY for small APKs (<= 80 MB) on non-low-RAM devices.
+    // Reading a 200+ MB APK through Filesystem.readFile encodes ~280+ MB of Base64 in WebView RAM and triggers Android OOM!
     const cleanSha = normalizeSha256(expectedSha256);
     const isLowRam = getHardwareLimits().effectiveMode === "low";
-    if (cleanSha && !isLowRam && typeof Filesystem.readFile === "function") {
+    const isSafeForJsHash =
+      observedBytes > 0 && observedBytes <= MAX_JS_SHA256_BYTES;
+    if (
+      cleanSha &&
+      !isLowRam &&
+      isSafeForJsHash &&
+      typeof Filesystem.readFile === "function"
+    ) {
       try {
         onProgress?.({
           stage: "verifying",
@@ -1068,7 +1102,7 @@ async function tryNativeDirectApkDownload(
               message:
                 "🚨 Security Alert: APK checksum mismatch! Download aborted safely.",
             });
-            return false;
+            return { ok: false, failureReason: "APK SHA-256 checksum mismatch." };
           }
         }
       } catch {
@@ -1088,10 +1122,12 @@ async function tryNativeDirectApkDownload(
       openWithDefault: true,
     });
 
-    return true;
-  } catch (nativeErr) {
+    return { ok: true };
+  } catch (nativeErr: any) {
+    const errMsg = String(nativeErr?.message || nativeErr || "").trim();
+    if (errMsg && !lastFailureReason) lastFailureReason = errMsg;
     console.warn("Tier 2 native APK download unavailable, falling back to Chrome:", nativeErr);
-    return false;
+    return { ok: false, failureReason: lastFailureReason || undefined };
   } finally {
     try {
       await fsProgressHandle?.remove?.();
@@ -1145,6 +1181,7 @@ export async function downloadAndInstallApk(
   onStatus?: (message: string) => void,
   options?: {
     expectedSha256?: string;
+    fileSizeBytes?: number;
     onProgress?: (progress: UpdateDownloadProgress) => void;
   }
 ): Promise<boolean> {
@@ -1170,18 +1207,22 @@ export async function downloadAndInstallApk(
     const isCapacitor = !!(window as any).Capacitor;
 
     if (isCapacitor) {
-      const nativeSuccess = await tryNativeDirectApkDownload(
+      const nativeResult = await tryNativeDirectApkDownload(
         url,
         fileName,
         options?.expectedSha256,
-        emitProgress
+        emitProgress,
+        options?.fileSizeBytes
       );
-      if (nativeSuccess) return true;
+      if (nativeResult.ok) return true;
 
+      const reasonSuffix = nativeResult.failureReason
+        ? ` (${nativeResult.failureReason.slice(0, 110)})`
+        : "";
       emitProgress({
         stage: "fallback",
         percent: 100,
-        message: "Opening official download in Chrome...",
+        message: `Opening official download in Chrome...${reasonSuffix}`,
       });
       return await openReleaseAssetsInChrome(safeReleasePage);
     }
@@ -1712,6 +1753,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
       progressText.textContent = `⏳ Starting secure GitHub download (v${result.latestVersion})...`;
       dlBtn.textContent = `⏳ Updating to v${result.latestVersion}...`;
 
+      progressFill.style.background = "linear-gradient(90deg, #06b6d4, #34d399)";
       const ok = await downloadAndInstallApk(
         result.downloadUrl,
         result.assetName || fallbackFileName,
@@ -1719,14 +1761,22 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
         undefined,
         {
           expectedSha256: result.sha256,
+          fileSizeBytes: result.fileSizeBytes,
           onProgress: (p) => {
             progressFill.style.width = `${Math.max(6, Math.min(100, p.percent))}%`;
             progressText.textContent = p.message;
             if (p.stage === "error") {
               progressText.style.color = "#fca5a5";
               progressFill.style.background = "#ef4444";
+            } else if (p.stage === "fallback") {
+              progressText.style.color = "#fcd34d";
+              progressFill.style.background = "linear-gradient(90deg, #f59e0b, #ea580c)";
             } else if (p.stage === "installing" || p.stage === "permission") {
               progressText.style.color = "#6ee7b7";
+              progressFill.style.background = "linear-gradient(90deg, #06b6d4, #34d399)";
+            } else {
+              progressText.style.color = "#7dd3fc";
+              progressFill.style.background = "linear-gradient(90deg, #06b6d4, #34d399)";
             }
           },
         }
