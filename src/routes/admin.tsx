@@ -6,6 +6,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { createPortal } from "react-dom";
 import { AppWallpaper } from "@/components/AppWallpaper";
+import { resolveRepoAsset } from "@/lib/assets";
 import { AdminBugInbox } from "@/components/AdminBugInbox";
 import { AdminReferralModal } from "@/components/AdminReferralModal";
 import {
@@ -66,32 +67,58 @@ import {
 // =============================================================================
 // REUSED COMMITTED RABBiT TV ASSETS (ZERO NEW IMAGES REQUIRED)
 // =============================================================================
-const IMG_CARD_FRAME =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg";
-const IMG_SECTION_BANNER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-section-banner.jpg";
-const IMG_GREETING_BG =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-greeting-background.jpg";
-const IMG_DETAILS_PANEL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-details-panel-background.jpg";
-const IMG_STAT_CARD =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-stat-card-background.jpg";
-const IMG_EMPTY_STATE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-empty-state.jpg";
-const IMG_PILL_ACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg";
-const IMG_PILL_INACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg";
-const IMG_BTN_PRIMARY =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg";
-const IMG_BTN_ACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-active.jpg";
-const IMG_BTN_IDLE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-idle.jpg";
-const IMG_BTN_DANGER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-danger.jpg";
-const IMG_INPUT_BAR =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-input-bar-background.jpg";
+const IMG_CARD_FRAME = resolveRepoAsset(
+  "rabbit-tv-community-card-frame.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg"
+);
+const IMG_SECTION_BANNER = resolveRepoAsset(
+  "rabbit-tv-community-section-banner.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-section-banner.jpg"
+);
+const IMG_GREETING_BG = resolveRepoAsset(
+  "rabbit-tv-greeting-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-greeting-background.jpg"
+);
+const IMG_DETAILS_PANEL = resolveRepoAsset(
+  "rabbit-tv-details-panel-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-details-panel-background.jpg"
+);
+const IMG_STAT_CARD = resolveRepoAsset(
+  "rabbit-tv-stat-card-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-stat-card-background.jpg"
+);
+const IMG_EMPTY_STATE = resolveRepoAsset(
+  "rabbit-tv-community-empty-state.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-empty-state.jpg"
+);
+const IMG_PILL_ACTIVE = resolveRepoAsset(
+  "rabbit-tv-pill-active-crimson.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg"
+);
+const IMG_PILL_INACTIVE = resolveRepoAsset(
+  "rabbit-tv-pill-inactive-dark.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg"
+);
+const IMG_BTN_PRIMARY = resolveRepoAsset(
+  "rabbit-tv-button-play-primary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg"
+);
+const IMG_BTN_ACTIVE = resolveRepoAsset(
+  "rabbit-tv-player-button-action-active.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-active.jpg"
+);
+const IMG_BTN_IDLE = resolveRepoAsset(
+  "rabbit-tv-player-button-action-idle.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-idle.jpg"
+);
+const IMG_BTN_DANGER = resolveRepoAsset(
+  "rabbit-tv-player-button-action-danger.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-danger.jpg"
+);
+const IMG_INPUT_BAR = resolveRepoAsset(
+  "rabbit-tv-search-input-bar-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-input-bar-background.jpg"
+);
 
 const ADMIN_APP_STYLES = `
   /* 6-Theme Hue-Shift Sync Matching All Overhauled RABBiT TV Screens */
@@ -252,17 +279,18 @@ const ADMIN_APP_STYLES = `
     z-index: 1;
   }
 
-  /* 9-Sliced Section Header Banner (Reuses rabbit-tv-community-section-banner.jpg) */
+  /* 9-Sliced Section Header Banner (Portrait-Safe Stacking — Zero Title Truncation!) */
   .rabtv-adm-banner {
     position: relative;
     width: 100%;
     min-height: 54px;
     box-sizing: border-box;
-    padding: 14px 52px !important;
+    padding: 14px 28px !important;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 10px;
     border-radius: 18px;
     overflow: hidden;
     background-color: #0c0a09;
@@ -271,7 +299,11 @@ const ADMIN_APP_STYLES = `
   @media (min-width: 640px) {
     .rabtv-adm-banner {
       min-height: 62px;
-      padding: 16px 68px !important;
+      padding: 16px 64px !important;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
     }
   }
   .rabtv-adm-banner-9slice {
@@ -662,17 +694,21 @@ const AdminSectionBanner = memo(function AdminSectionBanner({
   return (
     <div className="rabtv-adm-banner shadow-xl">
       <div className="rabtv-adm-banner-9slice" aria-hidden="true" />
-      <div className="relative z-10 min-w-0 flex-1 text-left">
-        <h2 className="text-sm sm:text-base font-black text-white tracking-wide truncate drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+      <div className="relative z-10 w-full sm:w-auto min-w-0 flex-1 text-left space-y-0.5">
+        <h2 className="text-sm sm:text-base font-black text-white tracking-wide leading-snug sm:truncate drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
           {title}
         </h2>
         {subtitle && (
-          <p className="text-[10.5px] sm:text-xs text-[#E8DCC8]/85 truncate">
+          <p className="text-[10.5px] sm:text-xs text-[#E8DCC8]/85 leading-snug sm:truncate">
             {subtitle}
           </p>
         )}
       </div>
-      {rightSlot && <div className="relative z-10 shrink-0">{rightSlot}</div>}
+      {rightSlot && (
+        <div className="relative z-10 w-full sm:w-auto flex justify-end shrink-0">
+          {rightSlot}
+        </div>
+      )}
     </div>
   );
 });
@@ -2474,25 +2510,27 @@ function AdminCommandCenterPage() {
           />
           <div className="rabtv-adm-topbar-scrim" aria-hidden="true" />
 
-          <div className="relative z-10 flex items-center gap-2.5 min-w-0 flex-1">
-            {/* Mobile / Tablet Admin Sidebar Drawer Toggle */}
-            <AdminArmoredBtn
-              variant="primary"
-              onClick={() => setMobileAdminDrawerOpen(true)}
-              className="lg:hidden py-2 px-3 text-xs shrink-0"
-            >
-              ☰ Menu
-            </AdminArmoredBtn>
-
-            <Link to="/" className="shrink-0">
-              <AdminArmoredBtn variant="idle" className="py-2 px-3 text-xs">
-                ← App
+          <div className="relative z-10 flex flex-wrap items-center gap-2.5 min-w-0 flex-1">
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Mobile / Tablet Admin Sidebar Drawer Toggle */}
+              <AdminArmoredBtn
+                variant="primary"
+                onClick={() => setMobileAdminDrawerOpen(true)}
+                className="lg:hidden py-2 px-3 text-xs shrink-0"
+              >
+                ☰ Menu
               </AdminArmoredBtn>
-            </Link>
 
-            <div className="min-w-0">
+              <Link to="/" className="shrink-0">
+                <AdminArmoredBtn variant="idle" className="py-2 px-3 text-xs">
+                  ← App
+                </AdminArmoredBtn>
+              </Link>
+            </div>
+
+            <div className="min-w-0 w-full sm:w-auto flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-sm sm:text-base font-black text-white tracking-tight truncate">
+                <h1 className="text-sm sm:text-base font-black text-white tracking-tight">
                   RABBiT TV Control App
                 </h1>
                 <span
