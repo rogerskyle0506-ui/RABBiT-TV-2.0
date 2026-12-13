@@ -1,0 +1,1337 @@
+// src/routes/my-page.tsx
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MediaItem } from "@/lib/tmdb-scraper";
+import {
+  type CardSize,
+  type AppTheme,
+  getSavedCardSize,
+  saveCardSize,
+  getSavedTheme,
+  getSavedUserAge,
+  isAllowedForAge,
+  getHardwareLimits,
+  getLargeButtons,
+  getClockFormat,
+  getKidsModeLocked,
+  getUiClickSounds,
+  playSoftUiClick,
+  getPersonalizedGreeting,
+  getFavoriteChannelIds,
+  toggleFavoriteChannel,
+} from "@/lib/settings";
+import { getRawWatchHistory, isTitleDisliked } from "@/lib/watch-history";
+import { isTitleBroken } from "@/lib/broken-links";
+import { AppWallpaper } from "@/components/AppWallpaper";
+import { MascotAvatar } from "@/components/MascotAvatar";
+import { getActiveMascotBadge, MASCOT_UPDATED_EVENT } from "@/lib/mascots";
+import { OPEN_PROFILE_SWITCHER_EVENT, PROFILES_UPDATED_EVENT } from "@/lib/profiles";
+import { getPlatformCapabilities } from "@/lib/platform-runtime";
+import {
+  ADMIN_STORE_UPDATED_EVENT,
+  getCachedBrandingConfig,
+  type BrandingAndFlagsConfig,
+} from "@/lib/admin-store";
+import {
+  getCustomShelves,
+  createCustomShelf,
+  toggleItemInShelf,
+  CUSTOM_SHELVES_EVENT,
+  SHELF_ICON_PRESETS,
+  type CustomShelf,
+} from "@/lib/custom-shelves";
+import {
+  getVerifiedPlayableChannels,
+  LIVE_CATALOG_UPDATED_EVENT,
+  type LiveChannel,
+} from "@/lib/live-feed-service";
+import {
+  LIVE_EPG_UPDATED_EVENT,
+  syncLiveEpgGuide,
+  getChannelNowNext,
+  formatEndsAtLabel,
+} from "@/lib/live-epg-service";
+import {
+  navTabs,
+  type NavTab,
+  type CatalogSortMode,
+  IMG_IDX_DETAILS_PANEL_BG,
+  IMG_IDX_CATALOG_VAULT,
+  IMG_IDX_SECTION_BANNER,
+  IMG_IDX_PILL_ACTIVE,
+  IMG_IDX_PILL_INACTIVE,
+  MY_LIST_STORAGE_KEY,
+  FAVORITES_STORAGE_KEY,
+  TMDB_API_KEY,
+  TMDB_BASE_URL,
+  getIndexThemeStyles,
+  readStoredList,
+  toggleItemInStorageList,
+} from "@/components/home/home-constants";
+import { PuzzleNavBar, ArmoredTabBar } from "@/components/home/HomeNavBars";
+import { MemoizedMediaCard, getDetailsSearch } from "@/components/home/MediaCard";
+import { QuickPreviewModal } from "@/components/home/HomeModals";
+
+type MyPageSection =
+  | "all"
+  | "in_progress"
+  | "watchlist"
+  | "favorites"
+  | "shelves"
+  | "channels";
+
+const VALID_SECTIONS: readonly MyPageSection[] = [
+  "all",
+  "in_progress",
+  "watchlist",
+  "favorites",
+  "shelves",
+  "channels",
+] as const;
+
+export const Route = createFileRoute("/my-page")({
+  component: MyPage,
+  validateSearch: (search: Record<string, unknown>): { section?: MyPageSection } => {
+    const raw = typeof search.section === "string" ? search.section : undefined;
+    return {
+      section:
+        raw && (VALID_SECTIONS as readonly string[]).includes(raw)
+          ? (raw as MyPageSection)
+          : undefined,
+    };
+  },
+});
+
+function MyPage() {
+  const navigate = useNavigate();
+  const search = Route.useSearch();
+  const platformCaps = getPlatformCapabilities();
+
+  const [section, setSection] = useState<MyPageSection>(search.section || "all");
+  const [appTheme, setAppTheme] = useState<AppTheme>(() => getSavedTheme());
+  const [cardSize, setCardSize] = useState<CardSize>(() => getSavedCardSize());
+  const [userAge, setUserAge] = useState<number>(() => getSavedUserAge());
+  const [isLowRam, setIsLowRam] = useState<boolean>(
+    () => getHardwareLimits().effectiveMode === "low"
+  );
+  const [largeButtons, setLargeButtons] = useState<boolean>(() => getLargeButtons());
+  const [clockFormat, setClockFormat] = useState<"12h" | "24h">(() => getClockFormat());
+  const [kidsLocked, setKidsLocked] = useState<boolean>(() => getKidsModeLocked());
+  const [remoteBranding, setRemoteBranding] = useState<BrandingAndFlagsConfig>(() =>
+    getCachedBrandingConfig()
+  );
+
+  const [profileName, setProfileName] = useState<string>(() =>
+    typeof window !== "undefined"
+      ? localStorage.getItem("rabtv_profile_name") || "Friend"
+      : "Friend"
+  );
+  const [profileMascot, setProfileMascot] = useState<string>(() =>
+    getActiveMascotBadge()
+  );
+  const [isAdmin, setIsAdmin] = useState<boolean>(() =>
+    typeof window !== "undefined" && localStorage.getItem("rabtv_is_admin") === "true"
+  );
+
+  const [savedMyList, setSavedMyList] = useState<MediaItem[]>([]);
+  const [savedFavorites, setSavedFavorites] = useState<MediaItem[]>([]);
+  const [historyItems, setHistoryItems] = useState<MediaItem[]>([]);
+  const [customShelves, setCustomShelves] = useState<CustomShelf[]>(() =>
+    getCustomShelves()
+  );
+  const [activeShelfId, setActiveShelfId] = useState<string>("");
+  const [newShelfIcon, setNewShelfIcon] = useState<string>("🎬");
+  const newShelfInputRef = useRef<HTMLInputElement>(null);
+
+  const [pinnedChannelIds, setPinnedChannelIds] = useState<string[]>(() =>
+    getFavoriteChannelIds()
+  );
+  const [allLiveChannels, setAllLiveChannels] = useState<LiveChannel[]>(() =>
+    getVerifiedPlayableChannels({ respectKidsMode: true })
+  );
+  const [epgTick, setEpgTick] = useState<number>(() => Date.now());
+
+  const [suggestedItems, setSuggestedItems] = useState<MediaItem[]>([]);
+  const [quickFilter, setQuickFilter] = useState<string>("");
+  const [catalogSort, setCatalogSort] = useState<CatalogSortMode>("featured");
+  const [previewItem, setPreviewItem] = useState<MediaItem | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (search.section && search.section !== section) {
+      setSection(search.section);
+    }
+  }, [search.section]);
+
+  const tapClick = useCallback(() => {
+    if (getUiClickSounds()) playSoftUiClick();
+  }, []);
+
+  const flashToast = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToastMsg(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastMsg(null);
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const refreshAllPersonalData = useCallback(() => {
+    try {
+      setSavedMyList(readStoredList(MY_LIST_STORAGE_KEY));
+      setSavedFavorites(readStoredList(FAVORITES_STORAGE_KEY));
+
+      const rawHistory = getRawWatchHistory();
+      const mappedHistory: MediaItem[] = rawHistory.map((h) => {
+        const type =
+          h.mediaType ?? h.media_type ?? (String(h.id).startsWith("tv-") ? "tv" : "movie");
+        const cleanId = String(h.mediaId ?? h.id).replace(/^(movie|tv)-/, "");
+        const imagePath = h.posterPath ?? h.poster_path ?? h.image;
+        const imageUrl = imagePath?.startsWith("http")
+          ? imagePath
+          : imagePath
+            ? `https://image.tmdb.org/t/p/w500${imagePath}`
+            : "/placeholder.png";
+
+        return {
+          id: String(h.id),
+          title: h.title ?? "Unknown Title",
+          image: imageUrl,
+          href: `/details?id=${cleanId}&type=${type}`,
+          genre: type.toUpperCase(),
+          mediaType: type as "movie" | "tv",
+          progressPercent: h.progressPercent ?? (h.confirmedCompleted ? 100 : 0),
+          confirmedCompleted: h.confirmedCompleted ?? false,
+          genreIds: (h as any).genreIds || [],
+        } as MediaItem & {
+          progressPercent?: number;
+          confirmedCompleted?: boolean;
+          mediaType?: "movie" | "tv";
+          genreIds?: number[];
+        };
+      });
+
+      setHistoryItems(mappedHistory);
+      const shelves = getCustomShelves();
+      setCustomShelves(shelves);
+      setActiveShelfId((prev) =>
+        prev && shelves.some((s) => s.id === prev) ? prev : shelves[0]?.id || ""
+      );
+
+      setPinnedChannelIds(getFavoriteChannelIds());
+      setAllLiveChannels(getVerifiedPlayableChannels({ respectKidsMode: true }));
+      setEpgTick(Date.now());
+
+      setAppTheme(getSavedTheme());
+      setCardSize(getSavedCardSize());
+      setUserAge(getSavedUserAge());
+      setIsLowRam(getHardwareLimits().effectiveMode === "low");
+      setLargeButtons(getLargeButtons());
+      setClockFormat(getClockFormat());
+      setKidsLocked(getKidsModeLocked());
+      setRemoteBranding(getCachedBrandingConfig());
+      setProfileMascot(getActiveMascotBadge());
+      if (typeof window !== "undefined") {
+        setProfileName(localStorage.getItem("rabtv_profile_name") || "Friend");
+        setIsAdmin(localStorage.getItem("rabtv_is_admin") === "true");
+      }
+    } catch (err) {
+      console.error("Failed refreshing My Page data:", err);
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncLiveEpgGuide(false);
+    refreshAllPersonalData();
+
+    window.addEventListener("rabtv_catalog_updated", refreshAllPersonalData);
+    window.addEventListener("rabtv_watch_history_updated", refreshAllPersonalData);
+    window.addEventListener("rabtv_settings_updated", refreshAllPersonalData);
+    window.addEventListener("rabtv_ram_mode_updated", refreshAllPersonalData);
+    window.addEventListener("rabtv_broken_links_updated", refreshAllPersonalData);
+    window.addEventListener(CUSTOM_SHELVES_EVENT, refreshAllPersonalData);
+    window.addEventListener(MASCOT_UPDATED_EVENT, refreshAllPersonalData);
+    window.addEventListener(PROFILES_UPDATED_EVENT, refreshAllPersonalData);
+    window.addEventListener(ADMIN_STORE_UPDATED_EVENT, refreshAllPersonalData);
+    window.addEventListener(LIVE_CATALOG_UPDATED_EVENT, refreshAllPersonalData);
+    window.addEventListener(LIVE_EPG_UPDATED_EVENT, refreshAllPersonalData);
+
+    return () => {
+      window.removeEventListener("rabtv_catalog_updated", refreshAllPersonalData);
+      window.removeEventListener("rabtv_watch_history_updated", refreshAllPersonalData);
+      window.removeEventListener("rabtv_settings_updated", refreshAllPersonalData);
+      window.removeEventListener("rabtv_ram_mode_updated", refreshAllPersonalData);
+      window.removeEventListener("rabtv_broken_links_updated", refreshAllPersonalData);
+      window.removeEventListener(CUSTOM_SHELVES_EVENT, refreshAllPersonalData);
+      window.removeEventListener(MASCOT_UPDATED_EVENT, refreshAllPersonalData);
+      window.removeEventListener(PROFILES_UPDATED_EVENT, refreshAllPersonalData);
+      window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, refreshAllPersonalData);
+      window.removeEventListener(LIVE_CATALOG_UPDATED_EVENT, refreshAllPersonalData);
+      window.removeEventListener(LIVE_EPG_UPDATED_EVENT, refreshAllPersonalData);
+    };
+  }, [refreshAllPersonalData]);
+
+  // Smart Suggestions based on user's Favorites, Watch Later & Watch History genres
+  useEffect(() => {
+    if (!TMDB_API_KEY) return;
+    let active = true;
+    const controller = new AbortController();
+
+    async function fetchSmartSuggestions() {
+      try {
+        const seedItems = [
+          ...savedFavorites,
+          ...savedMyList,
+          ...historyItems.filter(
+            (h: any) => h.confirmedCompleted || (h.progressPercent ?? 0) > 20
+          ),
+        ];
+
+        const genreCounts: Record<number, number> = {};
+        let totalGenresLogged = 0;
+
+        for (const item of seedItems) {
+          const ids = (item as any).genreIds || [];
+          for (const gid of ids) {
+            if (typeof gid === "number") {
+              genreCounts[gid] = (genreCounts[gid] || 0) + 1;
+              totalGenresLogged++;
+            }
+          }
+        }
+
+        let targetGenreIds: number[] = [28, 12];
+        if (totalGenresLogged > 0) {
+          targetGenreIds = Object.entries(genreCounts)
+            .sort((a, b) => b[1] - a[1])
+            .map(([id]) => Number(id))
+            .slice(0, 3);
+        }
+
+        const res = await fetch(
+          `${TMDB_BASE_URL}discover/movie?api_key=${TMDB_API_KEY}&with_genres=${targetGenreIds.join(
+            ","
+          )}&sort_by=popularity.desc&vote_average.gte=6.0&page=1`,
+          { signal: controller.signal }
+        );
+        const data = await res.json();
+        const pool: MediaItem[] = [];
+
+        for (const item of data?.results || []) {
+          const tmdbId = String(item.id);
+          const title = item.title || item.name;
+          if (!title || !item.poster_path) continue;
+          if (
+            isTitleDisliked(tmdbId) ||
+            isTitleDisliked(`movie-${tmdbId}`) ||
+            isTitleBroken(tmdbId) ||
+            isTitleBroken(`movie-${tmdbId}`)
+          ) {
+            continue;
+          }
+
+          pool.push({
+            id: `movie-${tmdbId}`,
+            title,
+            description: item.overview || "",
+            image: `https://image.tmdb.org/t/p/w500${item.poster_path}`,
+            href: `/details?id=${tmdbId}&type=movie`,
+            genre: "SUGGESTED FOR YOU",
+            year: (item.release_date || "").split("-")[0],
+            rating: item.vote_average ? item.vote_average.toFixed(1) : undefined,
+            mediaType: "movie",
+            releaseDate: item.release_date || item.first_air_date,
+          });
+        }
+
+        if (!active || controller.signal.aborted) return;
+
+        const seenIds = new Set([
+          ...historyItems.map((h) => String(h.id).replace(/^(movie|tv)-/, "")),
+          ...savedFavorites.map((f) => String(f.id).replace(/^(movie|tv)-/, "")),
+          ...savedMyList.map((m) => String(m.id).replace(/^(movie|tv)-/, "")),
+        ]);
+
+        const uniqueSuggestions = new Map<string, MediaItem>();
+        for (const candidate of pool) {
+          const cleanId = String(candidate.id).replace(/^(movie|tv)-/, "");
+          if (seenIds.has(cleanId)) continue;
+          if (!isAllowedForAge((candidate as any).certification, candidate.genre, userAge)) {
+            continue;
+          }
+          uniqueSuggestions.set(cleanId, candidate);
+        }
+
+        setSuggestedItems(Array.from(uniqueSuggestions.values()).slice(0, 15));
+      } catch (e: unknown) {
+        if ((e as { name?: string })?.name === "AbortError" || controller.signal.aborted) {
+          return;
+        }
+        console.error("Failed to load smart suggestions on My Page:", e);
+      }
+    }
+
+    void fetchSmartSuggestions();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [savedFavorites, savedMyList, historyItems, userAge]);
+
+  const visibleNavTabs = useMemo(() => {
+    return navTabs.filter((tab) => {
+      if (tab === "Movie Club" && remoteBranding.movieClubEnabled === false) return false;
+      if (tab === "Live TV & Sports" && remoteBranding.liveTvEnabled === false) return false;
+      return true;
+    });
+  }, [remoteBranding.movieClubEnabled, remoteBranding.liveTvEnabled]);
+
+  const handlePuzzleNavSelect = useCallback(
+    (tab: NavTab) => {
+      tapClick();
+      if (tab === "My List") return;
+      if (tab === "Live TV & Sports") {
+        navigate({ to: "/live-tv" });
+        return;
+      }
+      if (tab === "Movie Club") {
+        navigate({ to: "/community" as any });
+        return;
+      }
+      if (tab === "Home") {
+        navigate({ to: "/", search: { tab: "Home" } });
+        return;
+      }
+      navigate({ to: "/", search: { tab } });
+    },
+    [navigate, tapClick]
+  );
+
+  const myListIdSet = useMemo(
+    () => new Set(savedMyList.map((x) => String(x.id).replace(/^(movie|tv)-/i, ""))),
+    [savedMyList]
+  );
+  const favIdSet = useMemo(
+    () => new Set(savedFavorites.map((x) => String(x.id).replace(/^(movie|tv)-/i, ""))),
+    [savedFavorites]
+  );
+
+  const inProgressHistory = useMemo(
+    () =>
+      historyItems.filter(
+        (i: any) => !i.confirmedCompleted && (i.progressPercent ?? 0) < 100
+      ),
+    [historyItems]
+  );
+
+  const completedHistoryCount = useMemo(
+    () =>
+      historyItems.filter(
+        (i: any) => i.confirmedCompleted || (i.progressPercent ?? 0) >= 100
+      ).length,
+    [historyItems]
+  );
+
+  const pinnedChannels = useMemo(() => {
+    if (!pinnedChannelIds.length) return [];
+    const byId = new Map<string, LiveChannel>();
+    for (const ch of allLiveChannels) {
+      byId.set(String(ch.channelId), ch);
+    }
+    return pinnedChannelIds
+      .map((id) => byId.get(String(id)))
+      .filter((ch): ch is LiveChannel => Boolean(ch));
+  }, [pinnedChannelIds, allLiveChannels]);
+
+  const activeShelf = useMemo(
+    () => customShelves.find((s) => s.id === activeShelfId) || customShelves[0] || null,
+    [customShelves, activeShelfId]
+  );
+
+  const handleQuickToggleList = useCallback(
+    (item: MediaItem) => {
+      tapClick();
+      const res = toggleItemInStorageList(MY_LIST_STORAGE_KEY, item);
+      setSavedMyList(res.list);
+      flashToast(
+        res.added
+          ? `🔖 Saved "${item.title}" to Watch Later!`
+          : `Removed "${item.title}" from Watch Later.`
+      );
+    },
+    [flashToast, tapClick]
+  );
+
+  const handleQuickToggleFav = useCallback(
+    (item: MediaItem) => {
+      tapClick();
+      const res = toggleItemInStorageList(FAVORITES_STORAGE_KEY, item);
+      setSavedFavorites(res.list);
+      flashToast(
+        res.added
+          ? `⭐ Added "${item.title}" to Favorites!`
+          : `Removed "${item.title}" from Favorites.`
+      );
+    },
+    [flashToast, tapClick]
+  );
+
+  const handleOpenQuickPreview = useCallback(
+    (item: MediaItem) => {
+      tapClick();
+      setPreviewItem(item);
+    },
+    [tapClick]
+  );
+
+  const handleCardSizeSwitch = useCallback(
+    (sz: CardSize) => {
+      tapClick();
+      saveCardSize(sz);
+      setCardSize(sz);
+      window.dispatchEvent(new Event("rabtv_settings_updated"));
+    },
+    [tapClick]
+  );
+
+  const handleCreateShelfSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = (newShelfInputRef.current?.value || "").trim();
+    if (!name) return;
+    tapClick();
+    const res = createCustomShelf(name, newShelfIcon);
+    if (!res.ok || !res.shelf) {
+      flashToast(res.error || "Could not create shelf.");
+      return;
+    }
+    if (newShelfInputRef.current) {
+      newShelfInputRef.current.value = "";
+      newShelfInputRef.current.blur();
+    }
+    const nextShelves = getCustomShelves();
+    setCustomShelves(nextShelves);
+    setActiveShelfId(res.shelf.id);
+    flashToast(`📚 Created shelf "${res.shelf.name}"!`);
+  };
+
+  const handleRemoveFromActiveShelf = useCallback(
+    (item: MediaItem) => {
+      if (!activeShelf) return;
+      tapClick();
+      const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
+      toggleItemInShelf(activeShelf.id, {
+        id: item.id,
+        mediaId: cleanId,
+        title: item.title,
+        description: item.description || "",
+        image: item.image || "",
+        href: item.href || `/details?id=${cleanId}&type=${item.mediaType || "movie"}`,
+        genre: item.genre || "Entertainment",
+        year: item.year,
+        rating: item.rating,
+        mediaType: item.mediaType === "tv" ? "tv" : "movie",
+      });
+      setCustomShelves(getCustomShelves());
+      flashToast(`Removed "${item.title}" from "${activeShelf.name}".`);
+    },
+    [activeShelf, flashToast, tapClick]
+  );
+
+  const handleUnpinChannel = useCallback(
+    (channelId: string, title: string) => {
+      tapClick();
+      const res = toggleFavoriteChannel(channelId);
+      setPinnedChannelIds(res.favorites);
+      flashToast(`Unpinned "${title}" from My Page.`);
+    },
+    [flashToast, tapClick]
+  );
+
+  const dedupeAndFilter = useCallback(
+    (rawList: MediaItem[]) => {
+      const map = new Map<string, MediaItem>();
+      const q = quickFilter.trim().toLowerCase();
+
+      for (const item of rawList) {
+        if (!item) continue;
+        if (isTitleDisliked(item.id) || isTitleBroken(item.id)) continue;
+        if (!isAllowedForAge((item as any).certification, item.genre, userAge)) continue;
+
+        if (q) {
+          const hay = `${item.title || ""} ${item.genre || ""} ${item.year || ""}`.toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+
+        const normalizedTitle = (item.title ?? "").trim().toLowerCase();
+        const uniqueKey = normalizedTitle || String(item.id);
+        if (!map.has(uniqueKey)) map.set(uniqueKey, item);
+      }
+
+      const list = Array.from(map.values());
+      if (catalogSort === "rating") {
+        return [...list].sort(
+          (a, b) => parseFloat(b.rating || "0") - parseFloat(a.rating || "0")
+        );
+      }
+      if (catalogSort === "newest") {
+        return [...list].sort(
+          (a, b) => parseInt(b.year || "0", 10) - parseInt(a.year || "0", 10)
+        );
+      }
+      if (catalogSort === "az") {
+        return [...list].sort((a, b) => a.title.localeCompare(b.title));
+      }
+      return list;
+    },
+    [quickFilter, catalogSort, userAge]
+  );
+
+  const allSavedCombined = useMemo(
+    () => dedupeAndFilter([...savedFavorites, ...savedMyList, ...inProgressHistory]),
+    [savedFavorites, savedMyList, inProgressHistory, dedupeAndFilter]
+  );
+
+  const displayedItems = useMemo(() => {
+    if (section === "watchlist") return dedupeAndFilter(savedMyList);
+    if (section === "favorites") return dedupeAndFilter(savedFavorites);
+    if (section === "in_progress") return dedupeAndFilter(inProgressHistory);
+    if (section === "shelves") {
+      if (!activeShelf) return [];
+      const mapped: MediaItem[] = activeShelf.items.map((si: any) => ({
+        id: String(si.id),
+        title: String(si.title || "Untitled"),
+        description: String(si.description || ""),
+        image: String(si.image || ""),
+        href: String(si.href || `/details?id=${si.mediaId}&type=${si.mediaType || "movie"}`),
+        genre: String(si.genre || "SHELF"),
+        year: si.year,
+        rating: si.rating,
+        mediaType: si.mediaType === "tv" ? "tv" : "movie",
+      }));
+      return dedupeAndFilter(mapped);
+    }
+    return allSavedCombined;
+  }, [
+    section,
+    savedMyList,
+    savedFavorites,
+    inProgressHistory,
+    activeShelf,
+    allSavedCombined,
+    dedupeAndFilter,
+  ]);
+
+  const gridColsClass = useMemo(() => {
+    if (cardSize === "small") return "rabtv-idx-grid rabtv-idx-grid--small";
+    if (cardSize === "medium") return "rabtv-idx-grid rabtv-idx-grid--medium";
+    return "rabtv-idx-grid rabtv-idx-grid--large";
+  }, [cardSize]);
+
+  const themeStyles = useMemo(() => getIndexThemeStyles(appTheme), [appTheme]);
+
+  const sectionTabs = useMemo(
+    () => [
+      { id: "all", label: `All Saved (${allSavedCombined.length})`, icon: "✨" },
+      { id: "in_progress", label: `In Progress (${inProgressHistory.length})`, icon: "⏳" },
+      { id: "watchlist", label: `Watch Later (${savedMyList.length})`, icon: "🔖" },
+      { id: "favorites", label: `Favorites (${savedFavorites.length})`, icon: "⭐" },
+      { id: "shelves", label: `Shelves (${customShelves.length})`, icon: "📚" },
+      ...(remoteBranding.liveTvEnabled !== false
+        ? [{ id: "channels", label: `Channels (${pinnedChannels.length})`, icon: "📡" }]
+        : []),
+    ],
+    [
+      allSavedCombined.length,
+      inProgressHistory.length,
+      savedMyList.length,
+      savedFavorites.length,
+      customShelves.length,
+      pinnedChannels.length,
+      remoteBranding.liveTvEnabled,
+    ]
+  );
+
+  const sectionHeading =
+    section === "in_progress"
+      ? "⏳ Continue Watching"
+      : section === "watchlist"
+        ? "🔖 Watch Later"
+        : section === "favorites"
+          ? "⭐ Favorites"
+          : section === "shelves"
+            ? activeShelf
+              ? `${activeShelf.icon} ${activeShelf.name}`
+              : "📚 Custom Shelves"
+            : section === "channels"
+              ? "📡 Pinned Live TV Channels"
+              : "⭐ My Page — All Saved";
+
+  return (
+    <main
+      className={`min-h-screen w-full max-w-full overflow-x-clip box-border ${themeStyles.bg} text-slate-100 transition-colors duration-300 pb-36 relative`}
+    >
+      <AppWallpaper />
+      <div className="relative z-10 w-full box-border">
+        {/* Top Interlocking Puzzle Navigation Bar — "My Page" Active */}
+        <nav aria-label="Main Categories" className="mb-2 sm:mb-3 mt-1 px-1.5 sm:px-4">
+          <div className="mx-auto flex max-w-7xl items-center justify-center text-center">
+            <PuzzleNavBar
+              tabs={visibleNavTabs}
+              activeTab="My List"
+              onSelect={handlePuzzleNavSelect}
+              savedPageByTab={{}}
+            />
+          </div>
+        </nav>
+
+        {/* Floating Quick Action Toast */}
+        {toastMsg && (
+          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-2xl border border-white/25 bg-black/92 px-4 py-2.5 text-xs font-black text-white shadow-2xl">
+            {toastMsg}
+          </div>
+        )}
+
+        <div className="mx-auto max-w-7xl px-3 sm:px-6 overflow-x-hidden flex flex-col items-center space-y-5">
+          {/* PERSONAL PROFILE & STATS HEADER PANEL (Theme-Shifted RABBiT TV Panel) */}
+          <section
+            aria-label="My Profile Summary"
+            className={`rabtv-idx-hero-info-wrap ${
+              isLowRam ? "" : "rabtv-idx-hero-info-wrap--rich"
+            } w-full`}
+          >
+            {!isLowRam && (
+              <>
+                <div
+                  className="rabtv-idx-hero-info-bg"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_IDX_DETAILS_PANEL_BG})` }}
+                />
+                <div className="rabtv-idx-hero-info-scrim" aria-hidden="true" />
+              </>
+            )}
+
+            <div className="relative z-10 flex flex-col gap-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3.5 min-w-0 text-left">
+                  <div className="h-14 w-14 sm:h-16 sm:w-16 shrink-0 rounded-full border-2 border-white/25 bg-black/80 overflow-hidden flex items-center justify-center shadow-xl">
+                    <MascotAvatar
+                      mascot={profileMascot}
+                      size="md"
+                      rounded="full"
+                      className="!w-full !h-full !border-0 !bg-transparent"
+                      alt={profileName}
+                    />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`text-[10px] font-black uppercase tracking-widest ${themeStyles.accentText}`}
+                      >
+                        ★ My Page
+                      </span>
+                      {isAdmin && (
+                        <span className="rounded-full bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 text-[9.5px] font-black text-amber-200">
+                          👑 Admin
+                        </span>
+                      )}
+                      {kidsLocked && (
+                        <span className="rounded-full bg-emerald-500/20 border border-emerald-400/50 px-2 py-0.5 text-[9.5px] font-black text-emerald-200">
+                          🧒 Kids Safe
+                        </span>
+                      )}
+                    </div>
+                    <h1 className="text-lg sm:text-2xl font-black text-white truncate">
+                      {getPersonalizedGreeting(profileName)}
+                    </h1>
+                    <p className="text-[11px] sm:text-xs text-zinc-300">
+                      Your saved movies, shows, custom shelves &amp; pinned channels in one clean hub.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Quick Utility Links */}
+                <div className="flex items-center flex-wrap gap-2 shrink-0">
+                  <Link
+                    to="/watch-history"
+                    className={`rabtv-idx-pill-btn rounded-xl px-3.5 ${
+                      largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
+                    } font-black text-white`}
+                  >
+                    <span
+                      className="rabtv-idx-pill-btn-bg"
+                      aria-hidden="true"
+                      style={{ backgroundImage: `url(${IMG_IDX_PILL_INACTIVE})` }}
+                    />
+                    <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                    <span className="relative z-10 whitespace-nowrap drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                      🕒 Full History ({historyItems.length})
+                    </span>
+                  </Link>
+
+                  {platformCaps.showHouseholdProfileSwitcher && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        tapClick();
+                        window.dispatchEvent(new Event(OPEN_PROFILE_SWITCHER_EVENT));
+                      }}
+                      className={`rabtv-idx-pill-btn rounded-xl px-3.5 ${
+                        largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
+                      } font-black text-white cursor-pointer`}
+                    >
+                      <span
+                        className="rabtv-idx-pill-btn-bg"
+                        aria-hidden="true"
+                        style={{ backgroundImage: `url(${IMG_IDX_PILL_ACTIVE})` }}
+                      />
+                      <span className="rabtv-idx-pill-btn-scrim" aria-hidden="true" />
+                      <span className="relative z-10 whitespace-nowrap drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                        👥 Switch Profile
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Clean 4-Stat Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    tapClick();
+                    setSection("in_progress");
+                  }}
+                  className={`rounded-2xl border ${themeStyles.borderGlow} bg-black/75 hover:bg-black/90 px-3 py-2.5 text-left transition cursor-pointer`}
+                >
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                    ⏳ In Progress
+                  </span>
+                  <span className="text-lg font-black text-white tabular-nums">
+                    {inProgressHistory.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    tapClick();
+                    setSection("watchlist");
+                  }}
+                  className={`rounded-2xl border ${themeStyles.borderGlow} bg-black/75 hover:bg-black/90 px-3 py-2.5 text-left transition cursor-pointer`}
+                >
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                    🔖 Watch Later
+                  </span>
+                  <span className="text-lg font-black text-white tabular-nums">
+                    {savedMyList.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    tapClick();
+                    setSection("favorites");
+                  }}
+                  className={`rounded-2xl border ${themeStyles.borderGlow} bg-black/75 hover:bg-black/90 px-3 py-2.5 text-left transition cursor-pointer`}
+                >
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                    ⭐ Favorites
+                  </span>
+                  <span className="text-lg font-black text-white tabular-nums">
+                    {savedFavorites.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    tapClick();
+                    setSection("shelves");
+                  }}
+                  className={`rounded-2xl border ${themeStyles.borderGlow} bg-black/75 hover:bg-black/90 px-3 py-2.5 text-left transition cursor-pointer`}
+                >
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                    ✓ Completed / Shelves
+                  </span>
+                  <span className="text-lg font-black text-white tabular-nums">
+                    {completedHistoryCount} <span className="text-xs text-zinc-400">/ {customShelves.length}</span>
+                  </span>
+                </button>
+              </div>
+
+              {/* Theme-Synced Divider */}
+              <div
+                className="w-full h-px opacity-60"
+                style={{ background: "var(--idx-border-subtle)" }}
+                aria-hidden="true"
+              />
+
+              {/* Section Filter Tabs (Zero Static Colors!) */}
+              <div className="flex justify-center w-full">
+                <ArmoredTabBar
+                  options={sectionTabs}
+                  activeId={section}
+                  onSelect={(id) => {
+                    tapClick();
+                    setSection(id as MyPageSection);
+                  }}
+                  variant="sub"
+                  ariaLabel="My Page Sections"
+                  maxWidthClass="max-w-5xl"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION VIEW: PINNED LIVE TV CHANNELS */}
+          {section === "channels" ? (
+            <section
+              className={`rabtv-idx-vault ${
+                isLowRam ? "" : "rabtv-idx-vault--rich"
+              } w-full space-y-4`}
+            >
+              {!isLowRam && (
+                <div
+                  className="rabtv-idx-vault-art-top"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_IDX_CATALOG_VAULT})` }}
+                />
+              )}
+
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 px-2 sm:px-6">
+                <h2 className="text-base sm:text-xl font-black text-white">
+                  📡 Pinned Live TV Channels ({pinnedChannels.length})
+                </h2>
+                <Link
+                  to="/live-tv"
+                  className={`rounded-xl px-3.5 py-2 text-xs font-black text-white ${themeStyles.btnActive}`}
+                >
+                  Browse Full Guide →
+                </Link>
+              </div>
+
+              {pinnedChannels.length > 0 ? (
+                <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {pinnedChannels.map((ch) => {
+                    const guide = getChannelNowNext(ch, epgTick);
+                    const endsStr = formatEndsAtLabel(guide.now, clockFormat);
+                    return (
+                      <div
+                        key={ch.channelId}
+                        className={`rounded-2xl border ${themeStyles.borderGlow} bg-black/82 p-3 flex items-center justify-between gap-3`}
+                      >
+                        <Link
+                          to="/live-player"
+                          search={{
+                            url: ch.streamUrl || ch.url,
+                            title: ch.displayTitle || ch.title,
+                            logo: ch.logo || "",
+                            channelId: ch.channelId,
+                          }}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                        >
+                          <div className="h-12 w-14 shrink-0 rounded-xl bg-black border border-white/15 p-1.5 flex items-center justify-center overflow-hidden">
+                            {ch.logo ? (
+                              <img
+                                src={ch.logo}
+                                alt={ch.displayTitle || ch.title}
+                                loading="lazy"
+                                className="max-h-full max-w-full object-contain"
+                              />
+                            ) : (
+                              <span className="text-[10px] font-black text-emerald-300">
+                                LIVE
+                              </span>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs sm:text-sm font-black text-white truncate">
+                              {ch.displayTitle || ch.title}
+                            </p>
+                            <p className="text-[11px] text-zinc-300 truncate">
+                              {guide.now?.title || ch.category || "Live Broadcast"}
+                            </p>
+                            {endsStr && (
+                              <p className="text-[10px] text-zinc-400 tabular-nums">
+                                {endsStr}
+                              </p>
+                            )}
+                          </div>
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUnpinChannel(
+                              ch.channelId,
+                              ch.displayTitle || ch.title
+                            )
+                          }
+                          title="Unpin channel"
+                          aria-label={`Unpin ${ch.displayTitle || ch.title}`}
+                          className="h-8 w-8 shrink-0 rounded-xl border border-white/20 bg-white/10 hover:bg-red-600/80 text-xs font-black text-white cursor-pointer flex items-center justify-center"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  className={`relative z-10 rounded-2xl bg-gradient-to-r ${themeStyles.cardGradient} border ${themeStyles.borderGlow} p-6 text-center space-y-3`}
+                >
+                  <p className="text-sm text-slate-200">
+                    You haven&apos;t pinned any Live TV channels yet. Tap ★ on any channel in Live TV to pin it right here!
+                  </p>
+                  <Link
+                    to="/live-tv"
+                    className={`inline-block rounded-xl px-4 py-2 text-xs font-black text-white ${themeStyles.btnActive}`}
+                  >
+                    📡 Open Live TV Guide
+                  </Link>
+                </div>
+              )}
+            </section>
+          ) : (
+            /* MAIN SAVED CATALOG VAULT (All / In Progress / Watch Later / Favorites / Custom Shelves) */
+            <section
+              className={`rabtv-idx-vault ${
+                isLowRam ? "" : "rabtv-idx-vault--rich"
+              } w-full space-y-4`}
+            >
+              {!isLowRam && (
+                <div
+                  className="rabtv-idx-vault-art-top"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_IDX_CATALOG_VAULT})` }}
+                />
+              )}
+
+              {/* Custom Shelves Selector + Quick Creator when on Shelves section */}
+              {section === "shelves" && (
+                <div className="relative z-10 space-y-3 rounded-2xl border border-white/15 bg-black/75 p-3.5 sm:p-4">
+                  {customShelves.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {customShelves.map((shelf) => {
+                        const isSel = activeShelf?.id === shelf.id;
+                        return (
+                          <button
+                            key={shelf.id}
+                            type="button"
+                            onClick={() => {
+                              tapClick();
+                              setActiveShelfId(shelf.id);
+                            }}
+                            className={`rounded-xl border px-3 py-1.5 text-xs font-black transition cursor-pointer ${
+                              isSel
+                                ? `${themeStyles.btnActive} border-transparent`
+                                : "bg-black/80 border-white/20 text-zinc-200 hover:border-white/45"
+                            }`}
+                          >
+                            {shelf.icon} {shelf.name} ({shelf.items.length})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={handleCreateShelfSubmit}
+                    className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+                  >
+                    <div className="flex items-center gap-1 overflow-x-auto scrollbar-none pb-0.5">
+                      {SHELF_ICON_PRESETS.slice(0, 8).map((ic) => (
+                        <button
+                          key={ic}
+                          type="button"
+                          onClick={() => setNewShelfIcon(ic)}
+                          className={`h-8 w-8 shrink-0 rounded-lg border text-sm flex items-center justify-center cursor-pointer ${
+                            newShelfIcon === ic
+                              ? `${themeStyles.btnActive} border-transparent`
+                              : "bg-black/75 border-white/15"
+                          }`}
+                        >
+                          {ic}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      ref={newShelfInputRef}
+                      type="text"
+                      dir="ltr"
+                      maxLength={36}
+                      placeholder="New shelf name (e.g. Weekend Marathons)..."
+                      style={{ direction: "ltr", unicodeBidi: "plaintext", textAlign: "left" }}
+                      className="flex-1 min-w-0 h-9 rounded-xl border border-white/20 bg-black/85 px-3 text-xs font-bold text-white placeholder-zinc-400 focus:outline-none focus:border-white/50"
+                    />
+                    <button
+                      type="submit"
+                      className={`h-9 rounded-xl px-4 text-xs font-black text-white shrink-0 cursor-pointer ${themeStyles.btnActive}`}
+                    >
+                      + Create Shelf
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              {/* Catalog Header + S/M/L Density + Search + Sort */}
+              <div className="relative z-10 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-2 sm:px-8">
+                  <div className="flex items-baseline gap-2 flex-wrap text-left min-w-0">
+                    <h2 className="text-base sm:text-xl font-black text-white truncate">
+                      {sectionHeading}
+                    </h2>
+                    <span
+                      className={`text-xs font-extrabold whitespace-nowrap ${themeStyles.accentText}`}
+                    >
+                      ({displayedItems.length} titles)
+                    </span>
+                  </div>
+
+                  {/* 1-Tap Poster Density Switcher (S / M / L) */}
+                  <div className="inline-flex items-center rounded-xl border border-white/15 bg-black/85 p-0.5 shrink-0">
+                    {(["small", "medium", "large"] as CardSize[]).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => handleCardSizeSwitch(sz)}
+                        title={`Poster size: ${sz}`}
+                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black uppercase cursor-pointer transition ${
+                          cardSize === sz
+                            ? themeStyles.btnActive
+                            : "text-zinc-300 hover:text-white"
+                        }`}
+                      >
+                        {sz[0].toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Filter Input + Sort Dropdown */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      type="search"
+                      dir="ltr"
+                      value={quickFilter}
+                      onChange={(e) => setQuickFilter(e.target.value)}
+                      placeholder="Filter your saved titles..."
+                      style={{ direction: "ltr", unicodeBidi: "plaintext", textAlign: "left" }}
+                      className="w-full h-9 rounded-xl border border-white/15 bg-black/80 px-3.5 pr-8 text-xs font-bold text-white placeholder-zinc-400 focus:outline-none focus:border-white/45"
+                    />
+                    {quickFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setQuickFilter("")}
+                        aria-label="Clear filter"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-black text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    value={catalogSort}
+                    onChange={(e) => setCatalogSort(e.target.value as CatalogSortMode)}
+                    aria-label="Sort saved titles"
+                    className="h-9 sm:w-44 shrink-0 rounded-xl border border-white/15 bg-black/85 px-3 text-xs font-extrabold text-white focus:outline-none cursor-pointer"
+                  >
+                    <option value="featured" className="bg-zinc-950 text-white">
+                      Sort: Recently Saved
+                    </option>
+                    <option value="rating" className="bg-zinc-950 text-white">
+                      Sort: Top Rated
+                    </option>
+                    <option value="newest" className="bg-zinc-950 text-white">
+                      Sort: Newest
+                    </option>
+                    <option value="az" className="bg-zinc-950 text-white">
+                      Sort: A–Z
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Continue Watching Progress Cards when specifically on In Progress */}
+              {section === "in_progress" && displayedItems.length > 0 ? (
+                <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {displayedItems.map((h: any) => {
+                    const pct = Math.max(4, Math.min(99, Number(h.progressPercent) || 12));
+                    return (
+                      <Link
+                        key={`mp-cw-${h.id}`}
+                        to="/details"
+                        search={getDetailsSearch(h)}
+                        className={`group rounded-2xl border ${themeStyles.borderGlow} bg-black/85 overflow-hidden shadow-xl transition hover:-translate-y-0.5 flex items-center gap-3 p-2.5`}
+                      >
+                        <div className="relative h-24 w-16 shrink-0 rounded-xl overflow-hidden bg-black">
+                          <img
+                            src={h.image}
+                            alt={h.title}
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-2 text-left">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-black text-white truncate">
+                              {h.title}
+                            </p>
+                            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-black text-white tabular-nums shrink-0">
+                              {pct}%
+                            </span>
+                          </div>
+                          <div className="h-2 w-full rounded-full bg-white/15 overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${pct}%`,
+                                background: "var(--idx-accent-grad)",
+                              }}
+                            />
+                          </div>
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] font-extrabold ${themeStyles.accentText}`}
+                          >
+                            ▶ Resume Watching →
+                          </span>
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+              ) : displayedItems.length > 0 ? (
+                <div className={`relative z-10 ${gridColsClass}`}>
+                  {displayedItems.map((item) => {
+                    const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
+                    return (
+                      <div key={item.id} className="flex flex-col gap-1.5 w-full min-w-0">
+                        <MemoizedMediaCard
+                          item={item}
+                          cardSize={cardSize}
+                          appTheme={appTheme}
+                          inMyList={myListIdSet.has(cleanId)}
+                          inFavorites={favIdSet.has(cleanId)}
+                          onQuickToggleList={handleQuickToggleList}
+                          onQuickToggleFav={handleQuickToggleFav}
+                          onQuickPreview={handleOpenQuickPreview}
+                        />
+                        {section === "shelves" && activeShelf && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveFromActiveShelf(item)}
+                            className="w-full rounded-xl border border-white/15 bg-black/75 hover:bg-red-900/70 py-1 text-[10px] font-bold text-zinc-300 hover:text-white cursor-pointer transition"
+                          >
+                            ✕ Remove from {activeShelf.name}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  className={`relative z-10 rounded-[20px] bg-gradient-to-r ${themeStyles.cardGradient} border ${themeStyles.borderGlow} p-6 text-center space-y-3`}
+                >
+                  <p className="text-sm text-slate-200">
+                    {quickFilter
+                      ? "No saved titles match that filter."
+                      : section === "shelves"
+                        ? "This shelf is empty. Open any movie or show's Details page and tap Custom Shelves to add titles!"
+                        : "Nothing saved in this section yet. Tap + or ★ on any movie or show to build your My Page!"}
+                  </p>
+                  {quickFilter ? (
+                    <button
+                      type="button"
+                      onClick={() => setQuickFilter("")}
+                      className={`rounded-xl px-4 py-2 text-xs font-black text-white cursor-pointer ${themeStyles.btnActive}`}
+                    >
+                      ↺ Clear Filter
+                    </button>
+                  ) : (
+                    <Link
+                      to="/"
+                      search={{ tab: "Home" }}
+                      className={`inline-block rounded-xl px-4 py-2 text-xs font-black text-white ${themeStyles.btnActive}`}
+                    >
+                      🏠 Browse Home Catalog
+                    </Link>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* ✨ SUGGESTED FOR YOU SHELF */}
+          {suggestedItems.length > 0 && (
+            <section className="w-full space-y-3 pt-2">
+              <div className="rabtv-idx-section-hdr shadow-lg">
+                <div
+                  className="rabtv-idx-section-hdr-bg"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_IDX_SECTION_BANNER})` }}
+                />
+                <div className="rabtv-idx-section-hdr-scrim" aria-hidden="true" />
+                <h3 className="relative z-10 text-sm sm:text-lg font-black text-white truncate">
+                  ✨ Suggested For You
+                </h3>
+                <span
+                  className={`relative z-10 text-[10.5px] sm:text-xs font-extrabold hidden sm:inline ${themeStyles.accentText}`}
+                >
+                  Picked from your favorites &amp; history
+                </span>
+              </div>
+
+              <div className={gridColsClass}>
+                {suggestedItems.map((item) => {
+                  const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
+                  return (
+                    <MemoizedMediaCard
+                      key={`mp-sugg-${item.id}`}
+                      item={item}
+                      cardSize={cardSize}
+                      appTheme={appTheme}
+                      inMyList={myListIdSet.has(cleanId)}
+                      inFavorites={favIdSet.has(cleanId)}
+                      onQuickToggleList={handleQuickToggleList}
+                      onQuickToggleFav={handleQuickToggleFav}
+                      onQuickPreview={handleOpenQuickPreview}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+
+      {/* Quick-Peek & Official Trailer Modal */}
+      <QuickPreviewModal
+        previewItem={previewItem}
+        onClose={() => setPreviewItem(null)}
+        appTheme={appTheme}
+        themeStyles={themeStyles}
+        isLowRam={isLowRam}
+        myListIdSet={myListIdSet}
+        favIdSet={favIdSet}
+        onQuickToggleList={handleQuickToggleList}
+        onQuickToggleFav={handleQuickToggleFav}
+      />
+    </main>
+  );
+}
