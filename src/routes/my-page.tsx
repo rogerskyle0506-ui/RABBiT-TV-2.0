@@ -23,6 +23,11 @@ import {
 } from "@/lib/settings";
 import { getRawWatchHistory, isTitleDisliked } from "@/lib/watch-history";
 import { isTitleBroken } from "@/lib/broken-links";
+import {
+  getSavedRouteScrollPosition,
+  isBackRestorePending,
+  clearBackRestorePending,
+} from "@/lib/remote-media-controller";
 import { AppWallpaper } from "@/components/AppWallpaper";
 import { MascotAvatar } from "@/components/MascotAvatar";
 import { getActiveMascotBadge, MASCOT_UPDATED_EVENT } from "@/lib/mascots";
@@ -72,6 +77,7 @@ import {
   getIndexThemeStyles,
   readStoredList,
   toggleItemInStorageList,
+  readSavedIndexViewState,
 } from "@/components/home/home-constants";
 import { PuzzleNavBar, ArmoredTabBar } from "@/components/home/HomeNavBars";
 import { MemoizedMediaCard, getDetailsSearch } from "@/components/home/MediaCard";
@@ -95,6 +101,27 @@ const VALID_SECTIONS: readonly MyPageSection[] = [
   "channels",
 ] as const;
 
+const MY_PAGE_VIEW_STATE_KEY = "rabtv_cache_mypage_view_state_v1";
+
+interface SavedMyPageViewState {
+  section: MyPageSection;
+  activeShelfId: string;
+  catalogSort: CatalogSortMode;
+  quickFilter: string;
+}
+
+function readSavedMyPageViewState(): Partial<SavedMyPageViewState> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = sessionStorage.getItem(MY_PAGE_VIEW_STATE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export const Route = createFileRoute("/my-page")({
   component: MyPage,
   validateSearch: (search: Record<string, unknown>): { section?: MyPageSection } => {
@@ -113,7 +140,16 @@ function MyPage() {
   const search = Route.useSearch();
   const platformCaps = getPlatformCapabilities();
 
-  const [section, setSection] = useState<MyPageSection>(search.section || "all");
+  const savedMyPageView = useMemo(() => readSavedMyPageViewState(), []);
+  const restoredScrollDoneRef = useRef<boolean>(false);
+
+  const [section, setSection] = useState<MyPageSection>(
+    search.section ||
+      (savedMyPageView.section &&
+      (VALID_SECTIONS as readonly string[]).includes(savedMyPageView.section)
+        ? savedMyPageView.section
+        : "all")
+  );
   const [appTheme, setAppTheme] = useState<AppTheme>(() => getSavedTheme());
   const [cardSize, setCardSize] = useState<CardSize>(() => getSavedCardSize());
   const [userAge, setUserAge] = useState<number>(() => getSavedUserAge());
@@ -146,7 +182,7 @@ function MyPage() {
   const [customShelves, setCustomShelves] = useState<CustomShelf[]>(() =>
     getCustomShelves()
   );
-  const [activeShelfId, setActiveShelfId] = useState<string>("");
+  const [activeShelfId, setActiveShelfId] = useState<string>(savedMyPageView.activeShelfId || "");
   const [newShelfIcon, setNewShelfIcon] = useState<string>("🎬");
   const newShelfInputRef = useRef<HTMLInputElement>(null);
 
@@ -164,8 +200,14 @@ function MyPage() {
   const [psychRefreshTick, setPsychRefreshTick] = useState<number>(0);
   const psychForceNextRef = useRef<boolean>(false);
 
-  const [quickFilter, setQuickFilter] = useState<string>("");
-  const [catalogSort, setCatalogSort] = useState<CatalogSortMode>("featured");
+  const [quickFilter, setQuickFilter] = useState<string>(savedMyPageView.quickFilter || "");
+  const [catalogSort, setCatalogSort] = useState<CatalogSortMode>(
+    savedMyPageView.catalogSort === "rating" ||
+      savedMyPageView.catalogSort === "newest" ||
+      savedMyPageView.catalogSort === "az"
+      ? savedMyPageView.catalogSort
+      : "featured"
+  );
   const [previewItem, setPreviewItem] = useState<MediaItem | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -336,6 +378,50 @@ function MyPage() {
     };
   }, [psychRefreshTick]);
 
+  // Persist My Page section/shelf/filter/sort in sessionStorage so Back from /details lands right where you left off!
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      sessionStorage.setItem(
+        MY_PAGE_VIEW_STATE_KEY,
+        JSON.stringify({ section, activeShelfId, catalogSort, quickFilter })
+      );
+    } catch {
+      // ignore
+    }
+  }, [section, activeShelfId, catalogSort, quickFilter]);
+
+  // Restore exact vertical scroll position when returning to /my-page via Back
+  useEffect(() => {
+    if (loadingPsych || restoredScrollDoneRef.current) return;
+    if (!isBackRestorePending()) return;
+    const savedY = getSavedRouteScrollPosition("/my-page");
+    restoredScrollDoneRef.current = true;
+    clearBackRestorePending();
+    if (savedY > 40) {
+      const rafId = window.requestAnimationFrame(() => {
+        window.scrollTo({ top: savedY, behavior: "auto" });
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
+  }, [loadingPsych]);
+
+  const visibleNavTabs = useMemo(() => {
+    return navTabs.filter((tab) => {
+      if (tab === "Movie Club" && remoteBranding.movieClubEnabled === false) return false;
+      if (tab === "Live TV & Sports" && remoteBranding.liveTvEnabled === false) return false;
+      return true;
+    });
+  }, [remoteBranding.movieClubEnabled, remoteBranding.liveTvEnabled]);
+
+  // Show saved page badges (e.g. P4) on Home/Movies/TV puzzle tabs while viewing My Page
+  const savedPageByTab = useMemo(() => {
+    const store = readSavedIndexViewState();
+    return Object.fromEntries(
+      visibleNavTabs.map((t) => [t, store.tabs?.[t]?.page])
+    );
+  }, [visibleNavTabs]);
+
   const handleManualPsychRefresh = useCallback(() => {
     tapClick();
     psychForceNextRef.current = true;
@@ -357,14 +443,6 @@ function MyPage() {
     () => psychBundle?.suggested || [],
     [psychBundle]
   );
-
-  const visibleNavTabs = useMemo(() => {
-    return navTabs.filter((tab) => {
-      if (tab === "Movie Club" && remoteBranding.movieClubEnabled === false) return false;
-      if (tab === "Live TV & Sports" && remoteBranding.liveTvEnabled === false) return false;
-      return true;
-    });
-  }, [remoteBranding.movieClubEnabled, remoteBranding.liveTvEnabled]);
 
   const handlePuzzleNavSelect = useCallback(
     (tab: NavTab) => {
@@ -663,7 +741,7 @@ function MyPage() {
               tabs={visibleNavTabs}
               activeTab="My List"
               onSelect={handlePuzzleNavSelect}
-              savedPageByTab={{}}
+              savedPageByTab={savedPageByTab}
             />
           </div>
         </nav>
