@@ -345,35 +345,35 @@ function Home() {
     (genre: string) => {
       tapClick();
       setMoodPreset("none");
-      setSelectedGenre((prev) => {
-        if (prev !== genre) setPage(1);
-        return genre;
-      });
+      if (genre !== selectedGenre || moodPreset !== "none") {
+        setSelectedGenre(genre);
+        setPage(1);
+      }
     },
-    [tapClick]
+    [tapClick, selectedGenre, moodPreset]
   );
 
   const handleMoodSelect = useCallback(
     (picked: MoodPresetId) => {
       tapClick();
-      setMoodPreset((prev) => {
-        const nextMood = prev === picked && picked !== "none" ? "none" : picked;
-        if (nextMood !== prev) setPage(1);
-        return nextMood;
-      });
+      const nextMood = moodPreset === picked && picked !== "none" ? "none" : picked;
+      if (nextMood !== moodPreset) {
+        setMoodPreset(nextMood);
+        setPage(1);
+      }
     },
-    [tapClick]
+    [tapClick, moodPreset]
   );
 
   const handleProviderSelect = useCallback(
     (provider: string) => {
       tapClick();
-      setProviderFilter((prev) => {
-        if (prev !== provider) setPage(1);
-        return provider;
-      });
+      if (provider !== providerFilter) {
+        setProviderFilter(provider);
+        setPage(1);
+      }
     },
-    [tapClick]
+    [tapClick, providerFilter]
   );
 
   const loadSavedListsAndTheme = useCallback(() => {
