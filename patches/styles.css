@@ -522,3 +522,640 @@ video:-webkit-full-screen {
   object-fit: contain !important;
   background: #000000 !important;
 }
+
+/* ============================================================================
+ * 8. HOME / INDEX LAYOUT, PUZZLE NAV BAR, HERO & CATALOG VAULT
+ *    Moved out of inline React <style> tags for single-pass Vite minification
+ *    and zero per-render style recalculation on phones & streaming sticks.
+ * ========================================================================== */
+:root, html[data-theme="violet"] {
+  --rabtv-idx-plate-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02);
+  --idx-bg-base: rgba(9, 7, 18, 0.94);
+  --idx-bg-elevated: rgba(24, 16, 46, 0.88);
+  --idx-bg-recessed: rgba(12, 9, 24, 0.86);
+  --idx-bg-modal: rgba(13, 10, 26, 0.97);
+  --idx-border-subtle: rgba(139, 92, 246, 0.30);
+  --idx-border-accent: rgba(167, 139, 250, 0.60);
+  --idx-border-strong: rgba(196, 181, 253, 0.88);
+  --idx-accent: rgb(167, 139, 250);
+  --idx-accent-grad: linear-gradient(135deg, rgb(124, 58, 237), rgb(147, 51, 234), rgb(79, 70, 229));
+  --idx-glow: 0 0 24px rgba(139, 92, 246, 0.34);
+  --idx-text-accent: rgb(216, 180, 254);
+}
+html[data-theme="red"] {
+  --rabtv-idx-plate-filter: hue-rotate(0deg) saturate(1.08) brightness(1.0);
+  --idx-bg-base: rgba(12, 8, 9, 0.94);
+  --idx-bg-elevated: rgba(38, 13, 16, 0.88);
+  --idx-bg-recessed: rgba(18, 9, 11, 0.86);
+  --idx-bg-modal: rgba(18, 9, 11, 0.97);
+  --idx-border-subtle: rgba(239, 68, 68, 0.30);
+  --idx-border-accent: rgba(248, 113, 113, 0.60);
+  --idx-border-strong: rgba(252, 165, 165, 0.88);
+  --idx-accent: rgb(248, 113, 113);
+  --idx-accent-grad: linear-gradient(135deg, rgb(220, 38, 38), rgb(225, 29, 72), rgb(234, 88, 12));
+  --idx-glow: 0 0 24px rgba(239, 68, 68, 0.34);
+  --idx-text-accent: rgb(252, 165, 165);
+}
+html[data-theme="midnight"] {
+  --rabtv-idx-plate-filter: hue-rotate(-132deg) saturate(1.14) brightness(1.04);
+  --idx-bg-base: rgba(7, 11, 22, 0.94);
+  --idx-bg-elevated: rgba(15, 28, 56, 0.88);
+  --idx-bg-recessed: rgba(10, 17, 34, 0.86);
+  --idx-bg-modal: rgba(10, 17, 34, 0.97);
+  --idx-border-subtle: rgba(59, 130, 246, 0.32);
+  --idx-border-accent: rgba(56, 189, 248, 0.60);
+  --idx-border-strong: rgba(125, 211, 252, 0.88);
+  --idx-accent: rgb(56, 189, 248);
+  --idx-accent-grad: linear-gradient(135deg, rgb(37, 99, 235), rgb(8, 145, 178), rgb(2, 132, 199));
+  --idx-glow: 0 0 24px rgba(56, 189, 248, 0.34);
+  --idx-text-accent: rgb(125, 211, 252);
+}
+html[data-theme="emerald"] {
+  --rabtv-idx-plate-filter: hue-rotate(154deg) saturate(1.10) brightness(1.02);
+  --idx-bg-base: rgba(6, 15, 12, 0.94);
+  --idx-bg-elevated: rgba(12, 40, 31, 0.88);
+  --idx-bg-recessed: rgba(9, 24, 19, 0.86);
+  --idx-bg-modal: rgba(9, 24, 19, 0.97);
+  --idx-border-subtle: rgba(16, 185, 129, 0.32);
+  --idx-border-accent: rgba(52, 211, 153, 0.60);
+  --idx-border-strong: rgba(110, 231, 183, 0.88);
+  --idx-accent: rgb(52, 211, 153);
+  --idx-accent-grad: linear-gradient(135deg, rgb(5, 150, 105), rgb(13, 148, 136), rgb(22, 163, 74));
+  --idx-glow: 0 0 24px rgba(16, 185, 129, 0.34);
+  --idx-text-accent: rgb(110, 231, 183);
+}
+html[data-theme="amber"] {
+  --rabtv-idx-plate-filter: hue-rotate(28deg) saturate(1.14) brightness(1.04);
+  --idx-bg-base: rgba(16, 12, 7, 0.94);
+  --idx-bg-elevated: rgba(44, 30, 12, 0.88);
+  --idx-bg-recessed: rgba(24, 17, 8, 0.86);
+  --idx-bg-modal: rgba(24, 17, 8, 0.97);
+  --idx-border-subtle: rgba(245, 158, 11, 0.32);
+  --idx-border-accent: rgba(251, 191, 36, 0.60);
+  --idx-border-strong: rgba(253, 224, 71, 0.88);
+  --idx-accent: rgb(251, 191, 36);
+  --idx-accent-grad: linear-gradient(135deg, rgb(245, 158, 11), rgb(217, 119, 6), rgb(202, 138, 4));
+  --idx-glow: 0 0 24px rgba(245, 158, 11, 0.34);
+  --idx-text-accent: rgb(252, 211, 77);
+}
+html[data-theme="cyan"] {
+  --rabtv-idx-plate-filter: hue-rotate(-154deg) saturate(1.12) brightness(1.04);
+  --idx-bg-base: rgba(6, 14, 18, 0.94);
+  --idx-bg-elevated: rgba(12, 36, 46, 0.88);
+  --idx-bg-recessed: rgba(9, 22, 29, 0.86);
+  --idx-bg-modal: rgba(9, 22, 29, 0.97);
+  --idx-border-subtle: rgba(6, 182, 212, 0.32);
+  --idx-border-accent: rgba(34, 211, 238, 0.60);
+  --idx-border-strong: rgba(103, 232, 249, 0.88);
+  --idx-accent: rgb(34, 211, 238);
+  --idx-accent-grad: linear-gradient(135deg, rgb(8, 145, 178), rgb(13, 148, 136), rgb(37, 99, 235));
+  --idx-glow: 0 0 24px rgba(34, 211, 238, 0.34);
+  --idx-text-accent: rgb(103, 232, 249);
+}
+
+/* Interlocking Puzzle Navigation Bar — Tightly Cropped PNGs Locked Side-by-Side (Zero Clipping!) */
+.rabtv-puzzle-nav-shell {
+  --puzzle-h: 52px;
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 0 6px;
+  background: transparent;
+  box-sizing: border-box;
+}
+@media (min-width: 640px) {
+  .rabtv-puzzle-nav-shell {
+    --puzzle-h: clamp(40px, 4.7vw, 52px);
+  }
+}
+@media (min-width: 1024px) {
+  .rabtv-puzzle-nav-shell {
+    --puzzle-h: clamp(46px, 4.3vw, 58px);
+  }
+}
+.rabtv-puzzle-nav-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 6px 10px;
+  box-sizing: border-box;
+}
+.rabtv-puzzle-nav-strip {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  min-width: 100%;
+  gap: 0;
+}
+.rabtv-puzzle-piece {
+  position: relative;
+  flex: 0 0 auto;
+  height: var(--puzzle-h);
+  width: calc(var(--puzzle-h) * var(--piece-aspect));
+  margin-left: calc(var(--puzzle-h) * -1 * var(--piece-overlap, 0));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+  opacity: 0.88;
+}
+.rabtv-puzzle-piece:first-child {
+  margin-left: 0;
+}
+.rabtv-puzzle-piece:hover,
+.rabtv-puzzle-piece:focus-visible {
+  opacity: 1;
+  transform: translateY(-1px) scale(1.02);
+  outline: none;
+}
+.rabtv-puzzle-piece--active {
+  opacity: 1;
+  transform: translateY(-2px) scale(1.03);
+}
+.rabtv-puzzle-piece-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.rabtv-puzzle-piece-legacy-wrap {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.rabtv-puzzle-piece-legacy-img {
+  position: absolute;
+  max-width: none !important;
+  max-height: none !important;
+  pointer-events: none;
+  display: block;
+}
+.rabtv-puzzle-fallback-pill {
+  position: absolute;
+  inset: 11% 8%;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, rgba(20, 14, 28, 0.94), rgba(10, 8, 16, 0.96));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #ffffff;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+}
+.rabtv-puzzle-active-bar {
+  position: absolute;
+  left: 16%;
+  right: 22%;
+  bottom: -2px;
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--idx-accent);
+  box-shadow: 0 0 10px var(--idx-accent), 0 0 16px var(--piece-glow);
+  pointer-events: none;
+  z-index: 35;
+}
+.rabtv-puzzle-page-badge {
+  position: absolute;
+  top: -2px;
+  right: 16%;
+  z-index: 40;
+  border-radius: 9999px;
+  padding: 1px 6px;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1.3;
+  color: #fef08a;
+  background: rgba(8, 6, 14, 0.94);
+  border: 1px solid rgba(251, 191, 36, 0.6);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+}
+
+/* Clean Individual Pill Tab Bar (ZERO Background Pillar Bar — Portrait & Landscape Friendly!) */
+.rabtv-idx-tab-bar {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 2px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+  box-sizing: border-box;
+}
+@media (min-width: 640px) {
+  .rabtv-idx-tab-bar {
+    gap: 8px;
+    padding: 6px 4px 12px;
+  }
+}
+.rabtv-idx-tab-bar--sub {
+  border-bottom: 0;
+  padding: 2px 2px 4px;
+  gap: 6px;
+}
+.rabtv-idx-tab-pill {
+  position: relative;
+  overflow: hidden;
+  background-color: transparent;
+  border: 0 !important;
+  contain: layout paint;
+  transition: transform 170ms ease, opacity 170ms ease, box-shadow 170ms ease;
+}
+.rabtv-idx-tab-pill:hover:not(:disabled) { transform: translateY(-1px) scale(1.03); }
+.rabtv-idx-tab-pill:active:not(:disabled) { transform: scale(0.97); }
+.rabtv-idx-tab-pill--active {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.72), var(--idx-glow);
+}
+.rabtv-idx-tab-pill--active::after {
+  content: "";
+  position: absolute;
+  left: 16%;
+  right: 16%;
+  bottom: 0;
+  height: 2.5px;
+  border-radius: 9999px;
+  background: var(--idx-accent);
+  box-shadow: 0 0 10px var(--idx-accent);
+  z-index: 20;
+  pointer-events: none;
+}
+.rabtv-idx-pill-btn {
+  position: relative;
+  overflow: hidden;
+  background-color: transparent;
+  border: 0 !important;
+  contain: layout paint;
+  transition: transform 180ms ease, opacity 180ms ease, box-shadow 180ms ease;
+}
+.rabtv-idx-pill-btn:hover:not(:disabled) { transform: scale(1.03); }
+.rabtv-idx-pill-btn:active:not(:disabled) { transform: scale(0.97); }
+.rabtv-idx-pill-btn-bg {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  filter: var(--rabtv-idx-plate-filter);
+  pointer-events: none;
+  z-index: 0;
+}
+.rabtv-idx-pill-btn-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 80% 74% at 50% 50%, rgba(0, 0, 0, 0.30) 0%, transparent 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Static Centered Provider Logo Pills (ZERO Outer Track Bar, Never Moves Off-Screen, Smooth Size Zoom!) */
+.rabtv-idx-prov-row {
+  width: 100%;
+  max-width: 860px;
+  margin-inline: auto;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: clamp(6px, 2.2vw, 28px);
+  padding: 10px clamp(4px, 2vw, 16px);
+  min-height: clamp(68px, 10vw, 88px);
+  box-sizing: border-box;
+  background: transparent;
+}
+.rabtv-idx-prov-wrap {
+  position: relative;
+  overflow: hidden;
+  flex: 0 1 auto;
+  background-color: transparent;
+  contain: layout paint;
+  transition:
+    width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms ease,
+    box-shadow 300ms ease;
+}
+.rabtv-idx-prov-wrap--idle {
+  width: clamp(64px, 18.5vw, 122px);
+  height: clamp(36px, 8.8vw, 48px);
+  opacity: 0.72;
+  transform: scale(0.94);
+}
+.rabtv-idx-prov-wrap--idle:hover {
+  opacity: 0.96;
+  transform: scale(1.0);
+}
+.rabtv-idx-prov-wrap--active {
+  width: clamp(94px, 27vw, 186px);
+  height: clamp(50px, 12.6vw, 72px);
+  opacity: 1;
+  transform: scale(1.06);
+  z-index: 10;
+}
+.rabtv-idx-prov-wrap-bg {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  filter: var(--rabtv-idx-plate-filter);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ==========================================================================
+   TWO COMPLETELY SEPARATE VIEWPORT-LOCKED WRAPPERS:
+   1) .rabtv-idx-hero-banner-wrap — Standalone Full-Height Pristine Featured Banner
+      - 100% Width & Full Viewport-Scaled Height (never shrunk by info below!)
+      - Image fills 100% width x 100% height (object-fit: fill) — ZERO cutoff!
+      - ZERO text, ratings, gradients, icons, or buttons overlaid on top!
+   2) .rabtv-idx-hero-info-wrap — Separate Custom-Armored Media Info Wrapper
+      - Backed by custom rabbit-tv-details-panel-background.jpg asset
+      - Theme hue-shifted + generous safe-zone padding inside the armored frame
+   ========================================================================== */
+.rabtv-idx-hero-stack {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(10px, 1.8vw, 16px);
+  box-sizing: border-box;
+}
+
+/* WRAPPER 1: Standalone Full-Height Pristine Featured Cover Art Banner */
+.rabtv-idx-hero-banner-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: clamp(460px, 72dvh, 760px);
+  box-sizing: border-box;
+  border-radius: clamp(20px, 2.8vw, 28px);
+  overflow: hidden;
+  background: #000;
+  border: 2px solid var(--idx-border-accent);
+  box-shadow: 0 24px 68px rgba(0, 0, 0, 0.92), var(--idx-glow);
+  contain: layout paint;
+}
+.rabtv-idx-hero-banner-wrap > img,
+.rabtv-idx-hero-banner-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  object-position: center center;
+}
+/* Landscape Phones, Tablets, PC, Xbox, PS5 & TVs — consistent full viewport height below header */
+@media (min-width: 640px) and (max-height: 540px) {
+  .rabtv-idx-hero-banner-wrap {
+    height: clamp(270px, 78dvh, 480px);
+  }
+}
+@media (min-width: 1024px) {
+  .rabtv-idx-hero-banner-wrap {
+    height: clamp(500px, 72dvh, 780px);
+  }
+}
+
+/* WRAPPER 2: Separate Custom-Armored Details & Controls Wrapper (Attached Below Banner) */
+.rabtv-idx-hero-info-wrap {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: clamp(20px, 2.8vw, 26px);
+  overflow: hidden;
+  background: var(--idx-bg-base);
+  border: 1.5px solid var(--idx-border-subtle);
+  padding: clamp(18px, 3vw, 26px) clamp(18px, 3.6vw, 32px);
+  contain: layout paint;
+}
+.rabtv-idx-hero-info-wrap--rich {
+  border-color: transparent;
+  padding: clamp(26px, 4.5vw, 46px) clamp(26px, 7.6%, 88px);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.88), var(--idx-glow);
+}
+.rabtv-idx-hero-info-bg {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0.92;
+  filter: var(--rabtv-idx-plate-filter);
+  pointer-events: none;
+  z-index: 0;
+}
+.rabtv-idx-hero-info-scrim {
+  position: absolute;
+  inset: 12px 16px;
+  border-radius: 16px;
+  background: var(--idx-bg-base);
+  opacity: 0.68;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Custom Armored Action Buttons Inside Info Wrapper */
+.rabtv-idx-art-btn {
+  position: relative;
+  overflow: hidden;
+  background: var(--idx-bg-base);
+  border: 0 !important;
+  contain: layout paint;
+  transition: transform 140ms ease;
+}
+.rabtv-idx-art-btn:hover:not(:disabled) { transform: scale(1.03); }
+.rabtv-idx-art-btn:active:not(:disabled) { transform: scale(0.97); }
+.rabtv-idx-art-btn-bg {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  filter: var(--rabtv-idx-plate-filter);
+  pointer-events: none;
+  z-index: 0;
+}
+.rabtv-idx-art-btn-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 78% 72% at 50% 50%, rgba(0, 0, 0, 0.34) 0%, transparent 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Armored Theme-Synced Action Tray (Generous Inset Padding Past Bolted End-Caps!) */
+.rabtv-idx-tray {
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+  border-radius: 20px;
+  border: 1px solid var(--idx-border-subtle);
+  background: var(--idx-bg-recessed);
+  padding: 14px 16px;
+  contain: layout paint;
+}
+.rabtv-idx-tray--rich {
+  border-color: transparent;
+  box-shadow: var(--idx-glow);
+  padding: clamp(20px, 3.2vw, 30px) clamp(32px, 8.8%, 106px);
+}
+.rabtv-idx-plate-art {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0.94;
+  filter: var(--rabtv-idx-plate-filter);
+  pointer-events: none;
+  z-index: 0;
+}
+.rabtv-idx-plate-scrim {
+  position: absolute;
+  inset: 14px clamp(26px, 7.4%, 86px);
+  border-radius: 14px;
+  background: var(--idx-bg-base);
+  opacity: 0.54;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Armored Catalog Vault (Generous Safe-Zone Padding Past Steel Side Rails & Top Skull Corner Brackets!) */
+.rabtv-idx-vault {
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+  border-radius: 26px;
+  border: 1.5px solid var(--idx-border-subtle);
+  background: var(--idx-bg-base);
+  padding: 16px;
+  contain: layout paint;
+}
+.rabtv-idx-vault--rich {
+  padding: clamp(44px, 6.8vw, 86px) clamp(28px, 8.8%, 118px) clamp(28px, 4.5vw, 48px);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85), var(--idx-glow);
+}
+.rabtv-idx-vault-art-top {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0.78;
+  filter: var(--rabtv-idx-plate-filter);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Viewport-Consistent Poster Grid (Never Overflows Portrait OR Short Landscape!) */
+.rabtv-idx-grid {
+  display: grid;
+  width: 100%;
+  box-sizing: border-box;
+  align-items: stretch;
+}
+.rabtv-idx-grid--small {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(8px, 2vw, 14px);
+}
+.rabtv-idx-grid--medium {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(10px, 2.4vw, 16px);
+}
+.rabtv-idx-grid--large {
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: clamp(14px, 2.6vw, 20px);
+}
+@media (min-width: 640px) {
+  .rabtv-idx-grid--small { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .rabtv-idx-grid--medium { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .rabtv-idx-grid--large { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 640px) and (max-height: 500px) {
+  /* Short Phone Landscape: fit balanced rows so cards never clip vertically */
+  .rabtv-idx-grid--small { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .rabtv-idx-grid--medium { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .rabtv-idx-grid--large { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (min-width: 900px) {
+  .rabtv-idx-grid--small { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .rabtv-idx-grid--medium { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .rabtv-idx-grid--large { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (min-width: 1200px) {
+  .rabtv-idx-grid--small { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .rabtv-idx-grid--medium { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .rabtv-idx-grid--large { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.rabtv-idx-section-hdr {
+  position: relative;
+  width: 100%;
+  min-height: clamp(50px, 11vw, 72px);
+  padding: 10px clamp(110px, 28%, 380px) 10px clamp(22px, 5.5%, 48px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-radius: 18px;
+  overflow: hidden;
+  background-color: var(--idx-bg-base);
+  border: 1px solid var(--idx-border-subtle);
+  contain: layout paint;
+}
+.rabtv-idx-section-hdr-bg {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: right center;
+  opacity: 0.75;
+  filter: var(--rabtv-idx-plate-filter);
+  pointer-events: none;
+  z-index: 0;
+}
+@media (min-width: 640px) {
+  .rabtv-idx-section-hdr-bg {
+    background-size: 100% 100%;
+    background-position: center center;
+  }
+}
+.rabtv-idx-section-hdr-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, var(--idx-bg-base) 0%, var(--idx-bg-recessed) 60%, transparent 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+.rabtv-idx-modal {
+  position: relative;
+  overflow: hidden;
+  background: var(--idx-bg-modal);
+  border: 1.5px solid var(--idx-border-strong);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.90), var(--idx-glow);
+  contain: layout paint;
+}
+.rabtv-idx-modal-scrim {
+  position: absolute;
+  inset: 12px;
+  border-radius: 18px;
+  background: var(--idx-bg-base);
+  opacity: 0.80;
+  pointer-events: none;
+  z-index: 1;
+}
