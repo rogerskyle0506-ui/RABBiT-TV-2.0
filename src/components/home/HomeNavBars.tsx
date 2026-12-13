@@ -2,25 +2,12 @@
 import React, { useCallback, useEffect, useRef, useState, memo } from "react";
 import { resolveRepoAsset } from "@/lib/assets";
 import type { AppTheme } from "@/lib/settings";
-
-export const navTabs = [
-  "Home",
-  "TV Shows",
-  "Movies",
-  "Live TV & Sports",
-  "Sports On Demand",
-  "Movie Club",
-  "In Theaters",
-  "My List",
-] as const;
-export type NavTab = (typeof navTabs)[number];
-
-export const providerCategories = [
-  "All (Default)",
-  "Netflix",
-  "Prime",
-  "Disney+",
-] as const;
+import {
+  type NavTab,
+  providerCategories,
+  IMG_IDX_PILL_ACTIVE,
+  IMG_IDX_PILL_INACTIVE,
+} from "./home-constants";
 
 export interface PuzzleNavTabConfig {
   label: string;
@@ -43,7 +30,7 @@ export interface PuzzleNavTabConfig {
   fallbackBorder: string;
 }
 
-const PUZZLE_NAV_CONFIG: Record<NavTab, PuzzleNavTabConfig> = {
+export const PUZZLE_NAV_CONFIG: Record<NavTab, PuzzleNavTabConfig> = {
   Home: {
     label: "Home",
     icon: "🏠",
@@ -189,16 +176,6 @@ const PUZZLE_NAV_CONFIG: Record<NavTab, PuzzleNavTabConfig> = {
     fallbackBorder: "border-amber-400/65",
   },
 };
-
-export const IMG_IDX_PILL_ACTIVE = resolveRepoAsset(
-  "rabbit-tv-pill-active-crimson.jpg",
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg"
-);
-const IMG_IDX_PILL_INACTIVE = resolveRepoAsset(
-  "rabbit-tv-pill-inactive-dark.jpg",
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg"
-);
-const IMG_IDX_TOP_TRAY = resolveRepoAsset(
 
 export const PROVIDER_LOGO_CONFIG: {
   id: (typeof providerCategories)[number];
