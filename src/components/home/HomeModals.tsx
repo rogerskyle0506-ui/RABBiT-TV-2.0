@@ -586,7 +586,7 @@ export const SurpriseMeModal = memo(function SurpriseMeModal({
 
   useEffect(() => {
     if (isOpen) {
-      void spinSurpriseMe("any");
+      void spinSurpriseMe(surpriseType);
     }
   }, [isOpen]);
 
