@@ -940,11 +940,9 @@ function RootComponent() {
           navigate({ to: "/live-tv" });
         } else if (prefTab === "Watch History") {
           navigate({ to: "/watch-history" });
-        } else if (
-          prefTab === "Movies" ||
-          prefTab === "TV Shows" ||
-          prefTab === "My List"
-        ) {
+        } else if (prefTab === "My List") {
+          navigate({ to: "/my-page" as any });
+        } else if (prefTab === "Movies" || prefTab === "TV Shows") {
           navigate({ to: "/", search: { tab: prefTab } });
         }
       }
