@@ -1256,9 +1256,6 @@ export function DetailsPage() {
     (e: any) => e.episode_number === episode
   );
 
-  const heroPosterRadius = posterAppearance.radiusClass;
-  const actionBtnHeight = largeButtons ? "h-14 sm:h-16" : "h-12 sm:h-14";
-
   const genreList: string[] =
     Array.isArray(mediaDetails?.genres) && mediaDetails.genres.length > 0
       ? mediaDetails.genres.map((g: any) => String(g.name)).filter(Boolean)
