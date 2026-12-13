@@ -1159,3 +1159,1128 @@ html[data-theme="cyan"] {
   pointer-events: none;
   z-index: 1;
 }
+
+/* ============================================================================
+ * 9. GLOBAL ROOT HEADER, SHARED WRAPPERS & ARMORED FOOTER
+ * ========================================================================== */
+/* Global Alpha-Safe Punk Neon Theme Tokens (Single-Pass GPU Filters — Fast on Mobile & TV) */
+:root,
+html[data-theme="violet"] {
+  --rabtv-neon-accent: #a855f7;
+  --rabtv-neon-glow: rgba(168, 85, 247, 0.30);
+  --rabtv-neon-line: linear-gradient(90deg, transparent 0%, rgba(168, 85, 247, 0.72) 50%, transparent 100%);
+  --rabtv-search-filter: saturate(1.06);
+  --rabtv-wrap-filter: hue-rotate(-14deg) saturate(1.06);
+}
+
+html[data-theme="red"] {
+  --rabtv-neon-accent: #ef4444;
+  --rabtv-neon-glow: rgba(239, 68, 68, 0.34);
+  --rabtv-neon-line: linear-gradient(90deg, transparent 0%, rgba(239, 68, 68, 0.78) 50%, transparent 100%);
+  --rabtv-search-filter: hue-rotate(84deg) saturate(1.16);
+  --rabtv-wrap-filter: hue-rotate(50deg) saturate(1.14);
+}
+
+html[data-theme="midnight"] {
+  --rabtv-neon-accent: #38bdf8;
+  --rabtv-neon-glow: rgba(56, 189, 248, 0.34);
+  --rabtv-neon-line: linear-gradient(90deg, transparent 0%, rgba(56, 189, 248, 0.78) 50%, transparent 100%);
+  --rabtv-search-filter: hue-rotate(-56deg) saturate(1.12);
+  --rabtv-wrap-filter: hue-rotate(-92deg) saturate(1.14);
+}
+
+html[data-theme="emerald"] {
+  --rabtv-neon-accent: #10b981;
+  --rabtv-neon-glow: rgba(16, 185, 129, 0.34);
+  --rabtv-neon-line: linear-gradient(90deg, transparent 0%, rgba(16, 185, 129, 0.78) 50%, transparent 100%);
+  --rabtv-search-filter: hue-rotate(-122deg) saturate(1.14);
+  --rabtv-wrap-filter: hue-rotate(-155deg) saturate(1.15);
+}
+
+html[data-theme="amber"] {
+  --rabtv-neon-accent: #f59e0b;
+  --rabtv-neon-glow: rgba(245, 158, 11, 0.34);
+  --rabtv-neon-line: linear-gradient(90deg, transparent 0%, rgba(245, 158, 11, 0.78) 50%, transparent 100%);
+  --rabtv-search-filter: hue-rotate(122deg) saturate(1.16);
+  --rabtv-wrap-filter: hue-rotate(92deg) saturate(1.16);
+}
+
+html[data-theme="cyan"] {
+  --rabtv-neon-accent: #06b6d4;
+  --rabtv-neon-glow: rgba(34, 211, 238, 0.34);
+  --rabtv-neon-line: linear-gradient(90deg, transparent 0%, rgba(34, 211, 238, 0.78) 50%, transparent 100%);
+  --rabtv-search-filter: hue-rotate(-84deg) saturate(1.14);
+  --rabtv-wrap-filter: hue-rotate(-118deg) saturate(1.14);
+}
+
+/* =========================================================================
+   NATIVE APP ZOOM LOCK: Allow 360° Panning/Scrolling, Block Pinch & Double-Tap Zoom
+   ========================================================================= */
+html,
+body,
+#root {
+  touch-action: pan-x pan-y;
+  -ms-touch-action: pan-x pan-y;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* =========================================================================
+   HEADER: Portrait Phones (< 640px) — Strict 2-Row Viewport-Locked Grid
+   ========================================================================= */
+.rabtv-hdr-bar {
+  --hdr-u: clamp(36px, 10vw, 52px);
+  min-height: clamp(120px, 32.5vw, 158px);
+}
+
+.rabtv-hdr-laser {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 1.5px;
+  background: var(--rabtv-neon-line);
+  pointer-events: none;
+  z-index: 20;
+}
+
+.rabtv-hdr-inner {
+  width: 100%;
+  max-width: 1440px;
+  margin-inline: auto;
+  padding: clamp(6px, 1.8vw, 12px) clamp(8px, 2.2vw, 24px);
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+  grid-template-areas:
+    "profile logo"
+    "search  search";
+  align-items: center;
+  row-gap: clamp(6px, 1.8vw, 10px);
+  column-gap: clamp(6px, 1.8vw, 14px);
+  box-sizing: border-box;
+}
+
+/* LEFT: Pure, Clean Full-Sized Menu / Profile Pill (ZERO color overlay!) */
+.rabtv-hdr-profile-wrap {
+  grid-area: profile;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: clamp(4px, 0.8vw, 10px);
+}
+
+.rabtv-hdr-profile-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 242px;
+  height: clamp(54px, 15.6vw, 72px);
+  padding-left: 38.5%;
+  padding-right: 14.5%;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  overflow: hidden;
+  contain: layout paint;
+}
+
+/* Pixel-calibrated to fill the full oval dark bezel opening of sidebar.png */
+.rabtv-hdr-profile-avatar {
+  position: absolute;
+  z-index: 10;
+  left: 23.2%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 25.5%;
+  height: 69%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.rabtv-hdr-profile-label {
+  position: relative;
+  z-index: 10;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.15;
+  font-size: clamp(11px, 3.1vw, 14px);
+}
+
+/* RIGHT: Pure, Crisp RABBiT TV Home Logo — Stretched Cleanly to Fill Full Container */
+.rabtv-hdr-logo-wrap {
+  grid-area: logo;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  overflow: visible;
+}
+
+.rabtv-hdr-logo {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 244px;
+  height: clamp(58px, 16.8vw, 78px);
+  flex: 0 1 auto;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-radius: 9999px;
+  contain: layout paint;
+}
+
+.rabtv-hdr-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  object-position: center center;
+  transform: scale(1.12, 1.38);
+  transform-origin: center center;
+  display: block;
+}
+
+/* ROW 2 (Portrait) / CENTER (Landscape+): Alpha-Clean Theme-Matched Search Bar */
+.rabtv-hdr-search-form {
+  grid-area: search;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.rabtv-hdr-search-shell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: clamp(44px, 12.6vw, 56px);
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-radius: 9999px;
+  contain: layout paint;
+}
+
+.rabtv-hdr-search-bg {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-position: center center;
+  opacity: 0.90;
+  filter: var(--rabtv-search-filter);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.rabtv-hdr-search-input {
+  position: relative;
+  z-index: 10;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding-left: 14.5%;
+  padding-right: 26%;
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 1;
+  font-size: clamp(11.5px, 3.1vw, 14.5px);
+  box-sizing: border-box;
+}
+
+.rabtv-hdr-search-pill-hit {
+  position: absolute;
+  z-index: 20;
+  right: 2.8%;
+  top: 14%;
+  bottom: 14%;
+  width: 23.2%;
+  border: 0;
+  background: transparent;
+  border-radius: 9999px;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 110ms ease;
+}
+
+.rabtv-hdr-search-pill-hit:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.rabtv-hdr-search-pill-hit:active {
+  background-color: rgba(255, 255, 255, 0.16);
+  transform: scale(0.96);
+}
+
+/* =========================================================================
+   GLOBAL SHARED PUNK-NEON BUTTON WRAPPERS & SECTION BANNERS (ALL PAGES)
+   - Softly blended into background (opacity 0.78 + gentle edge feather)
+     while keeping studded chain & theme-shifted neon rim sharp
+   - Safe dark inner bay = middle 47.2% height & 77.6% width (padding: 0 11.2%)
+   - Both artwork buttons (45% h) & font-created pills (41% h) are locked
+     strictly inside the dark bay so NOTHING ever touches/exceeds the neon rim
+   ========================================================================= */
+.rabtv-art-bg {
+  position: absolute;
+  inset: 0;
+  background-size: 110% 188%;
+  background-repeat: no-repeat;
+  background-position: center center;
+  opacity: 0.64;
+  filter: var(--rabtv-wrap-filter);
+  -webkit-mask-image: radial-gradient(
+    ellipse 49% 51% at 50% 50%,
+    rgba(0, 0, 0, 0.96) 54%,
+    rgba(0, 0, 0, 0.72) 74%,
+    rgba(0, 0, 0, 0.20) 89%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 49% 51% at 50% 50%,
+    rgba(0, 0, 0, 0.96) 54%,
+    rgba(0, 0, 0, 0.72) 74%,
+    rgba(0, 0, 0, 0.20) 89%,
+    transparent 100%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+.rabtv-page-top-bar {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(8px, 2vw, 12px);
+  box-sizing: border-box;
+}
+
+/* Precision Dual-Button Studded Wrapper — Edge-Aligned Buttons Locked Inside Dark Bay */
+.rabtv-dual-wrapper {
+  position: relative;
+  width: min(95%, 352px);
+  height: clamp(46px, 12.6vw, 56px);
+  padding: 0 9.8%;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(6px, 2vw, 14px);
+  box-sizing: border-box;
+  border-radius: 9999px;
+  overflow: hidden;
+  contain: layout paint;
+}
+
+/* Compact Single-Button Studded Wrapper (e.g. Search with 0 results) */
+.rabtv-single-wrapper {
+  position: relative;
+  width: min(70%, 232px);
+  height: clamp(46px, 12.6vw, 56px);
+  padding: 0 12%;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 9999px;
+  overflow: hidden;
+  contain: layout paint;
+}
+
+/* Artwork Button Locked Inside the Dark Middle Bay with Unclipped Glow Clearance */
+.rabtv-wrap-art-btn {
+  position: relative;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 47.5%;
+  height: 49%;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  overflow: hidden;
+  border-radius: 9999px;
+  transition: transform 150ms ease;
+}
+
+.rabtv-single-wrapper .rabtv-wrap-art-btn {
+  width: 86%;
+}
+
+.rabtv-wrap-art-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center center;
+  transform-origin: center center;
+  display: block;
+}
+
+/* Calibrated Scales + Left/Right Nudge so Both Buttons Match Height & Hug the Dark Bay Edges */
+.rabtv-wrap-art-btn--movie img {
+  transform: translateX(-14%) scale(2.04);
+}
+
+.rabtv-wrap-art-btn--surprise img {
+  transform: translateX(12%) scale(2.22);
+}
+
+.rabtv-wrap-art-btn--home img {
+  transform: translateX(-16%) scale(2.14);
+}
+
+.rabtv-single-wrapper .rabtv-wrap-art-btn--home img {
+  transform: scale(2.14);
+}
+
+.rabtv-wrap-art-btn--tvdetails img {
+  transform: translateX(14%) scale(2.00);
+}
+
+/* Font-Created Pill Button Strictly Constrained Inside the Dark Bay (NEVER overflows neon rim!) */
+.rabtv-wrap-pill-btn {
+  position: relative;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  width: 46%;
+  height: 41%;
+  padding: 0 clamp(6px, 1.8vw, 11px);
+  border-radius: 9999px;
+  font-size: clamp(9.5px, 2.5vw, 12px);
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  box-sizing: border-box;
+  transition: transform 150ms ease;
+}
+
+/* Global Blended Theme-Tuned Centered Section Banner */
+.rabtv-section-banner {
+  position: relative;
+  width: 100%;
+  height: clamp(42px, 11vw, 52px);
+  padding: 0 clamp(26px, 11.5%, 56px);
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 9999px;
+  overflow: hidden;
+  contain: layout paint;
+}
+
+.rabtv-section-banner-title {
+  position: relative;
+  z-index: 6;
+  font-size: clamp(12.5px, 3.4vw, 18.5px);
+  line-height: 1.1;
+  text-align: center;
+}
+
+.rabtv-section-banner-action {
+  position: absolute;
+  z-index: 8;
+  right: clamp(32px, 12.8%, 62px);
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: clamp(9.5px, 2.5vw, 12.5px);
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+/* Split Section Banner (Title on Left, Action Link on Right — Zero Truncation!) */
+.rabtv-section-banner--split {
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 clamp(26px, 10.2%, 56px);
+}
+
+.rabtv-section-banner--split .rabtv-section-banner-title {
+  text-align: left;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding-inline: 0;
+}
+
+.rabtv-section-banner--split .rabtv-section-banner-action {
+  position: relative;
+  right: auto;
+  top: auto;
+  transform: none;
+  flex: 0 0 auto;
+}
+
+/* =========================================================================
+   LANDSCAPE PHONES, TABLETS, PCS, GOOGLE TV & FIRE STICKS (>= 640px)
+   ========================================================================= */
+@media (min-width: 640px) {
+  .rabtv-hdr-bar {
+    --hdr-u: clamp(36px, 5vw, 58px);
+    min-height: clamp(74px, 9.2vw, 120px);
+  }
+
+  .rabtv-hdr-inner {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "profile search logo";
+    padding: clamp(7px, 1.1vw, 14px) clamp(10px, 2vw, 28px);
+    column-gap: clamp(10px, 1.6vw, 22px);
+    row-gap: 0;
+  }
+
+  .rabtv-hdr-profile-wrap,
+  .rabtv-hdr-logo-wrap {
+    width: auto;
+  }
+
+  .rabtv-hdr-profile-btn {
+    width: clamp(196px, 22.5vw, 264px);
+    max-width: none;
+    height: clamp(56px, 6.6vw, 76px);
+    padding-left: 38.5%;
+    padding-right: 14.5%;
+    flex: 0 0 auto;
+  }
+
+  .rabtv-hdr-profile-label {
+    font-size: clamp(11px, 1.3vw, 14px);
+  }
+
+  .rabtv-hdr-search-form {
+    justify-self: center;
+    width: 100%;
+    max-width: min(100%, 600px);
+  }
+
+  .rabtv-hdr-search-shell {
+    height: clamp(44px, 5.3vw, 60px);
+    width: 100%;
+    max-width: 600px;
+  }
+
+  .rabtv-hdr-search-input {
+    padding-left: 14%;
+    padding-right: 25.5%;
+    font-size: clamp(11.5px, 1.35vw, 14.5px);
+  }
+
+  .rabtv-hdr-logo {
+    width: clamp(194px, 22.5vw, 276px);
+    max-width: none;
+    height: clamp(60px, 7vw, 84px);
+  }
+
+  .rabtv-hdr-logo-img {
+    object-fit: fill;
+    object-position: center center;
+    transform: scale(1.26, 1.54);
+    transform-origin: center center;
+  }
+
+  .rabtv-dual-wrapper {
+    width: min(82%, clamp(356px, 44vw, 460px));
+    height: clamp(50px, 5.2vw, 62px);
+    padding: 0 9.8%;
+  }
+
+  .rabtv-single-wrapper {
+    width: clamp(216px, 26vw, 272px);
+    height: clamp(50px, 5.2vw, 62px);
+    padding: 0 13%;
+  }
+
+  .rabtv-wrap-art-btn {
+    width: 47.5%;
+    height: 49%;
+  }
+
+  .rabtv-wrap-pill-btn {
+    width: 46.5%;
+    height: 41%;
+    font-size: clamp(10.5px, 1.15vw, 13px);
+  }
+
+  .rabtv-section-banner {
+    height: clamp(48px, 4.8vw, 60px);
+    padding: 0 clamp(38px, 11.5%, 72px);
+  }
+
+  .rabtv-section-banner-title {
+    font-size: clamp(15px, 1.6vw, 20.5px);
+  }
+
+  .rabtv-section-banner-action {
+    right: clamp(42px, 12.2%, 78px);
+    font-size: clamp(10.5px, 1.1vw, 13px);
+  }
+}
+
+/* Short Phone Landscape Guard (max-height <= 500px) */
+@media (min-width: 640px) and (max-height: 500px) {
+  .rabtv-hdr-bar {
+    min-height: clamp(58px, 15dvh, 76px);
+  }
+
+  .rabtv-hdr-inner {
+    padding: 5px clamp(10px, 2vw, 20px);
+    column-gap: clamp(8px, 1.4vw, 16px);
+  }
+
+  .rabtv-hdr-profile-btn {
+    width: clamp(184px, 24vw, 228px);
+    height: clamp(46px, 12dvh, 56px);
+  }
+
+  .rabtv-hdr-search-shell {
+    height: clamp(38px, 10dvh, 48px);
+  }
+
+  .rabtv-hdr-logo {
+    width: clamp(166px, 23vw, 220px);
+    height: clamp(48px, 12.5dvh, 60px);
+  }
+
+  .rabtv-dual-wrapper {
+    width: min(76%, 324px);
+    height: 42px;
+    padding: 0 9.8%;
+  }
+
+  .rabtv-single-wrapper {
+    width: 204px;
+    height: 42px;
+  }
+
+  .rabtv-wrap-pill-btn {
+    font-size: 9.5px;
+  }
+
+  .rabtv-section-banner {
+    height: 40px;
+    padding: 0 11.5%;
+  }
+}
+
+/* Desktop / PC (1024px - 1279px) */
+@media (min-width: 1024px) {
+  .rabtv-hdr-profile-btn {
+    width: clamp(218px, 19.5vw, 266px);
+    height: clamp(62px, 5.4vw, 76px);
+  }
+
+  .rabtv-hdr-search-shell {
+    height: clamp(50px, 4.4vw, 60px);
+  }
+
+  .rabtv-hdr-logo {
+    width: clamp(224px, 20vw, 286px);
+    height: clamp(68px, 5.8vw, 86px);
+  }
+}
+
+/* Google TV, Fire TV Stick, Projectors & 4K Displays (>= 1280px) */
+@media (min-width: 1280px) {
+  .rabtv-hdr-bar {
+    min-height: clamp(92px, 7.2vw, 126px);
+  }
+
+  .rabtv-hdr-profile-btn {
+    width: clamp(238px, 18.5vw, 290px);
+    height: clamp(68px, 5vw, 84px);
+  }
+
+  .rabtv-hdr-search-shell {
+    height: clamp(52px, 4vw, 64px);
+    max-width: 640px;
+  }
+
+  .rabtv-hdr-logo {
+    width: clamp(248px, 19vw, 310px);
+    height: clamp(74px, 5.5vw, 92px);
+  }
+
+  .rabtv-dual-wrapper {
+    width: 472px;
+    height: 64px;
+    padding: 0 9.8%;
+  }
+
+  .rabtv-section-banner {
+    height: clamp(54px, 4vw, 64px);
+  }
+}
+
+/* GPU-Safe Punk-Neon Armored Footer Plate (Zero Android TV / Projector Rail Bleed) */
+.rabtv-root-footer-plate {
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: clamp(26px, 4vw, 38px) clamp(24px, 8.5%, 96px) !important;
+  background-color: #0c0a09;
+}
+
+.rabtv-root-footer-9slice {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+  filter: var(--rabtv-wrap-filter);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.rabtv-root-footer-btn {
+  position: relative;
+  overflow: hidden;
+  background-color: #0c0a09;
+  border: 0 !important;
+  padding: 9px 22px !important;
+  contain: layout paint;
+}
+
+/* ============================================================================
+ * 10. DETAILS PAGE LAYOUT, ARMORED PLATES, PORTRAIT FIXES & KEYFRAMES
+ * ========================================================================== */
+/* 6-Theme Hue-Shift Tokens Synced 1:1 with index.tsx for Crimson (#C4282A) / #0C0A09 Plates */
+:root,
+html[data-theme="violet"] {
+  --rabtv-dtl-plate-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02);
+  --rabtv-dtl-play-filter: hue-rotate(-74deg) saturate(1.16) brightness(1.05);
+}
+
+html[data-theme="red"] {
+  --rabtv-dtl-plate-filter: hue-rotate(0deg) saturate(1.08) brightness(1.0);
+  --rabtv-dtl-play-filter: hue-rotate(0deg) saturate(1.14) brightness(1.04);
+}
+
+html[data-theme="midnight"] {
+  --rabtv-dtl-plate-filter: hue-rotate(-132deg) saturate(1.14) brightness(1.04);
+  --rabtv-dtl-play-filter: hue-rotate(-128deg) saturate(1.18) brightness(1.06);
+}
+
+html[data-theme="emerald"] {
+  --rabtv-dtl-plate-filter: hue-rotate(154deg) saturate(1.10) brightness(1.02);
+  --rabtv-dtl-play-filter: hue-rotate(150deg) saturate(1.15) brightness(1.04);
+}
+
+html[data-theme="amber"] {
+  --rabtv-dtl-plate-filter: hue-rotate(28deg) saturate(1.14) brightness(1.04);
+  --rabtv-dtl-play-filter: hue-rotate(24deg) saturate(1.18) brightness(1.06);
+}
+
+html[data-theme="cyan"] {
+  --rabtv-dtl-plate-filter: hue-rotate(-154deg) saturate(1.12) brightness(1.04);
+  --rabtv-dtl-play-filter: hue-rotate(-150deg) saturate(1.16) brightness(1.06);
+}
+
+/* Landscape Full-Width Top Utility Wrapper */
+@media (min-width: 640px) {
+  .rabtv-dtl-action-plate {
+    width: 100% !important;
+    max-width: 100% !important;
+    padding: 0 3.5% !important;
+  }
+}
+
+/* Top Dual-Wrapper & Section Banners (rabbit-tv-button-wrapper-background.jpg) */
+.rabtv-dtl-action-plate .rabtv-art-bg,
+.rabtv-dtl-banner-plate .rabtv-art-bg {
+  background-size: 100% 100%;
+  opacity: 0.74;
+  filter: var(--rabtv-dtl-plate-filter);
+  -webkit-mask-image: radial-gradient(
+    ellipse 86% 78% at 50% 50%,
+    rgba(12, 10, 9, 1) 66%,
+    rgba(12, 10, 9, 0.78) 88%,
+    rgba(12, 10, 9, 0.32) 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 86% 78% at 50% 50%,
+    rgba(12, 10, 9, 1) 66%,
+    rgba(12, 10, 9, 0.78) 88%,
+    rgba(12, 10, 9, 0.32) 100%
+  );
+}
+
+/* Tall Full-Width Hero Cover Art Container (100%w x 100%h Fill Matching Index Banner Scale) */
+.rabtv-dtl-hero-stage {
+  position: relative;
+  width: 100%;
+  height: clamp(460px, 74dvh, 760px);
+  box-sizing: border-box;
+}
+
+@media (max-width: 639px) {
+  .rabtv-dtl-hero-stage {
+    height: clamp(440px, 74dvh, 680px);
+  }
+}
+
+@media (min-width: 640px) and (max-height: 540px) {
+  .rabtv-dtl-hero-stage {
+    height: clamp(320px, 78dvh, 520px);
+  }
+}
+
+@media (min-width: 1280px) {
+  .rabtv-dtl-hero-stage {
+    height: clamp(540px, 78dvh, 840px);
+  }
+}
+
+.rabtv-dtl-hero-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+  display: block;
+}
+@media (min-width: 640px) {
+  .rabtv-dtl-hero-cover-img {
+    object-fit: fill;
+    object-position: center center;
+  }
+}
+
+/* Main Details Panel, Franchise Shelf & Custom Shelf Modal (rabbit-tv-details-panel-background.jpg) */
+.rabtv-dtl-panel {
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: 24px 18px 26px !important;
+  background-color: rgba(12, 10, 9, 0.78);
+  contain: layout paint;
+}
+@media (min-width: 640px) {
+  .rabtv-dtl-panel {
+    padding: clamp(34px, 5.2vw, 56px) clamp(34px, 12.2%, 124px) clamp(38px, 5.8vw, 60px) !important;
+  }
+}
+
+.rabtv-dtl-panel-bg {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0.68;
+  filter: var(--rabtv-dtl-plate-filter);
+  -webkit-mask-image: radial-gradient(
+    ellipse 96% 94% at 50% 50%,
+    rgba(12, 10, 9, 1) 74%,
+    rgba(12, 10, 9, 0.74) 92%,
+    rgba(12, 10, 9, 0.34) 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 96% 94% at 50% 50%,
+    rgba(12, 10, 9, 1) 74%,
+    rgba(12, 10, 9, 0.74) 92%,
+    rgba(12, 10, 9, 0.34) 100%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+.rabtv-dtl-panel-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse 82% 80% at 50% 48%,
+    rgba(12, 10, 9, 0.54) 0%,
+    rgba(12, 10, 9, 0.38) 70%,
+    rgba(12, 10, 9, 0.56) 100%
+  );
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Floating 1:1 Click-for-Trailer Square Badge (rabbit-tv-badge-trailer-square.jpg) */
+.rabtv-dtl-trailer-badge {
+  position: relative;
+  overflow: hidden;
+  width: 78px;
+  height: 78px;
+  border-radius: 18px;
+  border: 0 !important;
+  background-color: #0c0a09;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.85);
+  contain: layout paint;
+}
+
+@media (min-width: 640px) {
+  .rabtv-dtl-trailer-badge {
+    width: 88px;
+    height: 88px;
+    border-radius: 20px;
+  }
+}
+
+.rabtv-dtl-trailer-badge-bg {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0.96;
+  filter: var(--rabtv-dtl-play-filter);
+  -webkit-mask-image: radial-gradient(
+    ellipse 92% 92% at 50% 50%,
+    rgba(12, 10, 9, 1) 74%,
+    rgba(12, 10, 9, 0.65) 95%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 92% 92% at 50% 50%,
+    rgba(12, 10, 9, 1) 74%,
+    rgba(12, 10, 9, 0.65) 95%,
+    transparent 100%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+.rabtv-dtl-trailer-badge-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 50%, rgba(12, 10, 9, 0.44) 0%, rgba(12, 10, 9, 0.14) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Primary & Secondary Armored Action Buttons (play-primary & action-secondary) */
+.rabtv-dtl-play-cta,
+.rabtv-dtl-sec-cta {
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding-inline: clamp(10px, 4.5%, 30px) !important;
+  background-color: #0c0a09;
+  border: 0 !important;
+  box-shadow: none !important;
+  contain: layout paint;
+}
+
+.rabtv-dtl-play-cta-art {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0.96;
+  filter: var(--rabtv-dtl-play-filter);
+  -webkit-mask-image: radial-gradient(
+    ellipse 92% 82% at 50% 50%,
+    rgba(12, 10, 9, 1) 72%,
+    rgba(12, 10, 9, 0.62) 94%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 92% 82% at 50% 50%,
+    rgba(12, 10, 9, 1) 72%,
+    rgba(12, 10, 9, 0.62) 94%,
+    transparent 100%
+  );
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 160ms ease, filter 180ms ease;
+}
+
+.rabtv-dtl-play-cta:hover .rabtv-dtl-play-cta-art {
+  filter: var(--rabtv-dtl-play-filter) brightness(1.12);
+  transform: scale(1.03);
+}
+
+.rabtv-dtl-sec-cta-art {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0.90;
+  filter: var(--rabtv-dtl-plate-filter) brightness(0.96);
+  -webkit-mask-image: radial-gradient(
+    ellipse 92% 82% at 50% 50%,
+    rgba(12, 10, 9, 1) 70%,
+    rgba(12, 10, 9, 0.58) 93%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 92% 82% at 50% 50%,
+    rgba(12, 10, 9, 1) 70%,
+    rgba(12, 10, 9, 0.58) 93%,
+    transparent 100%
+  );
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 160ms ease, filter 180ms ease, opacity 160ms ease;
+}
+
+.rabtv-dtl-sec-cta:hover .rabtv-dtl-sec-cta-art {
+  opacity: 1;
+  filter: var(--rabtv-dtl-plate-filter) brightness(1.10);
+  transform: scale(1.03);
+}
+
+.rabtv-dtl-play-cta-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 76% 68% at 50% 50%, rgba(12, 10, 9, 0.42) 0%, rgba(12, 10, 9, 0.14) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.rabtv-dtl-sec-cta-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 76% 68% at 50% 50%, rgba(12, 10, 9, 0.48) 0%, rgba(12, 10, 9, 0.18) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.rabtv-dtl-cta-content {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  text-shadow: 0 1px 4px rgba(12, 10, 9, 0.96), 0 0 10px rgba(12, 10, 9, 0.85);
+}
+
+/* TV Season / Episode Selector Recessed Track & Pill Triggers */
+.rabtv-dtl-pill-track {
+  position: relative;
+  background-color: #0c0a09;
+  overflow: visible;
+}
+
+.rabtv-dtl-pill-track-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0.78;
+  filter: var(--rabtv-dtl-plate-filter);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.rabtv-dtl-pill-track-scrim {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(12, 10, 9, 0.36) 0%, rgba(12, 10, 9, 0.52) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.rabtv-dtl-pill-trigger {
+  position: relative;
+  overflow: hidden;
+  background-color: #0c0a09;
+  border: 0 !important;
+  contain: layout paint;
+}
+
+/* Budget / Production / Language Stat Cards (rabbit-tv-stat-card-background.jpg) */
+.rabtv-dtl-stat-card {
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: 16px 18px 18px !important;
+  background-color: #0c0a09;
+  border: 0 !important;
+  contain: layout paint;
+}
+@media (min-width: 640px) {
+  .rabtv-dtl-stat-card {
+    padding: clamp(22px, 3.4vw, 30px) clamp(30px, 13.5%, 54px) clamp(24px, 3.8vw, 32px) !important;
+  }
+}
+
+.rabtv-dtl-stat-card-bg {
+  position: absolute;
+  inset: 0;
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0.92;
+  filter: var(--rabtv-dtl-plate-filter);
+  -webkit-mask-image: radial-gradient(
+    ellipse 94% 88% at 50% 50%,
+    rgba(12, 10, 9, 1) 74%,
+    rgba(12, 10, 9, 0.70) 93%,
+    rgba(12, 10, 9, 0.34) 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 94% 88% at 50% 50%,
+    rgba(12, 10, 9, 1) 74%,
+    rgba(12, 10, 9, 0.70) 93%,
+    rgba(12, 10, 9, 0.34) 100%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+.rabtv-dtl-stat-card-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(12, 10, 9, 0.42) 0%, rgba(12, 10, 9, 0.30) 76%, rgba(12, 10, 9, 0.12) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+@keyframes heartbeatSlow {
+  0%, 100% { opacity: 0.85; transform: scale(0.98); }
+  50% { opacity: 1; transform: scale(1.03); }
+}
+.animate-heartbeat-slow {
+  animation: heartbeatSlow 3s ease-in-out infinite;
+}
+@keyframes ambientPulse {
+  0%, 100% { opacity: 0.18; filter: blur(45px) saturate(1.3); }
+  50% { opacity: 0.32; filter: blur(60px) saturate(1.7); }
+}
+.animate-ambient-pulse {
+  animation: ambientPulse 8s ease-in-out infinite;
+}
+@keyframes flashTwice {
+  0% { opacity: 0; }
+  25% { opacity: 1; }
+  50% { opacity: 0; }
+  75% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.animate-flash-twice {
+  animation: flashTwice 8s ease-in-out forwards;
+}
