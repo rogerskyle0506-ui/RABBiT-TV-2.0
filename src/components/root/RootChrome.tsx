@@ -23,6 +23,7 @@ import {
   ROOT_FOOTER_BTN_IDLE_URL,
 } from "./root-theme";
 
+/**
  * Isolated uncontrolled Header Search Bar:
  * 1) Never triggers RootComponent re-renders on keystrokes (eliminates Android WebView
  *    IME caret-reset-to-0 bug that reverses typed words like "talk" -> "klat").
