@@ -1,10 +1,10 @@
 // src/routes/details.tsx
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import React, { useState, useEffect, useRef, useMemo, useCallback, memo } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
-  AppTheme,
-  CardSize,
-  PosterAppearanceClasses,
+  type AppTheme,
+  type CardSize,
+  type PosterAppearanceClasses,
   getSavedTheme,
   getSavedCardSize,
   getSavedUserAge,
@@ -18,7 +18,6 @@ import {
   getClockFormat,
   formatAppTime,
   getKidsModeLocked,
-  purgeOldTmdbCaches,
 } from "@/lib/settings";
 import { reportBrokenLink, isTitleBroken } from "@/lib/broken-links";
 import { MediaCard } from "@/routes/index";
@@ -27,9 +26,7 @@ import {
   readTmdbDetailsDiskCache,
   saveTmdbDetailsDiskCache,
   getCachedArtworkSrcSync,
-  queueArtworkDownload,
   queueArtworkBatch,
-  evictBrokenLocalArtwork,
 } from "@/lib/device-vault";
 import {
   indexFullTitleDetailsToDevice,
@@ -47,7 +44,6 @@ import {
   reportStreamDown,
 } from "@/lib/stream-status";
 import {
-  CoverArtStatusTint,
   DetailsTopStatusBanner,
   StreamStatusActionBar,
 } from "@/components/StreamStatusOverlay";
@@ -58,8 +54,6 @@ import {
   toggleItemInShelf,
   getShelfIdsForItem,
   CUSTOM_SHELVES_EVENT,
-  SHELF_ICON_PRESETS,
-  SHELF_TEMPLATE_SUGGESTIONS,
   type CustomShelf,
 } from "@/lib/custom-shelves";
 import {
@@ -67,422 +61,32 @@ import {
   EPISODE_RADAR_UPDATED_EVENT,
   type EpisodeRadarAlert,
 } from "@/lib/episode-radar";
-
-const MY_LIST_STORAGE_KEY = "rabtv_my_list";
-const FAVORITES_STORAGE_KEY = "rabtv_favorites";
-const RABBIT_TV_BUTTON_WRAPPER_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-wrapper-background.jpg";
-
-const RABBIT_TV_PILL_TRACK_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-track-background.jpg";
-
-const RABBIT_TV_PILL_INACTIVE_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg";
-
-const RABBIT_TV_PILL_ACTIVE_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg";
-
-const RABBIT_TV_PLAY_PRIMARY_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg";
-
-const RABBIT_TV_ACTION_SECONDARY_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-action-secondary.jpg";
-
-const RABBIT_TV_DETAILS_PANEL_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-details-panel-background.jpg";
-
-const RABBIT_TV_TRAILER_BADGE_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-badge-trailer-square.jpg";
-
-const RABBIT_TV_STAT_CARD_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-stat-card-background.jpg";
-
-const RABBIT_TV_HOME_BTN_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-button-home-primary.jpg";
-
-/**
- * Viewport-locked layout rules for Details top utility wrapper, Back to Home
- * artwork button, and buttonwrapper-backed section headers across portrait
- * phones, landscape phones, tablets, desktops, TVs, and projectors.
- */
-const DETAILS_VIEWPORT_STYLES = `
-  /* 6-Theme Hue-Shift Tokens Synced 1:1 with index.tsx for Crimson (#C4282A) / #0C0A09 Plates */
-  :root,
-  html[data-theme="violet"] {
-    --rabtv-dtl-plate-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02);
-    --rabtv-dtl-play-filter: hue-rotate(-74deg) saturate(1.16) brightness(1.05);
-  }
-
-  html[data-theme="red"] {
-    --rabtv-dtl-plate-filter: hue-rotate(0deg) saturate(1.08) brightness(1.0);
-    --rabtv-dtl-play-filter: hue-rotate(0deg) saturate(1.14) brightness(1.04);
-  }
-
-  html[data-theme="midnight"] {
-    --rabtv-dtl-plate-filter: hue-rotate(-132deg) saturate(1.14) brightness(1.04);
-    --rabtv-dtl-play-filter: hue-rotate(-128deg) saturate(1.18) brightness(1.06);
-  }
-
-  html[data-theme="emerald"] {
-    --rabtv-dtl-plate-filter: hue-rotate(154deg) saturate(1.10) brightness(1.02);
-    --rabtv-dtl-play-filter: hue-rotate(150deg) saturate(1.15) brightness(1.04);
-  }
-
-  html[data-theme="amber"] {
-    --rabtv-dtl-plate-filter: hue-rotate(28deg) saturate(1.14) brightness(1.04);
-    --rabtv-dtl-play-filter: hue-rotate(24deg) saturate(1.18) brightness(1.06);
-  }
-
-  html[data-theme="cyan"] {
-    --rabtv-dtl-plate-filter: hue-rotate(-154deg) saturate(1.12) brightness(1.04);
-    --rabtv-dtl-play-filter: hue-rotate(-150deg) saturate(1.16) brightness(1.06);
-  }
-
-  /* Landscape Full-Width Top Utility Wrapper */
-  @media (min-width: 640px) {
-    .rabtv-dtl-action-plate {
-      width: 100% !important;
-      max-width: 100% !important;
-      padding: 0 3.5% !important;
-    }
-  }
-
-  /* Top Dual-Wrapper & Section Banners (rabbit-tv-button-wrapper-background.jpg) */
-  .rabtv-dtl-action-plate .rabtv-art-bg,
-  .rabtv-dtl-banner-plate .rabtv-art-bg {
-    background-size: 100% 100%;
-    opacity: 0.74;
-    filter: var(--rabtv-dtl-plate-filter);
-    -webkit-mask-image: radial-gradient(
-      ellipse 86% 78% at 50% 50%,
-      rgba(12, 10, 9, 1) 66%,
-      rgba(12, 10, 9, 0.78) 88%,
-      rgba(12, 10, 9, 0.32) 100%
-    );
-    mask-image: radial-gradient(
-      ellipse 86% 78% at 50% 50%,
-      rgba(12, 10, 9, 1) 66%,
-      rgba(12, 10, 9, 0.78) 88%,
-      rgba(12, 10, 9, 0.32) 100%
-    );
-  }
-
-  /* Tall Full-Width Hero Cover Art Container (100%w x 100%h Fill Matching Index Banner Scale) */
-  .rabtv-dtl-hero-stage {
-    position: relative;
-    width: 100%;
-    height: clamp(460px, 74dvh, 760px);
-    box-sizing: border-box;
-  }
-
-  @media (max-width: 639px) {
-    .rabtv-dtl-hero-stage {
-      height: clamp(440px, 74dvh, 680px);
-    }
-  }
-
-  @media (min-width: 640px) and (max-height: 540px) {
-    .rabtv-dtl-hero-stage {
-      height: clamp(320px, 78dvh, 520px);
-    }
-  }
-
-  @media (min-width: 1280px) {
-    .rabtv-dtl-hero-stage {
-      height: clamp(540px, 78dvh, 840px);
-    }
-  }
-
-  .rabtv-dtl-hero-cover-img {
-    width: 100%;
-    height: 100%;
-    object-fit: fill;
-    object-position: center center;
-    display: block;
-  }
-
-  /* Main Details Panel, Franchise Shelf & Custom Shelf Modal (rabbit-tv-details-panel-background.jpg) */
-  .rabtv-dtl-panel {
-    position: relative;
-    overflow: hidden;
-    box-sizing: border-box;
-    padding: clamp(34px, 5.2vw, 56px) clamp(34px, 12.2%, 124px) clamp(38px, 5.8vw, 60px) !important;
-    background-color: rgba(12, 10, 9, 0.78);
-    contain: layout paint;
-  }
-
-  .rabtv-dtl-panel-bg {
-    position: absolute;
-    inset: 0;
-    background-size: 100% 100%;
-    background-position: center center;
-    background-repeat: no-repeat;
-    opacity: 0.68;
-    filter: var(--rabtv-dtl-plate-filter);
-    -webkit-mask-image: radial-gradient(
-      ellipse 96% 94% at 50% 50%,
-      rgba(12, 10, 9, 1) 74%,
-      rgba(12, 10, 9, 0.74) 92%,
-      rgba(12, 10, 9, 0.34) 100%
-    );
-    mask-image: radial-gradient(
-      ellipse 96% 94% at 50% 50%,
-      rgba(12, 10, 9, 1) 74%,
-      rgba(12, 10, 9, 0.74) 92%,
-      rgba(12, 10, 9, 0.34) 100%
-    );
-    pointer-events: none;
-    z-index: 0;
-  }
-
-  .rabtv-dtl-panel-scrim {
-    position: absolute;
-    inset: 0;
-    background: radial-gradient(
-      ellipse 82% 80% at 50% 48%,
-      rgba(12, 10, 9, 0.54) 0%,
-      rgba(12, 10, 9, 0.38) 70%,
-      rgba(12, 10, 9, 0.56) 100%
-    );
-    pointer-events: none;
-    z-index: 1;
-  }
-
-  /* Floating 1:1 Click-for-Trailer Square Badge (rabbit-tv-badge-trailer-square.jpg) */
-  .rabtv-dtl-trailer-badge {
-    position: relative;
-    overflow: hidden;
-    width: 78px;
-    height: 78px;
-    border-radius: 18px;
-    border: 0 !important;
-    background-color: #0c0a09;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.85);
-    contain: layout paint;
-  }
-
-  @media (min-width: 640px) {
-    .rabtv-dtl-trailer-badge {
-      width: 88px;
-      height: 88px;
-      border-radius: 20px;
-    }
-  }
-
-  .rabtv-dtl-trailer-badge-bg {
-    position: absolute;
-    inset: 0;
-    background-size: 100% 100%;
-    background-position: center center;
-    background-repeat: no-repeat;
-    opacity: 0.96;
-    filter: var(--rabtv-dtl-play-filter);
-    -webkit-mask-image: radial-gradient(
-      ellipse 92% 92% at 50% 50%,
-      rgba(12, 10, 9, 1) 74%,
-      rgba(12, 10, 9, 0.65) 95%,
-      transparent 100%
-    );
-    mask-image: radial-gradient(
-      ellipse 92% 92% at 50% 50%,
-      rgba(12, 10, 9, 1) 74%,
-      rgba(12, 10, 9, 0.65) 95%,
-      transparent 100%
-    );
-    pointer-events: none;
-    z-index: 0;
-  }
-
-  .rabtv-dtl-trailer-badge-scrim {
-    position: absolute;
-    inset: 0;
-    background: radial-gradient(circle at 50% 50%, rgba(12, 10, 9, 0.44) 0%, rgba(12, 10, 9, 0.14) 100%);
-    pointer-events: none;
-    z-index: 1;
-  }
-
-  /* Primary & Secondary Armored Action Buttons (play-primary & action-secondary) */
-  .rabtv-dtl-play-cta,
-  .rabtv-dtl-sec-cta {
-    position: relative;
-    overflow: hidden;
-    box-sizing: border-box;
-    padding-inline: clamp(18px, 10%, 34px) !important;
-    background-color: #0c0a09;
-    border: 0 !important;
-    box-shadow: none !important;
-    contain: layout paint;
-  }
-
-  .rabtv-dtl-play-cta-art {
-    position: absolute;
-    inset: 0;
-    background-size: 100% 100%;
-    background-position: center center;
-    background-repeat: no-repeat;
-    opacity: 0.96;
-    filter: var(--rabtv-dtl-play-filter);
-    -webkit-mask-image: radial-gradient(
-      ellipse 92% 82% at 50% 50%,
-      rgba(12, 10, 9, 1) 72%,
-      rgba(12, 10, 9, 0.62) 94%,
-      transparent 100%
-    );
-    mask-image: radial-gradient(
-      ellipse 92% 82% at 50% 50%,
-      rgba(12, 10, 9, 1) 72%,
-      rgba(12, 10, 9, 0.62) 94%,
-      transparent 100%
-    );
-    pointer-events: none;
-    z-index: 0;
-    transition: transform 160ms ease, filter 180ms ease;
-  }
-
-  .rabtv-dtl-play-cta:hover .rabtv-dtl-play-cta-art {
-    filter: var(--rabtv-dtl-play-filter) brightness(1.12);
-    transform: scale(1.03);
-  }
-
-  .rabtv-dtl-sec-cta-art {
-    position: absolute;
-    inset: 0;
-    background-size: 100% 100%;
-    background-position: center center;
-    background-repeat: no-repeat;
-    opacity: 0.90;
-    filter: var(--rabtv-dtl-plate-filter) brightness(0.96);
-    -webkit-mask-image: radial-gradient(
-      ellipse 92% 82% at 50% 50%,
-      rgba(12, 10, 9, 1) 70%,
-      rgba(12, 10, 9, 0.58) 93%,
-      transparent 100%
-    );
-    mask-image: radial-gradient(
-      ellipse 92% 82% at 50% 50%,
-      rgba(12, 10, 9, 1) 70%,
-      rgba(12, 10, 9, 0.58) 93%,
-      transparent 100%
-    );
-    pointer-events: none;
-    z-index: 0;
-    transition: transform 160ms ease, filter 180ms ease, opacity 160ms ease;
-  }
-
-  .rabtv-dtl-sec-cta:hover .rabtv-dtl-sec-cta-art {
-    opacity: 1;
-    filter: var(--rabtv-dtl-plate-filter) brightness(1.10);
-    transform: scale(1.03);
-  }
-
-  .rabtv-dtl-play-cta-scrim {
-    position: absolute;
-    inset: 0;
-    background: radial-gradient(ellipse 76% 68% at 50% 50%, rgba(12, 10, 9, 0.42) 0%, rgba(12, 10, 9, 0.14) 100%);
-    pointer-events: none;
-    z-index: 1;
-  }
-
-  .rabtv-dtl-sec-cta-scrim {
-    position: absolute;
-    inset: 0;
-    background: radial-gradient(ellipse 76% 68% at 50% 50%, rgba(12, 10, 9, 0.48) 0%, rgba(12, 10, 9, 0.18) 100%);
-    pointer-events: none;
-    z-index: 1;
-  }
-
-  .rabtv-dtl-cta-content {
-    position: relative;
-    z-index: 2;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    min-width: 0;
-    max-width: 100%;
-    text-shadow: 0 1px 4px rgba(12, 10, 9, 0.96), 0 0 10px rgba(12, 10, 9, 0.85);
-  }
-
-  /* TV Season / Episode Selector Recessed Track & Pill Triggers */
-  .rabtv-dtl-pill-track {
-    position: relative;
-    background-color: #0c0a09;
-    overflow: visible;
-  }
-
-  .rabtv-dtl-pill-track-bg {
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    background-size: 100% 100%;
-    background-position: center center;
-    background-repeat: no-repeat;
-    opacity: 0.78;
-    filter: var(--rabtv-dtl-plate-filter);
-    pointer-events: none;
-    z-index: 0;
-  }
-
-  .rabtv-dtl-pill-track-scrim {
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    background: linear-gradient(180deg, rgba(12, 10, 9, 0.36) 0%, rgba(12, 10, 9, 0.52) 100%);
-    pointer-events: none;
-    z-index: 1;
-  }
-
-  .rabtv-dtl-pill-trigger {
-    position: relative;
-    overflow: hidden;
-    background-color: #0c0a09;
-    border: 0 !important;
-    contain: layout paint;
-  }
-
-  /* Budget / Production / Language Stat Cards (rabbit-tv-stat-card-background.jpg) */
-  .rabtv-dtl-stat-card {
-    position: relative;
-    overflow: hidden;
-    box-sizing: border-box;
-    padding: clamp(22px, 3.4vw, 30px) clamp(30px, 13.5%, 54px) clamp(24px, 3.8vw, 32px) !important;
-    background-color: #0c0a09;
-    border: 0 !important;
-    contain: layout paint;
-  }
-
-  .rabtv-dtl-stat-card-bg {
-    position: absolute;
-    inset: 0;
-    background-size: 100% 100%;
-    background-position: center center;
-    background-repeat: no-repeat;
-    opacity: 0.92;
-    filter: var(--rabtv-dtl-plate-filter);
-    -webkit-mask-image: radial-gradient(
-      ellipse 94% 88% at 50% 50%,
-      rgba(12, 10, 9, 1) 74%,
-      rgba(12, 10, 9, 0.70) 93%,
-      rgba(12, 10, 9, 0.34) 100%
-    );
-    mask-image: radial-gradient(
-      ellipse 94% 88% at 50% 50%,
-      rgba(12, 10, 9, 1) 74%,
-      rgba(12, 10, 9, 0.70) 93%,
-      rgba(12, 10, 9, 0.34) 100%
-    );
-    pointer-events: none;
-    z-index: 0;
-  }
-
-  .rabtv-dtl-stat-card-scrim {
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(180deg, rgba(12, 10, 9, 0.42) 0%, rgba(12, 10, 9, 0.30) 76%, rgba(12, 10, 9, 0.12) 100%);
-    pointer-events: none;
-    z-index: 1;
-  }
-`;
+import {
+  MY_LIST_STORAGE_KEY,
+  FAVORITES_STORAGE_KEY,
+  RABBIT_TV_BUTTON_WRAPPER_URL,
+  RABBIT_TV_PILL_TRACK_URL,
+  RABBIT_TV_PILL_INACTIVE_URL,
+  RABBIT_TV_PILL_ACTIVE_URL,
+  RABBIT_TV_PLAY_PRIMARY_URL,
+  RABBIT_TV_ACTION_SECONDARY_URL,
+  RABBIT_TV_DETAILS_PANEL_URL,
+  COLLECTION_CACHE_TTL_MS,
+  safeSaveCollectionCache,
+  getDetailsThemeTokens,
+  type FranchisePart,
+  type FranchiseCollection,
+} from "@/components/details/details-theme";
+import {
+  DetailsTopUtilityBar,
+  DetailsHeroCard,
+} from "@/components/details/DetailsHero";
+import {
+  DetailsCastSection,
+  DetailsStatsGrid,
+  DetailsFranchiseShelf,
+  CustomShelfPickerModal,
+} from "@/components/details/DetailsSections";
 
 export const Route = createFileRoute("/details")({
   component: DetailsPage,
@@ -490,467 +94,6 @@ export const Route = createFileRoute("/details")({
     id: search.id != null ? String(search.id) : "",
     type: search.type != null ? String(search.type).toLowerCase() : "movie",
   }),
-});
-
-interface DetailsThemeTokens {
-  pageBg: string;
-  baseText: string;
-  mutedText: string;
-  subMutedText: string;
-  text: string;
-  textLight: string;
-  bg: string;
-  border: string;
-  ring: string;
-  accentBar: string;
-  badge: string;
-  subtleBadge: string;
-  surfacePanel: string;
-  subPanel: string;
-  dropdownMenu: string;
-  selectBtn: string;
-  dividerBorder: string;
-  backCapsule: string;
-  backBadge: string;
-  posterShadow: string;
-  trailerBtn: string;
-  trailerPlayDot: string;
-  trailerBackBg: string;
-  playBtn: string;
-  btnSecondary: string;
-  btnActive: string;
-  statCard: string;
-  avatarFrame: string;
-  avatarRing: string;
-  avatarGlow: string;
-  ambient: string;
-  laserLine: string;
-  arrow: string;
-}
-
-function getDetailsThemeTokens(theme: AppTheme): DetailsThemeTokens {
-  switch (theme) {
-    case "red":
-      return {
-        pageBg: "bg-gradient-to-br from-zinc-950/65 via-red-950/30 to-black/75",
-        baseText: "text-zinc-100",
-        mutedText: "text-zinc-300",
-        subMutedText: "text-zinc-400",
-        text: "text-red-400",
-        textLight: "text-red-200",
-        bg: "bg-red-600",
-        border: "border-red-500",
-        ring: "focus:ring-red-500",
-        accentBar: "bg-red-500 shadow-[0_0_15px_rgba(239,68,68,0.95)]",
-        badge: "text-red-200 border-red-500/35 bg-red-950/75",
-        subtleBadge: "text-zinc-200 border-red-500/25 bg-black/75",
-        surfacePanel:
-          "bg-zinc-950/68 border-red-500/30 shadow-[0_16px_50px_rgba(239,68,68,0.18)]",
-        subPanel: "bg-black/70 border-red-500/25",
-        dropdownMenu: "bg-zinc-950/98 border-red-500/35 shadow-2xl",
-        selectBtn:
-          "border-red-500/30 bg-black/75 text-white hover:border-red-400/60",
-        dividerBorder: "border-red-500/20",
-        backCapsule:
-          "bg-zinc-950/88 hover:bg-red-950/80 border-red-500/35 hover:border-red-400 text-zinc-100 hover:text-white",
-        backBadge:
-          "bg-gradient-to-tr from-red-600/60 via-rose-500/50 to-orange-500/50 border-red-400/50 text-white",
-        posterShadow:
-          "border-red-500/35 shadow-[0_20px_50px_rgba(0,0,0,0.9),0_0_26px_rgba(239,68,68,0.25)]",
-        trailerBtn:
-          "bg-zinc-950/85 hover:bg-red-950/90 border-red-400/55 hover:border-red-300 text-red-100 shadow-[0_0_20px_rgba(239,68,68,0.4)]",
-        trailerPlayDot:
-          "border-red-300/75 bg-gradient-to-tr from-red-600/70 to-orange-500/60 text-white",
-        trailerBackBg: "from-zinc-950/95 via-red-950/40 to-black/95",
-        playBtn:
-          "bg-gradient-to-r from-red-600 via-rose-600 to-orange-600 text-white shadow-[0_0_25px_rgba(239,68,68,0.45)] hover:shadow-[0_0_35px_rgba(239,68,68,0.7)]",
-        btnSecondary:
-          "bg-zinc-950/85 hover:bg-red-950/70 border-red-500/35 hover:border-red-400 text-red-100 hover:text-white",
-        btnActive:
-          "bg-red-600/35 border-red-400 text-white shadow-[0_0_22px_rgba(239,68,68,0.45)]",
-        statCard:
-          "bg-zinc-950/85 border-red-500/25 hover:border-red-400/60 shadow-[0_10px_28px_rgba(0,0,0,0.65)]",
-        avatarFrame: "bg-zinc-950 border-zinc-950",
-        avatarRing: "from-red-500 via-rose-400 to-orange-400",
-        avatarGlow:
-          "shadow-[0_0_16px_rgba(239,68,68,0.3)] group-hover:shadow-[0_0_24px_rgba(239,68,68,0.55)]",
-        ambient: "from-red-600/18 via-transparent to-transparent",
-        laserLine: "from-transparent via-red-500 to-rose-400",
-        arrow: "text-red-400 drop-shadow-[0_0_8px_rgba(248,113,113,0.85)]",
-      };
-    case "midnight":
-      return {
-        pageBg:
-          "bg-gradient-to-br from-slate-950/65 via-blue-950/30 to-black/75",
-        baseText: "text-slate-100",
-        mutedText: "text-slate-300",
-        subMutedText: "text-slate-400",
-        text: "text-sky-300",
-        textLight: "text-sky-100",
-        bg: "bg-blue-600",
-        border: "border-blue-500",
-        ring: "focus:ring-sky-400",
-        accentBar: "bg-sky-400 shadow-[0_0_15px_rgba(56,189,248,0.95)]",
-        badge: "text-sky-200 border-blue-500/35 bg-blue-950/75",
-        subtleBadge: "text-slate-200 border-blue-500/25 bg-black/75",
-        surfacePanel:
-          "bg-slate-950/68 border-blue-500/30 shadow-[0_16px_50px_rgba(59,130,246,0.18)]",
-        subPanel: "bg-black/70 border-blue-500/25",
-        dropdownMenu: "bg-slate-950/98 border-blue-500/35 shadow-2xl",
-        selectBtn:
-          "border-blue-500/30 bg-black/75 text-white hover:border-sky-400/60",
-        dividerBorder: "border-blue-500/20",
-        backCapsule:
-          "bg-slate-950/88 hover:bg-blue-950/80 border-blue-500/35 hover:border-sky-400 text-slate-100 hover:text-white",
-        backBadge:
-          "bg-gradient-to-tr from-blue-600/60 via-sky-500/50 to-cyan-400/50 border-sky-400/50 text-white",
-        posterShadow:
-          "border-blue-500/35 shadow-[0_20px_50px_rgba(0,0,0,0.9),0_0_26px_rgba(59,130,246,0.25)]",
-        trailerBtn:
-          "bg-slate-950/85 hover:bg-blue-950/90 border-sky-400/55 hover:border-sky-300 text-sky-100 shadow-[0_0_20px_rgba(56,189,248,0.4)]",
-        trailerPlayDot:
-          "border-sky-300/75 bg-gradient-to-tr from-blue-600/70 to-cyan-500/60 text-white",
-        trailerBackBg: "from-slate-950/95 via-blue-950/40 to-black/95",
-        playBtn:
-          "bg-gradient-to-r from-blue-600 via-sky-500 to-cyan-500 text-white shadow-[0_0_25px_rgba(56,189,248,0.45)] hover:shadow-[0_0_35px_rgba(56,189,248,0.7)]",
-        btnSecondary:
-          "bg-slate-950/85 hover:bg-blue-950/70 border-blue-500/35 hover:border-sky-400 text-blue-100 hover:text-white",
-        btnActive:
-          "bg-blue-600/35 border-sky-400 text-white shadow-[0_0_22px_rgba(56,189,248,0.45)]",
-        statCard:
-          "bg-slate-950/85 border-blue-500/25 hover:border-sky-400/60 shadow-[0_10px_28px_rgba(0,0,0,0.65)]",
-        avatarFrame: "bg-slate-950 border-slate-950",
-        avatarRing: "from-cyan-400 via-sky-500 to-blue-500",
-        avatarGlow:
-          "shadow-[0_0_16px_rgba(59,130,246,0.3)] group-hover:shadow-[0_0_24px_rgba(56,189,248,0.55)]",
-        ambient: "from-blue-600/18 via-transparent to-transparent",
-        laserLine: "from-transparent via-sky-400 to-blue-500",
-        arrow: "text-blue-400 drop-shadow-[0_0_8px_rgba(96,165,250,0.85)]",
-      };
-    case "emerald":
-      return {
-        pageBg:
-          "bg-gradient-to-br from-neutral-950/65 via-emerald-950/30 to-black/75",
-        baseText: "text-neutral-100",
-        mutedText: "text-neutral-300",
-        subMutedText: "text-neutral-400",
-        text: "text-emerald-300",
-        textLight: "text-emerald-100",
-        bg: "bg-emerald-600",
-        border: "border-emerald-500",
-        ring: "focus:ring-emerald-400",
-        accentBar: "bg-emerald-400 shadow-[0_0_15px_rgba(52,211,153,0.95)]",
-        badge: "text-emerald-200 border-emerald-500/35 bg-emerald-950/75",
-        subtleBadge: "text-neutral-200 border-emerald-500/25 bg-black/75",
-        surfacePanel:
-          "bg-neutral-950/68 border-emerald-500/30 shadow-[0_16px_50px_rgba(16,185,129,0.18)]",
-        subPanel: "bg-black/70 border-emerald-500/25",
-        dropdownMenu: "bg-neutral-950/98 border-emerald-500/35 shadow-2xl",
-        selectBtn:
-          "border-emerald-500/30 bg-black/75 text-white hover:border-emerald-400/60",
-        dividerBorder: "border-emerald-500/20",
-        backCapsule:
-          "bg-neutral-950/88 hover:bg-emerald-950/80 border-emerald-500/35 hover:border-emerald-400 text-neutral-100 hover:text-white",
-        backBadge:
-          "bg-gradient-to-tr from-emerald-600/60 via-teal-500/50 to-green-400/50 border-emerald-400/50 text-white",
-        posterShadow:
-          "border-emerald-500/35 shadow-[0_20px_50px_rgba(0,0,0,0.9),0_0_26px_rgba(16,185,129,0.25)]",
-        trailerBtn:
-          "bg-neutral-950/85 hover:bg-emerald-950/90 border-emerald-400/55 hover:border-emerald-300 text-emerald-100 shadow-[0_0_20px_rgba(16,185,129,0.4)]",
-        trailerPlayDot:
-          "border-emerald-300/75 bg-gradient-to-tr from-emerald-600/70 to-teal-500/60 text-white",
-        trailerBackBg: "from-neutral-950/95 via-emerald-950/40 to-black/95",
-        playBtn:
-          "bg-gradient-to-r from-emerald-600 via-teal-600 to-green-600 text-white shadow-[0_0_25px_rgba(52,211,153,0.45)] hover:shadow-[0_0_35px_rgba(52,211,153,0.7)]",
-        btnSecondary:
-          "bg-neutral-950/85 hover:bg-emerald-950/70 border-emerald-500/35 hover:border-emerald-400 text-emerald-100 hover:text-white",
-        btnActive:
-          "bg-emerald-600/35 border-emerald-400 text-white shadow-[0_0_22px_rgba(52,211,153,0.45)]",
-        statCard:
-          "bg-neutral-950/85 border-emerald-500/25 hover:border-emerald-400/60 shadow-[0_10px_28px_rgba(0,0,0,0.65)]",
-        avatarFrame: "bg-neutral-950 border-neutral-950",
-        avatarRing: "from-emerald-400 via-teal-400 to-green-500",
-        avatarGlow:
-          "shadow-[0_0_16px_rgba(16,185,129,0.3)] group-hover:shadow-[0_0_24px_rgba(52,211,153,0.55)]",
-        ambient: "from-emerald-600/18 via-transparent to-transparent",
-        laserLine: "from-transparent via-emerald-400 to-teal-400",
-        arrow: "text-emerald-300 drop-shadow-[0_0_8px_rgba(110,231,183,0.85)]",
-      };
-    case "amber":
-      return {
-        pageBg:
-          "bg-gradient-to-br from-stone-950/65 via-yellow-950/30 to-black/75",
-        baseText: "text-stone-100",
-        mutedText: "text-stone-300",
-        subMutedText: "text-stone-400",
-        text: "text-amber-300",
-        textLight: "text-amber-100",
-        bg: "bg-amber-600",
-        border: "border-amber-500",
-        ring: "focus:ring-amber-400",
-        accentBar: "bg-amber-400 shadow-[0_0_15px_rgba(245,158,11,0.95)]",
-        badge: "text-amber-200 border-amber-500/35 bg-amber-950/75",
-        subtleBadge: "text-stone-200 border-amber-500/25 bg-black/75",
-        surfacePanel:
-          "bg-stone-950/68 border-amber-500/30 shadow-[0_16px_50px_rgba(245,158,11,0.18)]",
-        subPanel: "bg-black/70 border-amber-500/25",
-        dropdownMenu: "bg-stone-950/98 border-amber-500/35 shadow-2xl",
-        selectBtn:
-          "border-amber-500/30 bg-black/75 text-white hover:border-amber-400/60",
-        dividerBorder: "border-amber-500/20",
-        backCapsule:
-          "bg-stone-950/88 hover:bg-amber-950/80 border-amber-500/35 hover:border-amber-400 text-stone-100 hover:text-white",
-        backBadge:
-          "bg-gradient-to-tr from-amber-600/60 via-yellow-500/50 to-orange-500/50 border-amber-400/50 text-white",
-        posterShadow:
-          "border-amber-500/35 shadow-[0_20px_50px_rgba(0,0,0,0.9),0_0_26px_rgba(245,158,11,0.25)]",
-        trailerBtn:
-          "bg-stone-950/85 hover:bg-amber-950/90 border-amber-400/55 hover:border-amber-300 text-amber-100 shadow-[0_0_20px_rgba(245,158,11,0.4)]",
-        trailerPlayDot:
-          "border-amber-300/75 bg-gradient-to-tr from-amber-600/70 to-orange-500/60 text-white",
-        trailerBackBg: "from-stone-950/95 via-amber-950/40 to-black/95",
-        playBtn:
-          "bg-gradient-to-r from-amber-500 via-amber-600 to-yellow-600 text-white shadow-[0_0_25px_rgba(245,158,11,0.45)] hover:shadow-[0_0_35px_rgba(245,158,11,0.7)]",
-        btnSecondary:
-          "bg-stone-950/85 hover:bg-amber-950/70 border-amber-500/35 hover:border-amber-400 text-amber-100 hover:text-white",
-        btnActive:
-          "bg-amber-600/35 border-amber-400 text-white shadow-[0_0_22px_rgba(245,158,11,0.45)]",
-        statCard:
-          "bg-stone-950/85 border-amber-500/25 hover:border-amber-400/60 shadow-[0_10px_28px_rgba(0,0,0,0.65)]",
-        avatarFrame: "bg-stone-950 border-stone-950",
-        avatarRing: "from-amber-400 via-yellow-400 to-orange-500",
-        avatarGlow:
-          "shadow-[0_0_16px_rgba(245,158,11,0.3)] group-hover:shadow-[0_0_24px_rgba(245,158,11,0.55)]",
-        ambient: "from-amber-600/18 via-transparent to-transparent",
-        laserLine: "from-transparent via-amber-400 to-orange-500",
-        arrow: "text-amber-300 drop-shadow-[0_0_8px_rgba(252,211,77,0.85)]",
-      };
-    case "cyan":
-      return {
-        pageBg:
-          "bg-gradient-to-br from-slate-950/65 via-cyan-950/30 to-black/75",
-        baseText: "text-slate-100",
-        mutedText: "text-slate-300",
-        subMutedText: "text-slate-400",
-        text: "text-cyan-300",
-        textLight: "text-cyan-100",
-        bg: "bg-cyan-600",
-        border: "border-cyan-500",
-        ring: "focus:ring-cyan-400",
-        accentBar: "bg-cyan-400 shadow-[0_0_15px_rgba(34,211,238,0.95)]",
-        badge: "text-cyan-200 border-cyan-500/35 bg-cyan-950/75",
-        subtleBadge: "text-slate-200 border-cyan-500/25 bg-black/75",
-        surfacePanel:
-          "bg-slate-950/68 border-cyan-500/30 shadow-[0_16px_50px_rgba(6,182,212,0.18)]",
-        subPanel: "bg-black/70 border-cyan-500/25",
-        dropdownMenu: "bg-slate-950/98 border-cyan-500/35 shadow-2xl",
-        selectBtn:
-          "border-cyan-500/30 bg-black/75 text-white hover:border-cyan-400/60",
-        dividerBorder: "border-cyan-500/20",
-        backCapsule:
-          "bg-slate-950/88 hover:bg-cyan-950/80 border-cyan-500/35 hover:border-cyan-400 text-slate-100 hover:text-white",
-        backBadge:
-          "bg-gradient-to-tr from-cyan-600/60 via-teal-500/50 to-sky-400/50 border-cyan-400/50 text-white",
-        posterShadow:
-          "border-cyan-500/35 shadow-[0_20px_50px_rgba(0,0,0,0.9),0_0_26px_rgba(6,182,212,0.25)]",
-        trailerBtn:
-          "bg-slate-950/85 hover:bg-cyan-950/90 border-cyan-400/55 hover:border-cyan-300 text-cyan-100 shadow-[0_0_20px_rgba(6,182,212,0.4)]",
-        trailerPlayDot:
-          "border-cyan-300/75 bg-gradient-to-tr from-cyan-600/70 to-teal-500/60 text-white",
-        trailerBackBg: "from-slate-950/95 via-cyan-950/40 to-black/95",
-        playBtn:
-          "bg-gradient-to-r from-cyan-600 via-teal-600 to-blue-600 text-white shadow-[0_0_25px_rgba(34,211,238,0.45)] hover:shadow-[0_0_35px_rgba(34,211,238,0.7)]",
-        btnSecondary:
-          "bg-slate-950/85 hover:bg-cyan-950/70 border-cyan-500/35 hover:border-cyan-400 text-cyan-100 hover:text-white",
-        btnActive:
-          "bg-cyan-600/35 border-cyan-400 text-white shadow-[0_0_22px_rgba(34,211,238,0.45)]",
-        statCard:
-          "bg-slate-950/85 border-cyan-500/25 hover:border-cyan-400/60 shadow-[0_10px_28px_rgba(0,0,0,0.65)]",
-        avatarFrame: "bg-slate-950 border-slate-950",
-        avatarRing: "from-cyan-400 via-teal-400 to-sky-500",
-        avatarGlow:
-          "shadow-[0_0_16px_rgba(6,182,212,0.3)] group-hover:shadow-[0_0_24px_rgba(34,211,238,0.55)]",
-        ambient: "from-cyan-600/18 via-transparent to-transparent",
-        laserLine: "from-transparent via-cyan-400 to-teal-400",
-        arrow: "text-cyan-300 drop-shadow-[0_0_8px_rgba(103,232,249,0.85)]",
-      };
-    case "violet":
-    default:
-      return {
-        pageBg:
-          "bg-gradient-to-br from-slate-950/65 via-purple-950/30 to-black/75",
-        baseText: "text-slate-100",
-        mutedText: "text-slate-300",
-        subMutedText: "text-slate-400",
-        text: "text-violet-300",
-        textLight: "text-violet-100",
-        bg: "bg-violet-600",
-        border: "border-violet-500",
-        ring: "focus:ring-violet-400",
-        accentBar: "bg-violet-500 shadow-[0_0_15px_rgba(139,92,246,0.95)]",
-        badge: "text-violet-200 border-violet-500/35 bg-purple-950/75",
-        subtleBadge: "text-slate-200 border-violet-500/25 bg-black/75",
-        surfacePanel:
-          "bg-slate-950/68 border-violet-500/30 shadow-[0_16px_50px_rgba(139,92,246,0.18)]",
-        subPanel: "bg-black/70 border-violet-500/25",
-        dropdownMenu: "bg-slate-950/98 border-violet-500/35 shadow-2xl",
-        selectBtn:
-          "border-violet-500/30 bg-black/75 text-white hover:border-violet-400/60",
-        dividerBorder: "border-violet-500/20",
-        backCapsule:
-          "bg-slate-950/88 hover:bg-purple-950/80 border-violet-500/35 hover:border-violet-400 text-slate-100 hover:text-white",
-        backBadge:
-          "bg-gradient-to-tr from-violet-600/60 via-purple-500/50 to-indigo-500/50 border-violet-400/50 text-white",
-        posterShadow:
-          "border-violet-500/35 shadow-[0_20px_50px_rgba(0,0,0,0.9),0_0_26px_rgba(139,92,246,0.25)]",
-        trailerBtn:
-          "bg-slate-950/85 hover:bg-purple-950/90 border-violet-400/55 hover:border-violet-300 text-violet-100 shadow-[0_0_20px_rgba(139,92,246,0.4)]",
-        trailerPlayDot:
-          "border-violet-300/75 bg-gradient-to-tr from-violet-600/70 to-indigo-500/60 text-white",
-        trailerBackBg: "from-slate-950/95 via-purple-950/40 to-black/95",
-        playBtn:
-          "bg-gradient-to-r from-violet-600 via-purple-600 to-indigo-600 text-white shadow-[0_0_25px_rgba(139,92,246,0.45)] hover:shadow-[0_0_35px_rgba(139,92,246,0.7)]",
-        btnSecondary:
-          "bg-slate-950/85 hover:bg-purple-950/70 border-violet-500/35 hover:border-violet-400 text-purple-100 hover:text-white",
-        btnActive:
-          "bg-violet-600/35 border-violet-400 text-white shadow-[0_0_22px_rgba(139,92,246,0.45)]",
-        statCard:
-          "bg-slate-950/85 border-violet-500/25 hover:border-violet-400/60 shadow-[0_10px_28px_rgba(0,0,0,0.65)]",
-        avatarFrame: "bg-slate-950 border-slate-950",
-        avatarRing: "from-violet-400 via-purple-500 to-indigo-500",
-        avatarGlow:
-          "shadow-[0_0_16px_rgba(139,92,246,0.3)] group-hover:shadow-[0_0_24px_rgba(139,92,246,0.55)]",
-        ambient: "from-violet-600/18 via-transparent to-transparent",
-        laserLine: "from-transparent via-purple-500 to-violet-400",
-        arrow: "text-purple-400 drop-shadow-[0_0_8px_rgba(192,132,252,0.85)]",
-      };
-  }
-}
-
-interface FranchisePart {
-  id: string;
-  title: string;
-  posterPath: string | null;
-  releaseDate: string;
-  year: string;
-  rating?: string;
-  adult?: boolean;
-}
-
-interface FranchiseCollection {
-  id: number;
-  name: string;
-  parts: FranchisePart[];
-}
-
-const COLLECTION_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
-
-function safeSaveCollectionCache(key: string, payload: unknown): void {
-  if (typeof window === "undefined") return;
-  const serialized = JSON.stringify(payload);
-  try {
-    localStorage.setItem(key, serialized);
-  } catch {
-    try {
-      purgeOldTmdbCaches();
-      localStorage.setItem(key, serialized);
-    } catch {
-      // ignore if critically full
-    }
-  }
-}
-
-/**
- * Isolated uncontrolled form for creating a new custom shelf inside the picker
- * so Android WebView never flips typed characters.
- */
-const CreateShelfInlineForm = memo(function CreateShelfInlineForm({
-  activeTheme,
-  onCreate,
-}: {
-  activeTheme: DetailsThemeTokens;
-  onCreate: (name: string, icon: string) => { ok: boolean; error?: string };
-}) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [selectedIcon, setSelectedIcon] = useState<string>("🎬");
-  const [errMsg, setErrMsg] = useState<string | null>(null);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const rawName = inputRef.current?.value || "";
-    const res = onCreate(rawName, selectedIcon);
-    if (!res.ok) {
-      setErrMsg(res.error || "Could not create shelf.");
-      return;
-    }
-    setErrMsg(null);
-    if (inputRef.current) {
-      inputRef.current.value = "";
-      inputRef.current.blur();
-    }
-  };
-
-  return (
-    <form
-      onSubmit={handleSubmit}
-      className={`rounded-2xl border p-3 space-y-2.5 ${activeTheme.subPanel}`}
-    >
-      <span
-        className={`block text-[10px] font-extrabold uppercase tracking-wider ${activeTheme.subMutedText}`}
-      >
-        + Create New Custom Shelf
-      </span>
-
-      <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
-        {SHELF_ICON_PRESETS.map((ic) => (
-          <button
-            key={ic}
-            type="button"
-            onClick={() => setSelectedIcon(ic)}
-            className={`h-8 w-8 shrink-0 rounded-xl border text-sm flex items-center justify-center transition cursor-pointer ${
-              selectedIcon === ic
-                ? `${activeTheme.btnActive} scale-105`
-                : activeTheme.btnSecondary
-            }`}
-            aria-label={`Choose ${ic} icon`}
-          >
-            {ic}
-          </button>
-        ))}
-      </div>
-
-      <div className="flex items-center gap-2">
-        <input
-          ref={inputRef}
-          type="text"
-          dir="ltr"
-          maxLength={36}
-          autoComplete="off"
-          autoCorrect="off"
-          spellCheck={false}
-          placeholder="e.g. Halloween Marathon"
-          style={{ direction: "ltr", unicodeBidi: "plaintext", textAlign: "left" }}
-          className={`flex-1 min-w-0 h-10 rounded-xl border px-3 text-xs font-bold focus:outline-none focus:ring-2 ${activeTheme.selectBtn} ${activeTheme.ring}`}
-        />
-        <button
-          type="submit"
-          className={`rabtv-dtl-play-cta h-10 px-4 rounded-xl text-xs font-extrabold text-white shrink-0 transition hover:scale-[1.03] active:scale-95 cursor-pointer focus:outline-none focus:ring-2 ${activeTheme.ring}`}
-        >
-          <span
-            className="rabtv-dtl-play-cta-art"
-            aria-hidden="true"
-            style={{ backgroundImage: `url(${RABBIT_TV_PLAY_PRIMARY_URL})` }}
-          />
-          <span className="rabtv-dtl-play-cta-scrim" aria-hidden="true" />
-          <span className="rabtv-dtl-cta-content">Create & Add</span>
-        </button>
-      </div>
-
-      {errMsg && (
-        <p className="text-[11px] font-bold text-red-400">{errMsg}</p>
-      )}
-    </form>
-  );
 });
 
 export function DetailsPage() {
@@ -1033,7 +176,6 @@ export function DetailsPage() {
   );
 
   const wasAudioPlayingRef = useRef<boolean>(false);
-  const castScrollRef = useRef<HTMLDivElement>(null);
   const seasonRef = useRef<HTMLDivElement>(null);
   const episodeRef = useRef<HTMLDivElement>(null);
   const feedbackTimeoutRef = useRef<number | null>(null);
@@ -1103,15 +245,6 @@ export function DetailsPage() {
       }
     }
   }, [isFlipped]);
-
-  const scrollCast = (direction: "left" | "right") => {
-    if (castScrollRef.current) {
-      castScrollRef.current.scrollBy({
-        left: direction === "left" ? -350 : 350,
-        behavior: reducedMotion ? "auto" : "smooth",
-      });
-    }
-  };
 
   useEffect(() => {
     const checkVerticalScroll = () => {
@@ -2126,27 +1259,17 @@ export function DetailsPage() {
   const heroPosterRadius = posterAppearance.radiusClass;
   const actionBtnHeight = largeButtons ? "h-14 sm:h-16" : "h-12 sm:h-14";
 
+  const genreList: string[] =
+    Array.isArray(mediaDetails?.genres) && mediaDetails.genres.length > 0
+      ? mediaDetails.genres.map((g: any) => String(g.name)).filter(Boolean)
+      : ["Entertainment"];
+  const heroPosterRadius = posterAppearance.radiusClass;
+  const actionBtnHeight = largeButtons ? "h-14 sm:h-16" : "h-12 sm:h-14";
+
   return (
     <div
-      className={`min-h-screen w-full max-w-full ${activeTheme.pageBg} ${activeTheme.baseText} p-2.5 sm:p-6 md:p-10 overflow-x-clip scroll-smooth transition-colors duration-300 pb-24 relative rounded-3xl`}
+      className={`min-h-screen w-full max-w-full ${activeTheme.pageBg} ${activeTheme.baseText} p-2 sm:p-6 md:p-10 overflow-x-clip scroll-smooth transition-colors duration-300 pb-40 sm:pb-32 relative rounded-3xl`}
     >
-      <style>{`${DETAILS_VIEWPORT_STYLES}
-        @keyframes heartbeatSlow {
-          0%, 100% { opacity: 0.85; transform: scale(0.98); }
-          50% { opacity: 1; transform: scale(1.03); }
-        }
-        .animate-heartbeat-slow {
-          animation: heartbeatSlow 3s ease-in-out infinite;
-        }
-        @keyframes ambientPulse {
-          0%, 100% { opacity: 0.18; filter: blur(45px) saturate(1.3); }
-          50% { opacity: 0.32; filter: blur(60px) saturate(1.7); }
-        }
-        .animate-ambient-pulse {
-          animation: ambientPulse 8s ease-in-out infinite;
-        }
-      `}</style>
-
       {/* Layered cinematic glass overlays for Ambient backdrop depths */}
       <AppWallpaper backdropUrl={backdropUrl} />
       {!isLowRam && !reducedMotion && !glowOff && (
@@ -2157,55 +1280,11 @@ export function DetailsPage() {
       <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-black/20 pointer-events-none z-0" />
 
       <div className="relative z-10 max-w-6xl mx-auto min-w-0">
-        {/* Top Utility Bar: Compact Theme-Tuned Wrapper — Back to Home Left, IMDb Right */}
-        <div className="rabtv-page-top-bar mb-4">
-          <div className="rabtv-dual-wrapper rabtv-dtl-action-plate">
-            <div
-              className="rabtv-art-bg"
-              aria-hidden="true"
-              style={{
-                backgroundImage: `url(${RABBIT_TV_BUTTON_WRAPPER_URL})`,
-              }}
-            />
-            <Link
-              to="/"
-              data-tour="back-to-home"
-              aria-label="Back to Home"
-              title="Back to Home"
-              className={`rabtv-wrap-pill-btn rabtv-dtl-sec-cta font-extrabold text-white transition hover:scale-[1.03] active:scale-95 focus:outline-none focus:ring-2 ${activeTheme.ring}`}
-            >
-              <span
-                className="rabtv-dtl-sec-cta-art"
-                aria-hidden="true"
-                style={{ backgroundImage: `url(${RABBIT_TV_HOME_BTN_URL})` }}
-              />
-              <span className="rabtv-dtl-sec-cta-scrim" aria-hidden="true" />
-              <span className="rabtv-dtl-cta-content truncate">← Back to Home</span>
-            </Link>
-
-            <a
-              href={imdbLink}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-tour="imdb-link"
-              className={`rabtv-wrap-pill-btn rabtv-dtl-sec-cta font-extrabold text-white transition hover:scale-[1.03] active:scale-95 focus:outline-none focus:ring-2 ${activeTheme.ring}`}
-              title="View Official IMDb Listing"
-            >
-              <span
-                className="rabtv-dtl-sec-cta-art"
-                aria-hidden="true"
-                style={{ backgroundImage: `url(${RABBIT_TV_ACTION_SECONDARY_URL})` }}
-              />
-              <span className="rabtv-dtl-sec-cta-scrim" aria-hidden="true" />
-              <span className="rabtv-dtl-cta-content truncate">
-                ⭐ IMDb ↗
-              </span>
-            </a>
-          </div>
-        </div>
+        {/* Top Utility Bar: Back to Home Left, IMDb Right */}
+        <DetailsTopUtilityBar imdbLink={imdbLink} activeTheme={activeTheme} />
 
         <div className="mx-auto flex flex-col items-center gap-5 sm:gap-6">
-          {/* Top-of-Media Community Stream Status Banner (RED if currently broken, ORANGE if previously had issues) */}
+          {/* Top-of-Media Community Stream Status Banner */}
           <DetailsTopStatusBanner
             mediaKey={buildStreamStatusKey({
               mediaKind: inferredMediaType,
@@ -2216,198 +1295,33 @@ export function DetailsPage() {
             isBrokenFallback={isTitleBroken(String(mediaId)) || isTitleBroken(prefixedId)}
           />
 
-          {/* 3D Spin / Flip Full-Width Hero Cover Art -> Trailer Reveal (Matches Index Full-Width Banner!) */}
-          <div
-            data-tour="card-flip"
-            className="rabtv-dtl-hero-stage cursor-pointer select-none"
-            style={{ perspective: "1500px" }}
-            onClick={() => !isFlipped && setIsFlipped(true)}
-          >
-            <div
-              className={`relative h-full w-full ${heroPosterRadius} transition-all duration-700 ease-out`}
-              style={{
-                transformStyle: "preserve-3d",
-                transform: isFlipped ? "rotateY(180deg)" : "rotateY(0deg)",
-              }}
-            >
-              {/* Front: Full-Width Widescreen Backdrop (Desktop/TV) + Crisp Poster Fallback (Mobile/Missing Backdrop) */}
-              <div
-                className={`absolute inset-0 h-full w-full ${heroPosterRadius} overflow-hidden border bg-black ${
-                  glowOff ? "shadow-2xl" : activeTheme.posterShadow
-                }`}
-                style={{ backfaceVisibility: "hidden" }}
-              >
-                {/* Full-width widescreen artwork on sm+ screens; full-width poster on portrait phones */}
-                <img
-                  src={backdropUrl || poster}
-                  alt={title}
-                  decoding="async"
-                  onError={(e) => {
-                    const imgEl = e.currentTarget;
-                    const fb = remoteBackdrop || remotePoster;
-                    if (imgEl.src !== fb) {
-                      evictBrokenLocalArtwork(fb);
-                      imgEl.src = fb;
-                    }
-                  }}
-                  className="hidden sm:block rabtv-dtl-hero-cover-img"
-                />
-                <img
-                  src={poster}
-                  alt={title}
-                  decoding="async"
-                  onError={(e) => {
-                    const imgEl = e.currentTarget;
-                    if (imgEl.src !== remotePoster) {
-                      evictBrokenLocalArtwork(remotePoster);
-                      imgEl.src = remotePoster;
-                    }
-                  }}
-                  className="block sm:hidden rabtv-dtl-hero-cover-img"
-                />
-                <CoverArtStatusTint
-                  mediaKey={buildStreamStatusKey({
-                    mediaKind: inferredMediaType,
-                    id: mediaId,
-                  })}
-                  isBrokenFallback={isTitleBroken(String(mediaId)) || isTitleBroken(prefixedId)}
-                  showPill={true}
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent pointer-events-none" />
-                {mediaStatusBadge}
-
-                {/* Bottom Overlay Bar: Metadata Pill on Left + Theme-Matched Trailer Badge on Right */}
-                <div className="absolute inset-x-3 bottom-3 z-20 flex items-end justify-between gap-2 pointer-events-none">
-                  {/* Left: Floating Dark Glass Metadata Pill */}
-                  <div
-                    className={`inline-flex items-center flex-wrap gap-1.5 rounded-full backdrop-blur-xl border px-3 py-1.5 text-[10px] sm:text-[11px] font-bold shadow-xl min-w-0 ${activeTheme.subtleBadge}`}
-                  >
-                    {rating !== "N/A" && (
-                      <>
-                        <span className={`font-extrabold ${activeTheme.text}`}>
-                          ★ {rating}
-                        </span>
-                        <span className="opacity-30">|</span>
-                      </>
-                    )}
-                    {releaseYear && (
-                      <>
-                        <span>{releaseYear}</span>
-                        <span className="opacity-30">|</span>
-                      </>
-                    )}
-                    <span className="truncate max-w-[75px] sm:max-w-none">
-                      {originalLanguageName || "English"}
-                    </span>
-                    <span className="opacity-30">|</span>
-                    <span className="uppercase tracking-wider text-white">
-                      {inferredMediaType}
-                    </span>
-                  </div>
-
-                  {/* Right: Armored 1:1 "Click for Trailer" Square Badge */}
-                  <button
-                    type="button"
-                    data-tour="details-trailer"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsFlipped(true);
-                    }}
-                    className={`pointer-events-auto rabtv-dtl-trailer-badge group flex flex-col items-center justify-center gap-1 px-2 py-2 text-white transition-all duration-300 transform hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 shrink-0 ${
-                      activeTheme.ring
-                    } ${reducedMotion ? "" : "animate-heartbeat-slow"}`}
-                  >
-                    <span
-                      className="rabtv-dtl-trailer-badge-bg"
-                      aria-hidden="true"
-                      style={{ backgroundImage: `url(${RABBIT_TV_TRAILER_BADGE_URL})` }}
-                    />
-                    <span className="rabtv-dtl-trailer-badge-scrim" aria-hidden="true" />
-                    <span
-                      className={`relative z-10 flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-full border text-[10px] group-hover:scale-110 transition-transform shadow-md ${activeTheme.trailerPlayDot}`}
-                    >
-                      ▶
-                    </span>
-                    <span className="relative z-10 text-[9px] sm:text-[10px] font-extrabold leading-tight text-center drop-shadow-[0_1px_4px_rgba(0,0,0,0.96)]">
-                      Click for
-                      <br />
-                      Trailer
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Back: Trailer Player inside Transparent Rabbit Alternate Panel Wrapper */}
-              <div
-                className={`absolute inset-0 h-full w-full ${heroPosterRadius} overflow-hidden flex flex-col border ${activeTheme.border}/40 bg-black/95 shadow-2xl`}
-                style={{
-                  backfaceVisibility: "hidden",
-                  transform: "rotateY(180deg)",
-                }}
-              >
-                <div
-                  className="rabtv-dtl-panel-bg"
-                  aria-hidden="true"
-                  style={{
-                    backgroundImage: `url(${RABBIT_TV_DETAILS_PANEL_URL})`,
-                    opacity: 0.62,
-                  }}
-                />
-                <div
-                  className={`absolute inset-0 bg-gradient-to-br ${activeTheme.trailerBackBg} opacity-50 pointer-events-none z-0`}
-                />
-
-                {/* Header / Close bar */}
-                <div
-                  className={`relative z-10 flex items-center justify-between gap-2 p-3 border-b bg-black/75 backdrop-blur-md ${activeTheme.dividerBorder}`}
-                >
-                  <span
-                    className={`text-xs font-bold truncate ${activeTheme.text}`}
-                  >
-                    Official Trailer • {title}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsFlipped(false);
-                    }}
-                    className={`w-8 h-8 shrink-0 rounded-full flex items-center justify-center text-xs font-bold border hover:scale-105 active:scale-95 transition cursor-pointer shadow-md ${activeTheme.btnSecondary}`}
-                    title="Close Trailer & Return to Cover"
-                    aria-label="Close Trailer"
-                  >
-                    ✕
-                  </button>
-                </div>
-
-                {/* Trailer Player Container */}
-                <div className="relative z-10 flex-1 w-full h-full flex items-center justify-center bg-black/95">
-                  {trailerKey && isFlipped ? (
-                    <iframe
-                      src={`https://www.youtube-nocookie.com/embed/${trailerKey}?autoplay=1&controls=1&modestbranding=1&rel=0`}
-                      className="w-full h-full border-0"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
-                    />
-                  ) : (
-                    <div className="flex flex-col items-center justify-center p-4 text-center gap-2">
-                      <div
-                        className={`w-8 h-8 rounded-full border-2 border-t-transparent ${activeTheme.border} animate-spin`}
-                      />
-                      <span className={`text-xs ${activeTheme.subMutedText}`}>
-                        Loading official trailer from TMDB...
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
+          {/* 3D Spin / Flip Full-Width Hero Cover Art -> Trailer Reveal */}
+          <DetailsHeroCard
+            mediaId={mediaId}
+            inferredMediaType={inferredMediaType}
+            title={title}
+            poster={poster}
+            remotePoster={remotePoster}
+            backdropUrl={backdropUrl}
+            remoteBackdrop={remoteBackdrop}
+            rating={rating}
+            releaseYear={releaseYear}
+            originalLanguageName={originalLanguageName}
+            isBrokenFallback={isTitleBroken(String(mediaId)) || isTitleBroken(prefixedId)}
+            mediaStatusBadge={mediaStatusBadge}
+            heroPosterRadius={heroPosterRadius}
+            glowOff={glowOff}
+            reducedMotion={reducedMotion}
+            activeTheme={activeTheme}
+            isFlipped={isFlipped}
+            trailerKey={trailerKey}
+            onSetFlipped={setIsFlipped}
+          />
 
           {/* Media Details Card (rabbit-tv-details-panel-background.jpg) */}
           <div
             data-tour="details-metadata"
-            className={`rabtv-dtl-panel w-full rounded-3xl border p-4 sm:p-7 md:p-8 transition-colors duration-300 ${activeTheme.surfacePanel}`}
+            className={`rabtv-dtl-panel w-full rounded-3xl border transition-colors duration-300 ${activeTheme.surfacePanel}`}
           >
             <div
               className="rabtv-dtl-panel-bg"
@@ -2416,13 +1330,16 @@ export function DetailsPage() {
             />
             <div className="rabtv-dtl-panel-scrim" aria-hidden="true" />
             <div className="relative z-10 flex flex-col items-start text-left gap-4 w-full">
-            {/* Genre Capsule + Optional New Episode Radar Pill */}
-            <div className="flex items-center flex-wrap gap-2">
-              <span
-                className={`w-fit rounded-full border px-3.5 py-1 text-[10px] sm:text-[11px] font-bold uppercase tracking-widest ${activeTheme.badge}`}
-              >
-                {genres}
-              </span>
+            {/* Individual Genre Pills + Optional New Episode Radar Pill (Clean Wrapping on Portrait!) */}
+            <div className="flex items-center flex-wrap gap-1.5 sm:gap-2">
+              {genreList.map((gName: string) => (
+                <span
+                  key={gName}
+                  className={`rounded-full border px-3 py-1 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider whitespace-nowrap ${activeTheme.badge}`}
+                >
+                  {gName}
+                </span>
+              ))}
               {liveTvFreshBadge && (
                 <button
                   type="button"
@@ -2460,31 +1377,36 @@ export function DetailsPage() {
               {title}
             </h1>
 
-            {/* Single-Line Metadata Subtitle + Live Finish Time */}
+            {/* Clean Metadata Row + Live Finish Time */}
             <div
-              className={`flex items-center flex-wrap gap-2 text-xs sm:text-sm font-medium ${activeTheme.mutedText}`}
+              className={`flex items-center flex-wrap gap-x-2 gap-y-1.5 text-xs sm:text-sm font-medium ${activeTheme.mutedText}`}
             >
-              <span>Content {releaseYear || "2026"}</span>
-              <span className="opacity-30">|</span>
-              <span>{originalLanguageName || "English"}</span>
+              <span className="font-semibold text-white tabular-nums">
+                {releaseYear || "2026"}
+              </span>
               <span className="opacity-30">•</span>
+              <span>{originalLanguageName || "English"}</span>
               {rating !== "N/A" && (
-                <span className={`font-bold ${activeTheme.text}`}>
-                  ★ {rating}
-                </span>
+                <>
+                  <span className="opacity-30">•</span>
+                  <span className={`font-bold tabular-nums ${activeTheme.text}`}>
+                    ★ {rating}
+                  </span>
+                </>
               )}
+              <span className="opacity-30">•</span>
               <span className="uppercase font-bold tracking-wider text-white">
                 {inferredMediaType}
               </span>
               {runtimeSummary && (
                 <>
                   <span className="opacity-30">•</span>
-                  <span className="text-white font-semibold">
+                  <span className="text-white font-semibold whitespace-nowrap">
                     {runtimeSummary.durationText}
                   </span>
                   <span
                     data-tour="finish-time"
-                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${activeTheme.badge}`}
+                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold whitespace-nowrap ${activeTheme.badge}`}
                   >
                     ⏱️ Ends {runtimeSummary.endsAtText}
                   </span>
@@ -2844,290 +1766,32 @@ export function DetailsPage() {
             </div>
           </div>
 
-          {/* Cast Section (Tap any actor to search their filmography) */}
-          {castList.length > 0 && (
-            <div className="mt-1 pt-2 pb-1 w-full space-y-3.5">
-              <div className="flex items-center justify-between gap-2 px-1">
-                <div className="flex items-center gap-2.5">
-                  <span
-                    className={`w-1.5 h-5 rounded-full shrink-0 ${activeTheme.accentBar}`}
-                  />
-                  <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-widest text-white">
-                    Cast
-                  </h2>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => scrollCast("left")}
-                    className={`${
-                      largeButtons ? "w-9 h-9 text-sm" : "w-7 h-7 text-xs"
-                    } rounded-lg border flex items-center justify-center font-bold shadow-md transition cursor-pointer focus:outline-none focus:ring-2 ${activeTheme.btnSecondary} ${activeTheme.ring}`}
-                    aria-label="Scroll cast left"
-                  >
-                    ◀
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => scrollCast("right")}
-                    className={`${
-                      largeButtons ? "w-9 h-9 text-sm" : "w-7 h-7 text-xs"
-                    } rounded-lg border flex items-center justify-center font-bold shadow-md transition cursor-pointer focus:outline-none focus:ring-2 ${activeTheme.btnSecondary} ${activeTheme.ring}`}
-                    aria-label="Scroll cast right"
-                  >
-                    ▶
-                  </button>
-                </div>
-              </div>
+          {/* Cast Section (Wider Portrait Cards + 2-Line Actor Names) */}
+          <DetailsCastSection
+            castList={castList}
+            activeTheme={activeTheme}
+            largeButtons={largeButtons}
+            glowOff={glowOff}
+            reducedMotion={reducedMotion}
+          />
 
-              <div
-                ref={castScrollRef}
-                className="flex gap-4 sm:gap-5 overflow-x-auto pb-2 pt-1 px-1 scrollbar-none scroll-smooth w-full"
-              >
-                {castList.slice(0, 15).map((actor: any) => (
-                  <button
-                    key={actor.id}
-                    type="button"
-                    onClick={() =>
-                      navigate({ to: "/search", search: { q: actor.name } })
-                    }
-                    className="group flex flex-col items-center text-center shrink-0 w-20 sm:w-24 cursor-pointer focus:outline-none"
-                    title={`Search titles starring ${actor.name}`}
-                  >
-                    <div
-                      className={`p-[2.5px] rounded-full bg-gradient-to-tr ${activeTheme.avatarRing} ${
-                        glowOff ? "shadow-md" : activeTheme.avatarGlow
-                      } transition-all duration-300 mb-2 group-hover:scale-105`}
-                    >
-                      <div
-                        className={`w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden border-2 ${activeTheme.avatarFrame}`}
-                      >
-                        <img
-                          src={
-                            actor.profile_path
-                              ? `https://image.tmdb.org/t/p/w200${actor.profile_path}`
-                              : "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
-                          }
-                          alt={actor.name}
-                          className="w-full h-full object-cover"
-                          loading="lazy"
-                          decoding="async"
-                        />
-                      </div>
-                    </div>
-                    <h3 className="text-[11px] sm:text-xs font-bold text-white truncate w-full px-0.5">
-                      {actor.name}
-                    </h3>
-                    <p
-                      className={`text-[10px] font-medium truncate w-full px-0.5 ${activeTheme.subMutedText}`}
-                    >
-                      {actor.character || "Character"}
-                    </p>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          {/* Budget, Production & Language Stat Plates (Clean 2+1 Grid on Portrait) */}
+          <DetailsStatsGrid
+            budget={budget}
+            productionCompanies={productionCompanies}
+            originalLanguageName={originalLanguageName}
+            activeTheme={activeTheme}
+          />
 
-          {/* Budget, Production, & Language Stat Plates (rabbit-tv-stat-card-background.jpg) */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4 mt-1 w-full">
-            <div className="rabtv-dtl-stat-card rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 text-left shadow-xl transition duration-300">
-              <div
-                className="rabtv-dtl-stat-card-bg"
-                aria-hidden="true"
-                style={{ backgroundImage: `url(${RABBIT_TV_STAT_CARD_URL})` }}
-              />
-              <div className="rabtv-dtl-stat-card-scrim" aria-hidden="true" />
-              <div className="relative z-10">
-                <span
-                  className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${activeTheme.subMutedText}`}
-                >
-                  Budget
-                </span>
-                <span className="text-sm sm:text-lg font-black text-white truncate block drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                  {budget}
-                </span>
-              </div>
-            </div>
-
-            <div className="rabtv-dtl-stat-card rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 text-left shadow-xl transition duration-300">
-              <div
-                className="rabtv-dtl-stat-card-bg"
-                aria-hidden="true"
-                style={{ backgroundImage: `url(${RABBIT_TV_STAT_CARD_URL})` }}
-              />
-              <div className="rabtv-dtl-stat-card-scrim" aria-hidden="true" />
-              <div className="relative z-10">
-                <span
-                  className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${activeTheme.subMutedText}`}
-                >
-                  Production
-                </span>
-                <span
-                  className="text-xs sm:text-sm font-black text-white leading-snug line-clamp-3 break-words block drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
-                  title={productionCompanies}
-                >
-                  {productionCompanies}
-                </span>
-              </div>
-            </div>
-
-            <div className="rabtv-dtl-stat-card rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 text-left shadow-xl transition duration-300">
-              <div
-                className="rabtv-dtl-stat-card-bg"
-                aria-hidden="true"
-                style={{ backgroundImage: `url(${RABBIT_TV_STAT_CARD_URL})` }}
-              />
-              <div className="rabtv-dtl-stat-card-scrim" aria-hidden="true" />
-              <div className="relative z-10">
-                <span
-                  className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${activeTheme.subMutedText}`}
-                >
-                  Language
-                </span>
-                <span className="text-sm sm:text-lg font-black text-white truncate block drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                  {originalLanguageName || "English"}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Franchise & Movie Collections Shelf (Chronological Order + Completion Tracker) */}
-          {franchiseShelfData && (
-            <section
-              data-tour="franchise-collection"
-              className={`rabtv-dtl-panel mt-4 w-full rounded-3xl border p-4 sm:p-6 ${activeTheme.surfacePanel}`}
-            >
-              <div
-                className="rabtv-dtl-panel-bg"
-                aria-hidden="true"
-                style={{ backgroundImage: `url(${RABBIT_TV_DETAILS_PANEL_URL})` }}
-              />
-              <div className="rabtv-dtl-panel-scrim" aria-hidden="true" />
-              <div className="relative z-10 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span
-                    className={`w-1.5 h-6 rounded-full shrink-0 ${activeTheme.accentBar}`}
-                  />
-                  <div className="min-w-0">
-                    <span
-                      className={`block text-[10px] font-extrabold uppercase tracking-widest ${activeTheme.subMutedText}`}
-                    >
-                      🎞️ Part of Franchise Collection
-                    </span>
-                    <h3 className="text-base sm:text-xl font-black tracking-tight text-white truncate">
-                      {franchiseShelfData.name}
-                    </h3>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <span
-                    className={`rounded-full border px-3 py-1 text-xs font-extrabold ${
-                      franchiseShelfData.watchedCount ===
-                      franchiseShelfData.totalCount
-                        ? "bg-emerald-950/80 border-emerald-400/45 text-emerald-300"
-                        : activeTheme.badge
-                    }`}
-                  >
-                    ✓ {franchiseShelfData.watchedCount} of{" "}
-                    {franchiseShelfData.totalCount} Watched
-                  </span>
-                </div>
-              </div>
-
-              {/* Franchise Completion Progress Bar */}
-              <div
-                className={`h-1.5 w-full rounded-full overflow-hidden border bg-black/60 ${activeTheme.dividerBorder}`}
-              >
-                <div
-                  className={`h-full transition-all duration-500 ${
-                    franchiseShelfData.watchedCount ===
-                    franchiseShelfData.totalCount
-                      ? "bg-emerald-500"
-                      : activeTheme.playBtn
-                  }`}
-                  style={{
-                    width: `${Math.max(
-                      franchiseShelfData.watchedCount > 0 ? 8 : 0,
-                      franchiseShelfData.progressPct
-                    )}%`,
-                  }}
-                />
-              </div>
-
-              {/* Chronological Franchise Movie Cards */}
-              <div className="flex gap-3 sm:gap-4 overflow-x-auto pb-2 pt-1 scrollbar-none">
-                {franchiseShelfData.parts.map((part) => {
-                  const remotePartPoster = part.posterPath
-                    ? `https://image.tmdb.org/t/p/${posterWidth}${part.posterPath}`
-                    : "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=900&q=80";
-                  const partPoster =
-                    getCachedArtworkSrcSync(remotePartPoster) || remotePartPoster;
-
-                  return (
-                    <Link
-                      key={part.id}
-                      to="/details"
-                      search={{ id: part.id, type: "movie" }}
-                      className={`group shrink-0 w-32 sm:w-40 flex flex-col overflow-hidden ${posterAppearance.radiusClass} border transition-all duration-300 hover:-translate-y-1 focus:outline-none focus:ring-2 ${
-                        activeTheme.ring
-                      } ${
-                        part.isCurrent
-                          ? `${activeTheme.btnActive} ring-2 ring-white/40`
-                          : activeTheme.statCard
-                      }`}
-                    >
-                      <div className="relative aspect-[2/3] w-full bg-black overflow-hidden">
-                        <img
-                          src={partPoster}
-                          alt={part.title}
-                          loading="lazy"
-                          decoding="async"
-                          className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                        />
-                        <span
-                          className={`absolute top-2 left-2 rounded-lg border px-1.5 py-0.5 text-[9px] font-black backdrop-blur-md ${activeTheme.subtleBadge}`}
-                        >
-                          #{part.orderNumber}
-                        </span>
-                        {part.isWatched && (
-                          <span className="absolute top-2 right-2 rounded-lg bg-emerald-600/95 border border-emerald-300/40 px-1.5 py-0.5 text-[9px] font-black text-white shadow">
-                            ✓
-                          </span>
-                        )}
-                        {part.isCurrent && (
-                          <span
-                            className={`absolute inset-x-1.5 bottom-1.5 rounded-lg py-0.5 text-center text-[9px] font-black uppercase tracking-wider ${activeTheme.playBtn}`}
-                          >
-                            Now Viewing
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="p-2.5 text-left space-y-0.5">
-                        <p className="text-xs font-bold text-white line-clamp-1">
-                          {part.title}
-                        </p>
-                        <div
-                          className={`flex items-center justify-between text-[10px] font-semibold ${activeTheme.subMutedText}`}
-                        >
-                          <span>{part.year}</span>
-                          {part.rating && (
-                            <span className={activeTheme.text}>
-                              ★ {part.rating}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-              </div>
-            </section>
-          )}
+          {/* Franchise & Movie Collections Shelf (Unclipped Cards + Scroll Arrows) */}
+          <DetailsFranchiseShelf
+            franchiseShelfData={franchiseShelfData}
+            posterWidth={posterWidth}
+            posterAppearance={posterAppearance}
+            activeTheme={activeTheme}
+            largeButtons={largeButtons}
+            reducedMotion={reducedMotion}
+          />
 
           {/* RABBiT TV Community Ratings, Moderated Reviews & Watch Buddies */}
           <TitleCommunitySection
@@ -3181,18 +1845,6 @@ export function DetailsPage() {
             className="fixed bottom-4 left-0 right-0 z-50 flex items-center justify-center pointer-events-none animate-flash-twice"
             onAnimationEnd={() => setShowScrollReminder(false)}
           >
-            <style>{`
-              @keyframes flashTwice {
-                0% { opacity: 0; }
-                25% { opacity: 1; }
-                50% { opacity: 0; }
-                75% { opacity: 1; }
-                100% { opacity: 0; }
-              }
-              .animate-flash-twice {
-                animation: flashTwice 8s ease-in-out forwards;
-              }
-            `}</style>
             <div
               className={`flex flex-col items-center gap-0.5 backdrop-blur-md px-4 py-2 rounded-xl border shadow-2xl ${activeTheme.surfacePanel}`}
             >
@@ -3210,141 +1862,16 @@ export function DetailsPage() {
       </div>
 
       {/* Custom Watchlist Shelves Picker Modal */}
-      {showShelfModal && (
-        <div
-          className="rabtv-vidsrc-protected fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
-          onClick={() => setShowShelfModal(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`rabtv-dtl-panel w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-3xl border p-5 sm:p-6 scrollbar-none ${activeTheme.surfacePanel}`}
-          >
-            <div
-              className="rabtv-dtl-panel-bg"
-              aria-hidden="true"
-              style={{ backgroundImage: `url(${RABBIT_TV_DETAILS_PANEL_URL})` }}
-            />
-            <div className="rabtv-dtl-panel-scrim" aria-hidden="true" />
-            <div className="relative z-10 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="text-base sm:text-lg font-black text-white truncate">
-                  📚 Save to Custom Shelf
-                </h3>
-                <p
-                  className={`text-[11px] font-medium truncate ${activeTheme.subMutedText}`}
-                >
-                  {title}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowShelfModal(false)}
-                className={`h-8 w-8 shrink-0 rounded-full border text-xs font-bold flex items-center justify-center cursor-pointer ${activeTheme.btnSecondary}`}
-                aria-label="Close Custom Shelf Picker"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Existing Custom Shelves */}
-            {customShelves.length > 0 ? (
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5 scrollbar-none">
-                {customShelves.map((shelf) => {
-                  const isAdded = itemShelfIds.includes(shelf.id);
-                  return (
-                    <button
-                      key={shelf.id}
-                      type="button"
-                      onClick={() =>
-                        handleToggleCustomShelf(shelf.id, shelf.name)
-                      }
-                      className={`${
-                        isAdded ? "rabtv-dtl-play-cta" : "rabtv-dtl-sec-cta"
-                      } w-full flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left text-white transition cursor-pointer focus:outline-none focus:ring-2 ${
-                        activeTheme.ring
-                      }`}
-                    >
-                      <span
-                        className={
-                          isAdded ? "rabtv-dtl-play-cta-art" : "rabtv-dtl-sec-cta-art"
-                        }
-                        aria-hidden="true"
-                        style={{
-                          backgroundImage: `url(${
-                            isAdded
-                              ? RABBIT_TV_PLAY_PRIMARY_URL
-                              : RABBIT_TV_ACTION_SECONDARY_URL
-                          })`,
-                        }}
-                      />
-                      <span
-                        className={
-                          isAdded ? "rabtv-dtl-play-cta-scrim" : "rabtv-dtl-sec-cta-scrim"
-                        }
-                        aria-hidden="true"
-                      />
-                      <div className="relative z-10 flex items-center gap-2.5 min-w-0">
-                        <span className="text-lg shrink-0">{shelf.icon}</span>
-                        <div className="min-w-0">
-                          <span className="block text-xs font-extrabold text-white truncate drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
-                            {shelf.name}
-                          </span>
-                          <span
-                            className={`block text-[10px] ${activeTheme.subMutedText}`}
-                          >
-                            {shelf.items.length}{" "}
-                            {shelf.items.length === 1 ? "title" : "titles"}
-                          </span>
-                        </div>
-                      </div>
-                      <span
-                        className={`relative z-10 shrink-0 rounded-lg border px-2.5 py-1 text-[10px] font-black uppercase ${
-                          isAdded
-                            ? "bg-emerald-950/85 border-emerald-400/45 text-emerald-300"
-                            : activeTheme.subtleBadge
-                        }`}
-                      >
-                        {isAdded ? "✓ Added" : "+ Add"}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div
-                className={`rounded-2xl border p-3.5 text-center space-y-2.5 ${activeTheme.subPanel}`}
-              >
-                <p className={`text-xs font-semibold ${activeTheme.mutedText}`}>
-                  No custom shelves yet! Tap a quick starter below or make your
-                  own:
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-1.5">
-                  {SHELF_TEMPLATE_SUGGESTIONS.map((tpl) => (
-                    <button
-                      key={tpl.name}
-                      type="button"
-                      onClick={() =>
-                        handleCreateAndAddShelf(tpl.name, tpl.icon)
-                      }
-                      className={`rounded-full border px-3 py-1 text-[11px] font-bold transition cursor-pointer hover:scale-105 ${activeTheme.btnSecondary}`}
-                    >
-                      {tpl.icon} {tpl.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Create New Shelf Inline Form */}
-            <CreateShelfInlineForm
-              activeTheme={activeTheme}
-              onCreate={handleCreateAndAddShelf}
-            />
-            </div>
-          </div>
-        </div>
-      )}
+      <CustomShelfPickerModal
+        isOpen={showShelfModal}
+        onClose={() => setShowShelfModal(false)}
+        title={title}
+        customShelves={customShelves}
+        itemShelfIds={itemShelfIds}
+        activeTheme={activeTheme}
+        onToggleShelf={handleToggleCustomShelf}
+        onCreateShelf={handleCreateAndAddShelf}
+      />
     </div>
   );
 }
