@@ -44,7 +44,6 @@ export function getHeroBackdropUrl(item: MediaItem): string {
   return item.image;
 }
 
-
 export function MediaCard({
   item,
   cardSize: propCardSize,
