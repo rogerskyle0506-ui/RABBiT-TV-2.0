@@ -11,6 +11,7 @@ import {
   getSavedUserAge,
   isAllowedForAge,
   getHardwareLimits,
+  getReducedMotion,
   getLargeButtons,
   getClockFormat,
   getKidsModeLocked,
@@ -52,9 +53,15 @@ import {
   formatEndsAtLabel,
 } from "@/lib/live-epg-service";
 import {
+  buildMyPagePsychologyBundle,
+  pruneExcludedFromPsychResult,
+  type MyPagePsychologyResult,
+} from "@/lib/mypage-psychology-engine";
+import {
   navTabs,
   type NavTab,
   type CatalogSortMode,
+  type HeroCarouselSlide,
   IMG_IDX_DETAILS_PANEL_BG,
   IMG_IDX_CATALOG_VAULT,
   IMG_IDX_SECTION_BANNER,
@@ -62,14 +69,13 @@ import {
   IMG_IDX_PILL_INACTIVE,
   MY_LIST_STORAGE_KEY,
   FAVORITES_STORAGE_KEY,
-  TMDB_API_KEY,
-  TMDB_BASE_URL,
   getIndexThemeStyles,
   readStoredList,
   toggleItemInStorageList,
 } from "@/components/home/home-constants";
 import { PuzzleNavBar, ArmoredTabBar } from "@/components/home/HomeNavBars";
 import { MemoizedMediaCard, getDetailsSearch } from "@/components/home/MediaCard";
+import { HeroCarousel } from "@/components/home/HeroCarousel";
 import { QuickPreviewModal } from "@/components/home/HomeModals";
 
 type MyPageSection =
@@ -114,6 +120,7 @@ function MyPage() {
   const [isLowRam, setIsLowRam] = useState<boolean>(
     () => getHardwareLimits().effectiveMode === "low"
   );
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => getReducedMotion());
   const [largeButtons, setLargeButtons] = useState<boolean>(() => getLargeButtons());
   const [clockFormat, setClockFormat] = useState<"12h" | "24h">(() => getClockFormat());
   const [kidsLocked, setKidsLocked] = useState<boolean>(() => getKidsModeLocked());
@@ -151,7 +158,12 @@ function MyPage() {
   );
   const [epgTick, setEpgTick] = useState<number>(() => Date.now());
 
-  const [suggestedItems, setSuggestedItems] = useState<MediaItem[]>([]);
+  // Deep Psychographic Taste Engine State (Strictly Movies & TV ONLY — ZERO Sports!)
+  const [psychBundle, setPsychBundle] = useState<MyPagePsychologyResult | null>(null);
+  const [loadingPsych, setLoadingPsych] = useState<boolean>(true);
+  const [psychRefreshTick, setPsychRefreshTick] = useState<number>(0);
+  const psychForceNextRef = useRef<boolean>(false);
+
   const [quickFilter, setQuickFilter] = useState<string>("");
   const [catalogSort, setCatalogSort] = useState<CatalogSortMode>("featured");
   const [previewItem, setPreviewItem] = useState<MediaItem | null>(null);
@@ -238,6 +250,7 @@ function MyPage() {
       setCardSize(getSavedCardSize());
       setUserAge(getSavedUserAge());
       setIsLowRam(getHardwareLimits().effectiveMode === "low");
+      setReducedMotion(getReducedMotion());
       setLargeButtons(getLargeButtons());
       setClockFormat(getClockFormat());
       setKidsLocked(getKidsModeLocked());
@@ -247,6 +260,10 @@ function MyPage() {
         setProfileName(localStorage.getItem("rabtv_profile_name") || "Friend");
         setIsAdmin(localStorage.getItem("rabtv_is_admin") === "true");
       }
+
+      // Instant 0ms local repopulation if user watched, started, or disliked a Featured title!
+      setPsychBundle((prev) => (prev ? pruneExcludedFromPsychResult(prev) : prev));
+      setPsychRefreshTick((t) => t + 1);
     } catch (err) {
       console.error("Failed refreshing My Page data:", err);
     }
@@ -258,6 +275,7 @@ function MyPage() {
 
     window.addEventListener("rabtv_catalog_updated", refreshAllPersonalData);
     window.addEventListener("rabtv_watch_history_updated", refreshAllPersonalData);
+    window.addEventListener("rabtv_disliked_updated", refreshAllPersonalData);
     window.addEventListener("rabtv_settings_updated", refreshAllPersonalData);
     window.addEventListener("rabtv_ram_mode_updated", refreshAllPersonalData);
     window.addEventListener("rabtv_broken_links_updated", refreshAllPersonalData);
@@ -271,6 +289,7 @@ function MyPage() {
     return () => {
       window.removeEventListener("rabtv_catalog_updated", refreshAllPersonalData);
       window.removeEventListener("rabtv_watch_history_updated", refreshAllPersonalData);
+      window.removeEventListener("rabtv_disliked_updated", refreshAllPersonalData);
       window.removeEventListener("rabtv_settings_updated", refreshAllPersonalData);
       window.removeEventListener("rabtv_ram_mode_updated", refreshAllPersonalData);
       window.removeEventListener("rabtv_broken_links_updated", refreshAllPersonalData);
@@ -283,112 +302,61 @@ function MyPage() {
     };
   }, [refreshAllPersonalData]);
 
-  // Smart Suggestions based on user's Favorites, Watch Later & Watch History genres
+  // Run Deep Psychographic Taste Engine whenever user's history/favorites/watchlist/shelves/dislikes change!
   useEffect(() => {
-    if (!TMDB_API_KEY) return;
     let active = true;
     const controller = new AbortController();
+    const force = psychForceNextRef.current;
+    psychForceNextRef.current = false;
 
-    async function fetchSmartSuggestions() {
-      try {
-        const seedItems = [
-          ...savedFavorites,
-          ...savedMyList,
-          ...historyItems.filter(
-            (h: any) => h.confirmedCompleted || (h.progressPercent ?? 0) > 20
-          ),
-        ];
-
-        const genreCounts: Record<number, number> = {};
-        let totalGenresLogged = 0;
-
-        for (const item of seedItems) {
-          const ids = (item as any).genreIds || [];
-          for (const gid of ids) {
-            if (typeof gid === "number") {
-              genreCounts[gid] = (genreCounts[gid] || 0) + 1;
-              totalGenresLogged++;
-            }
-          }
-        }
-
-        let targetGenreIds: number[] = [28, 12];
-        if (totalGenresLogged > 0) {
-          targetGenreIds = Object.entries(genreCounts)
-            .sort((a, b) => b[1] - a[1])
-            .map(([id]) => Number(id))
-            .slice(0, 3);
-        }
-
-        const res = await fetch(
-          `${TMDB_BASE_URL}discover/movie?api_key=${TMDB_API_KEY}&with_genres=${targetGenreIds.join(
-            ","
-          )}&sort_by=popularity.desc&vote_average.gte=6.0&page=1`,
-          { signal: controller.signal }
-        );
-        const data = await res.json();
-        const pool: MediaItem[] = [];
-
-        for (const item of data?.results || []) {
-          const tmdbId = String(item.id);
-          const title = item.title || item.name;
-          if (!title || !item.poster_path) continue;
-          if (
-            isTitleDisliked(tmdbId) ||
-            isTitleDisliked(`movie-${tmdbId}`) ||
-            isTitleBroken(tmdbId) ||
-            isTitleBroken(`movie-${tmdbId}`)
-          ) {
-            continue;
-          }
-
-          pool.push({
-            id: `movie-${tmdbId}`,
-            title,
-            description: item.overview || "",
-            image: `https://image.tmdb.org/t/p/w500${item.poster_path}`,
-            href: `/details?id=${tmdbId}&type=movie`,
-            genre: "SUGGESTED FOR YOU",
-            year: (item.release_date || "").split("-")[0],
-            rating: item.vote_average ? item.vote_average.toFixed(1) : undefined,
-            mediaType: "movie",
-            releaseDate: item.release_date || item.first_air_date,
-          });
-        }
-
-        if (!active || controller.signal.aborted) return;
-
-        const seenIds = new Set([
-          ...historyItems.map((h) => String(h.id).replace(/^(movie|tv)-/, "")),
-          ...savedFavorites.map((f) => String(f.id).replace(/^(movie|tv)-/, "")),
-          ...savedMyList.map((m) => String(m.id).replace(/^(movie|tv)-/, "")),
-        ]);
-
-        const uniqueSuggestions = new Map<string, MediaItem>();
-        for (const candidate of pool) {
-          const cleanId = String(candidate.id).replace(/^(movie|tv)-/, "");
-          if (seenIds.has(cleanId)) continue;
-          if (!isAllowedForAge((candidate as any).certification, candidate.genre, userAge)) {
-            continue;
-          }
-          uniqueSuggestions.set(cleanId, candidate);
-        }
-
-        setSuggestedItems(Array.from(uniqueSuggestions.values()).slice(0, 15));
-      } catch (e: unknown) {
-        if ((e as { name?: string })?.name === "AbortError" || controller.signal.aborted) {
-          return;
-        }
-        console.error("Failed to load smart suggestions on My Page:", e);
-      }
+    if (!psychBundle || force) {
+      setLoadingPsych(true);
     }
 
-    void fetchSmartSuggestions();
+    void buildMyPagePsychologyBundle({
+      forceRefresh: force,
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!active || controller.signal.aborted) return;
+        setPsychBundle(pruneExcludedFromPsychResult(res));
+      })
+      .catch(() => {
+        // non-fatal
+      })
+      .finally(() => {
+        if (active && !controller.signal.aborted) {
+          setLoadingPsych(false);
+        }
+      });
+
     return () => {
       active = false;
       controller.abort();
     };
-  }, [savedFavorites, savedMyList, historyItems, userAge]);
+  }, [psychRefreshTick]);
+
+  const handleManualPsychRefresh = useCallback(() => {
+    tapClick();
+    psychForceNextRef.current = true;
+    setPsychRefreshTick((t) => t + 1);
+    flashToast("🧠 Recalculating your Taste DNA & loading fresh picks...");
+  }, [flashToast, tapClick]);
+
+  // Build Hero Carousel slides strictly from Movies & TV ONLY — ZERO sports ever!
+  const psychHeroSlides = useMemo<HeroCarouselSlide[]>(() => {
+    if (!psychBundle || psychBundle.featured.length === 0) return [];
+    return psychBundle.featured.map((item) => ({
+      kind: "media" as const,
+      key: `psych-${item.id}`,
+      item,
+    }));
+  }, [psychBundle]);
+
+  const suggestedItems = useMemo<MediaItem[]>(
+    () => psychBundle?.suggested || [],
+    [psychBundle]
+  );
 
   const visibleNavTabs = useMemo(() => {
     return navTabs.filter((tab) => {
@@ -495,6 +463,8 @@ function MyPage() {
     },
     [tapClick]
   );
+
+  const handleNoopSportReplay = useCallback(() => {}, []);
 
   const handleCardSizeSwitch = useCallback(
     (sz: CardSize) => {
@@ -678,6 +648,8 @@ function MyPage() {
               ? "📡 Pinned Live TV Channels"
               : "⭐ My Page — All Saved";
 
+  const psychProfile = psychBundle?.profile || null;
+
   return (
     <main
       className={`min-h-screen w-full max-w-full overflow-x-clip box-border ${themeStyles.bg} text-slate-100 transition-colors duration-300 pb-36 relative`}
@@ -704,6 +676,93 @@ function MyPage() {
         )}
 
         <div className="mx-auto max-w-7xl px-3 sm:px-6 overflow-x-hidden flex flex-col items-center space-y-5">
+          {/* ====================================================================
+              MY PAGE PSYCHOGRAPHIC FEATURED CAROUSEL (100% Movies & TV ONLY — ZERO SPORTS!)
+              - Mind-reading taste engine combining watched, in-progress, favorites,
+                watch later, custom shelves, disliked anti-taste, cast, directors,
+                studios, keywords, budget scale, era & ratings.
+              - Movie vs TV ratio automatically mirrors what you actually watch!
+              - Auto-repopulates immediately whenever you watch or dislike a title!
+              ==================================================================== */}
+          <div className="w-full space-y-3">
+            <HeroCarousel
+              carouselSlides={psychHeroSlides}
+              activeTab="My List"
+              moodPreset="none"
+              loading={loadingPsych}
+              error={null}
+              isLowRam={isLowRam}
+              reducedMotion={reducedMotion}
+              largeButtons={largeButtons}
+              themeStyles={themeStyles}
+              myListIdSet={myListIdSet}
+              onOpenQuickPreview={handleOpenQuickPreview}
+              onQuickToggleList={handleQuickToggleList}
+              onOpenSportReplay={handleNoopSportReplay}
+            />
+
+            {/* Compact Live Taste DNA Bar — Shows Dynamic Movie/TV Ratio & Psychographic Signals */}
+            {psychProfile && (
+              <div
+                className={`w-full rounded-2xl border ${themeStyles.borderGlow} bg-black/78 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0 text-left">
+                  <span
+                    className={`rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${themeStyles.accentText}`}
+                  >
+                    🧠 Taste DNA
+                  </span>
+                  <span className="rounded-full bg-black/80 border border-white/15 px-2.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                    {psychProfile.moviePct === 100
+                      ? "🎬 100% Movies"
+                      : psychProfile.tvPct === 100
+                        ? "📺 100% TV Shows"
+                        : `🎬 ${psychProfile.moviePct}% Movies • 📺 ${psychProfile.tvPct}% TV`}
+                  </span>
+                  <span className="rounded-full bg-black/80 border border-white/15 px-2.5 py-0.5 text-[10px] font-bold text-zinc-200">
+                    {psychProfile.eraLabel}
+                  </span>
+                  {psychProfile.budgetStyleLabel !== "Balanced Scale" && (
+                    <span className="rounded-full bg-black/80 border border-white/15 px-2.5 py-0.5 text-[10px] font-bold text-zinc-200">
+                      {psychProfile.budgetStyleLabel}
+                    </span>
+                  )}
+                  <span className="rounded-full bg-black/80 border border-yellow-400/35 px-2.5 py-0.5 text-[10px] font-bold text-yellow-300 tabular-nums">
+                    ⭐ {psychProfile.ratingSweetSpot}+ Sweet Spot
+                  </span>
+                  {psychProfile.topGenres.slice(0, 2).map((g) => (
+                    <span
+                      key={g}
+                      className="rounded-full bg-white/8 border border-white/12 px-2 py-0.5 text-[10px] font-bold text-zinc-200"
+                    >
+                      {g}
+                    </span>
+                  ))}
+                  {psychProfile.topActors[0] && (
+                    <span className="hidden md:inline-block rounded-full bg-white/8 border border-white/12 px-2 py-0.5 text-[10px] font-bold text-zinc-300">
+                      🎭 {psychProfile.topActors[0]}
+                    </span>
+                  )}
+                  {psychProfile.topStudios[0] && (
+                    <span className="hidden lg:inline-block rounded-full bg-white/8 border border-white/12 px-2 py-0.5 text-[10px] font-bold text-zinc-300">
+                      🏢 {psychProfile.topStudios[0]}
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={loadingPsych}
+                  onClick={handleManualPsychRefresh}
+                  title="Recalculate your Taste DNA and pull brand-new unwatched recommendations"
+                  className={`shrink-0 self-start sm:self-center rounded-xl px-3 py-1.5 text-[11px] font-black text-white cursor-pointer disabled:opacity-50 transition hover:scale-[1.02] ${themeStyles.btnActive}`}
+                >
+                  {loadingPsych ? "🧠 Thinking..." : "🔄 Fresh Picks"}
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* PERSONAL PROFILE & STATS HEADER PANEL (Theme-Shifted RABBiT TV Panel) */}
           <section
             aria-label="My Profile Summary"
@@ -752,7 +811,7 @@ function MyPage() {
                         </span>
                       )}
                     </div>
-                    <h1 className="text-lg sm:text-2xl font-black text-white truncate">
+                    <h1 className="text-lg sm:text-2xl font-black text-white leading-snug break-words">
                       {getPersonalizedGreeting(profileName)}
                     </h1>
                     <p className="text-[11px] sm:text-xs text-zinc-300">
@@ -867,7 +926,8 @@ function MyPage() {
                     ✓ Completed / Shelves
                   </span>
                   <span className="text-lg font-black text-white tabular-nums">
-                    {completedHistoryCount} <span className="text-xs text-zinc-400">/ {customShelves.length}</span>
+                    {completedHistoryCount}{" "}
+                    <span className="text-xs text-zinc-400">/ {customShelves.length}</span>
                   </span>
                 </button>
               </div>
@@ -1277,7 +1337,7 @@ function MyPage() {
             </section>
           )}
 
-          {/* ✨ SUGGESTED FOR YOU SHELF */}
+          {/* 🧠 DEEP PSYCHOLOGY "HAND-PICKED FOR YOU" SHELF (Movies & TV Ratio Matched, Zero Overlap with Featured!) */}
           {suggestedItems.length > 0 && (
             <section className="w-full space-y-3 pt-2">
               <div className="rabtv-idx-section-hdr shadow-lg">
@@ -1288,12 +1348,14 @@ function MyPage() {
                 />
                 <div className="rabtv-idx-section-hdr-scrim" aria-hidden="true" />
                 <h3 className="relative z-10 text-sm sm:text-lg font-black text-white truncate">
-                  ✨ Suggested For You
+                  🧠 Hand-Picked For Your Taste
                 </h3>
                 <span
                   className={`relative z-10 text-[10.5px] sm:text-xs font-extrabold hidden sm:inline ${themeStyles.accentText}`}
                 >
-                  Picked from your favorites &amp; history
+                  {psychProfile
+                    ? `${psychProfile.moviePct}% Movies • ${psychProfile.tvPct}% TV • Zero Watched`
+                    : "Matched to your viewing DNA"}
                 </span>
               </div>
 
