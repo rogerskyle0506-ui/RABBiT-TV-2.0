@@ -146,11 +146,13 @@ function Home() {
       search.tab &&
       navTabs.includes(search.tab as NavTab) &&
       search.tab !== "Live TV & Sports" &&
-      search.tab !== "Movie Club"
+      search.tab !== "Movie Club" &&
+      search.tab !== "My List"
     ) {
       return search.tab as NavTab;
     }
-    return initialSavedStore.activeTab || "Home";
+    const saved = initialSavedStore.activeTab;
+    return saved && saved !== "My List" ? saved : "Home";
   }, [search.tab, initialSavedStore.activeTab]);
 
   const initialTabState = useMemo(
@@ -204,7 +206,6 @@ function Home() {
   const [savedMyList, setSavedMyList] = useState<MediaItem[]>([]);
   const [savedFavorites, setSavedFavorites] = useState<MediaItem[]>([]);
   const [historyItems, setHistoryItems] = useState<MediaItem[]>([]);
-  const [suggestedItems, setSuggestedItems] = useState<MediaItem[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -301,6 +302,10 @@ function Home() {
   switchTabRef.current = switchToTabPreservingState;
 
   useEffect(() => {
+    if (search.tab === "My List") {
+      navigate({ to: "/my-page" as any, replace: true });
+      return;
+    }
     if (!search.tab || search.tab === lastSyncedSearchTabRef.current) return;
     lastSyncedSearchTabRef.current = search.tab;
     if (
@@ -310,7 +315,7 @@ function Home() {
     ) {
       switchTabRef.current(search.tab as NavTab);
     }
-  }, [search.tab]);
+  }, [search.tab, navigate]);
 
   const handleTabSelect = useCallback(
     (tab: NavTab) => {
@@ -321,6 +326,10 @@ function Home() {
       }
       if (tab === "Movie Club") {
         navigate({ to: "/community" as any });
+        return;
+      }
+      if (tab === "My List") {
+        navigate({ to: "/my-page" as any });
         return;
       }
       lastSyncedSearchTabRef.current = tab;
@@ -755,103 +764,7 @@ function Home() {
     };
   }, [moodPreset, activeTab, page, selectedGenre, providerFilter, userAge]);
 
-  // Smart Suggestions for My List
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    async function fetchSmartSuggestions() {
-      if (activeTab !== "My List" || !TMDB_API_KEY) return;
-      try {
-        const seedItems = [
-          ...savedFavorites,
-          ...savedMyList,
-          ...historyItems.filter((h: any) => h.confirmedCompleted || (h.progressPercent ?? 0) > 20),
-        ];
 
-        const genreCounts: Record<number, number> = {};
-        let totalGenresLogged = 0;
-
-        for (const item of seedItems) {
-          const ids = (item as any).genreIds || [];
-          for (const gid of ids) {
-            if (typeof gid === "number") {
-              genreCounts[gid] = (genreCounts[gid] || 0) + 1;
-              totalGenresLogged++;
-            }
-          }
-        }
-
-        let targetGenreIds: number[] = [28, 12];
-        if (totalGenresLogged > 0) {
-          targetGenreIds = Object.entries(genreCounts)
-            .sort((a, b) => b[1] - a[1])
-            .map(([id]) => Number(id))
-            .slice(0, 3);
-        }
-
-        const res = await fetch(
-          `${TMDB_BASE_URL}discover/movie?api_key=${TMDB_API_KEY}&with_genres=${targetGenreIds.join(",")}&sort_by=popularity.desc&vote_average.gte=6.0&page=1`,
-          { signal: controller.signal }
-        );
-        const data = await res.json();
-        const pool: MediaItem[] = [];
-
-        for (const item of data.results || []) {
-          const tmdbId = String(item.id);
-          const title = item.title || item.name;
-          if (!title || !item.poster_path) continue;
-          if (
-            isTitleDisliked(tmdbId) ||
-            isTitleDisliked(`movie-${tmdbId}`) ||
-            isTitleBroken(tmdbId) ||
-            isTitleBroken(`movie-${tmdbId}`)
-          )
-            continue;
-
-          pool.push({
-            id: `movie-${tmdbId}`,
-            title,
-            description: item.overview || "",
-            image: `https://image.tmdb.org/t/p/w500${item.poster_path}`,
-            href: `/details?id=${tmdbId}&type=movie`,
-            genre: "SUGGESTED FOR YOU",
-            year: (item.release_date || "").split("-")[0],
-            rating: item.vote_average ? item.vote_average.toFixed(1) : undefined,
-            mediaType: "movie",
-            releaseDate: item.release_date || item.first_air_date,
-          });
-        }
-
-        if (!active) return;
-
-        const watchedIds = new Set([
-          ...historyItems.map((h) => String(h.id).replace(/^(movie|tv)-/, "")),
-          ...savedFavorites.map((f) => String(f.id).replace(/^(movie|tv)-/, "")),
-          ...savedMyList.map((m) => String(m.id).replace(/^(movie|tv)-/, "")),
-        ]);
-
-        const uniqueSuggestions = new Map<string, MediaItem>();
-        for (const candidate of pool) {
-          const cleanId = String(candidate.id).replace(/^(movie|tv)-/, "");
-          if (watchedIds.has(cleanId)) continue;
-          if (!isAllowedForAge((candidate as any).certification, candidate.genre, userAge)) continue;
-          uniqueSuggestions.set(cleanId, candidate);
-        }
-
-        if (!active || controller.signal.aborted) return;
-        setSuggestedItems(Array.from(uniqueSuggestions.values()).slice(0, 15));
-      } catch (e: unknown) {
-        if ((e as { name?: string })?.name === "AbortError" || controller.signal.aborted) return;
-        console.error("Failed to load smart genre suggestions", e);
-      }
-    }
-
-    void fetchSmartSuggestions();
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [activeTab, savedFavorites, savedMyList, historyItems, userAge]);
 
   const myListIdSet = useMemo(
     () => new Set(savedMyList.map((x) => String(x.id).replace(/^(movie|tv)-/i, ""))),
@@ -985,12 +898,9 @@ function Home() {
   }, [items, moodPreset, moodItems, activeTab, savedCatalogItems, userAge, quickFilter, catalogSort]);
 
   const heroSourceList = useMemo(() => {
-    if (activeTab === "My List") {
-      return suggestedItems.length > 0 ? suggestedItems : savedCatalogItems;
-    }
     if (moodPreset !== "none" && moodItems.length > 0) return moodItems;
     return items;
-  }, [activeTab, suggestedItems, savedCatalogItems, moodPreset, moodItems, items]);
+  }, [moodPreset, moodItems, items]);
 
   const heroItems = useMemo(() => {
     const now = Date.now();
@@ -1169,9 +1079,8 @@ function Home() {
   }, [tapClick]);
 
   const handleViewAllInProgress = useCallback(() => {
-    switchToTabPreservingState("My List");
-    setMyListSubTab("in_progress");
-  }, [switchToTabPreservingState]);
+    navigate({ to: "/my-page" as any, search: { section: "in_progress" } as any });
+  }, [navigate]);
 
   const savedPageByTab = useMemo(
     () =>
@@ -1331,58 +1240,7 @@ function Home() {
             </section>
           )}
 
-          {/* MY LIST SUB-TABS */}
-          {activeTab === "My List" && (
-            <section className="flex flex-wrap items-center justify-center gap-2 border-b border-white/10 pb-3 px-2 text-center w-full max-w-4xl mx-auto">
-              <button
-                type="button"
-                onClick={() => setMyListSubTab("all")}
-                className={`rounded-xl px-4 py-2 text-xs font-bold transition border cursor-pointer ${
-                  myListSubTab === "all"
-                    ? themeStyles.btnActive
-                    : `bg-gradient-to-r ${themeStyles.cardGradient} text-slate-200 ${themeStyles.borderGlow} hover:brightness-125`
-                }`}
-              >
-                All Saved ({savedMyList.length + savedFavorites.length + inProgressHistory.length})
-              </button>
 
-              <button
-                type="button"
-                onClick={() => setMyListSubTab("in_progress")}
-                className={`rounded-xl px-4 py-2 text-xs font-bold transition border cursor-pointer ${
-                  myListSubTab === "in_progress"
-                    ? "bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 text-white shadow-lg shadow-cyan-600/30 border-cyan-400/30"
-                    : `bg-gradient-to-r ${themeStyles.cardGradient} text-slate-200 ${themeStyles.borderGlow} hover:brightness-125`
-                }`}
-              >
-                ⏳ In Progress ({inProgressHistory.length})
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMyListSubTab("mylist")}
-                className={`rounded-xl px-4 py-2 text-xs font-bold transition border cursor-pointer ${
-                  myListSubTab === "mylist"
-                    ? themeStyles.btnActive
-                    : `bg-gradient-to-r ${themeStyles.cardGradient} text-slate-200 ${themeStyles.borderGlow} hover:brightness-125`
-                }`}
-              >
-                🔖 Watch Later ({savedMyList.length})
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMyListSubTab("favorites")}
-                className={`rounded-xl px-4 py-2 text-xs font-bold transition border cursor-pointer ${
-                  myListSubTab === "favorites"
-                    ? "bg-gradient-to-r from-amber-500 via-amber-600 to-yellow-600 text-white shadow-lg shadow-amber-600/30 border-amber-400/30"
-                    : `bg-gradient-to-r ${themeStyles.cardGradient} text-slate-200 ${themeStyles.borderGlow} hover:brightness-125`
-                }`}
-              >
-                ⭐ Favorites ({savedFavorites.length})
-              </button>
-            </section>
-          )}
 
           {/* MAIN CATALOG VAULT OR SPORTS ON DEMAND */}
           {activeTab === "Sports On Demand" ? (
@@ -1553,37 +1411,7 @@ function Home() {
 
 
 
-          {/* Suggested For You Shelf on My List */}
-          {activeTab === "My List" && suggestedItems.length > 0 && (
-            <section className="px-1 pt-4 border-t border-white/10 w-full">
-              <div className="mb-3 flex items-center justify-between px-2">
-                <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                  <span>✨ Suggested For You</span>
-                </h3>
-                <span className={`text-xs font-medium ${themeStyles.accentText}`}>
-                  Curated based on your favorites &amp; history genres
-                </span>
-              </div>
-              <div className={gridColsClass}>
-                {suggestedItems.map((item) => {
-                  const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
-                  return (
-                    <MemoizedMediaCard
-                      key={`suggested-${item.id}`}
-                      item={item}
-                      cardSize={cardSize}
-                      appTheme={appTheme}
-                      inMyList={myListIdSet.has(cleanId)}
-                      inFavorites={favIdSet.has(cleanId)}
-                      onQuickToggleList={handleQuickToggleList}
-                      onQuickToggleFav={handleQuickToggleFav}
-                      onQuickPreview={handleOpenQuickPreview}
-                    />
-                  );
-                })}
-              </div>
-            </section>
-          )}
+
 
           {/* Custom Armored Pagination Deck with Custom Button Wrappers & Jump to Page */}
           {activeTab !== "My List" && activeTab !== "Sports On Demand" && totalPages > 1 && (
