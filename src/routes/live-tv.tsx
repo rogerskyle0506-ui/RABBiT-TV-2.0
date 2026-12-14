@@ -93,11 +93,13 @@ import { AppWallpaper } from '@/components/AppWallpaper';
 import { recordWatchHistory } from '@/lib/watch-history';
 import { bgAudio } from '@/lib/background-audio';
 import { LiveSportsArena } from '@/components/LiveSportsArena';
+import { SportsPredictionsHub } from '@/components/SportsPredictionsHub';
 import {
   normalizeSportCategoryId,
   recordSportWatch,
   recordSportsFromTitle,
   type LiveSportCategoryId,
+  type LiveSportMatch,
   type PublicSportsM3uChannel,
 } from '@/lib/sports-hub';
 
@@ -732,8 +734,15 @@ export const Route = createFileRoute('/live-tv')({
   component: LiveTvComponent,
   validateSearch: (
     search: Record<string, unknown>
-  ): { view?: 'channels' | 'sports'; sport?: string; matchId?: string } => ({
-    view: search.view === 'sports' ? 'sports' : search.view === 'channels' ? 'channels' : undefined,
+  ): { view?: 'channels' | 'sports' | 'predictions'; sport?: string; matchId?: string } => ({
+    view:
+      search.view === 'sports'
+        ? 'sports'
+        : search.view === 'predictions'
+          ? 'predictions'
+          : search.view === 'channels'
+            ? 'channels'
+            : undefined,
     sport: typeof search.sport === 'string' ? search.sport : undefined,
     matchId: typeof search.matchId === 'string' ? search.matchId : undefined,
   }),
@@ -2599,19 +2608,41 @@ const LiveLanguageDropdown = memo(function LiveLanguageDropdown({
 function LiveTvComponent() {
   const navigate = useNavigate();
   const routeSearch = Route.useSearch();
-  const [activeMode, setActiveMode] = useState<'channels' | 'sports'>(() =>
-    routeSearch.view === 'sports' ? 'sports' : 'channels'
+  const [activeMode, setActiveMode] = useState<'channels' | 'sports' | 'predictions'>(() =>
+    routeSearch.view === 'sports'
+      ? 'sports'
+      : routeSearch.view === 'predictions'
+        ? 'predictions'
+        : 'channels'
+  );
+  const [arenaJumpMatchId, setArenaJumpMatchId] = useState<string | undefined>(
+    () => routeSearch.matchId
+  );
+  const [arenaJumpSport, setArenaJumpSport] = useState<LiveSportCategoryId>(() =>
+    normalizeSportCategoryId(routeSearch.sport)
   );
   const initialSport: LiveSportCategoryId = useMemo(
-    () => normalizeSportCategoryId(routeSearch.sport),
-    [routeSearch.sport]
+    () => arenaJumpSport || normalizeSportCategoryId(routeSearch.sport),
+    [arenaJumpSport, routeSearch.sport]
   );
 
   useEffect(() => {
-    if (routeSearch.view === 'sports' || routeSearch.view === 'channels') {
+    if (
+      routeSearch.view === 'sports' ||
+      routeSearch.view === 'channels' ||
+      routeSearch.view === 'predictions'
+    ) {
       setActiveMode(routeSearch.view);
     }
-  }, [routeSearch.view]);
+    if (routeSearch.matchId) setArenaJumpMatchId(routeSearch.matchId);
+    if (routeSearch.sport) setArenaJumpSport(normalizeSportCategoryId(routeSearch.sport));
+  }, [routeSearch.view, routeSearch.matchId, routeSearch.sport]);
+
+  const handleOpenPredictedMatchInArena = useCallback((match: LiveSportMatch) => {
+    setArenaJumpSport(normalizeSportCategoryId(match.category));
+    setArenaJumpMatchId(match.id);
+    setActiveMode('sports');
+  }, []);
 
   const handlePlayPublicSportM3u8 = useCallback(
     (ch: PublicSportsM3uChannel) => {
@@ -3748,12 +3779,12 @@ function LiveTvComponent() {
             </div>
           </div>
 
-          {/* Primary Mode Switcher: Live TV Channels vs. Multi-Mirror Live Sports Games */}
-          <div className="relative z-10 grid grid-cols-2 gap-2.5">
+          {/* Primary 3-Tab Mode Switcher: Live TV Channels | Live Sports | 10-Sim Game Predictions */}
+          <div className="relative z-10 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <button
               type="button"
               onClick={() => setActiveMode('channels')}
-              className="rabtv-ltv-btn py-3 px-5 sm:px-6 rounded-2xl text-[11px] sm:text-xs font-black leading-snug text-white cursor-pointer flex items-center justify-center text-center"
+              className="rabtv-ltv-btn py-3 px-4 sm:px-5 rounded-2xl text-xs font-black leading-snug text-white cursor-pointer flex items-center justify-center text-center"
             >
               <span
                 className="rabtv-ltv-btn-bg"
@@ -3771,7 +3802,7 @@ function LiveTvComponent() {
             <button
               type="button"
               onClick={() => setActiveMode('sports')}
-              className="rabtv-ltv-btn py-3 px-5 sm:px-6 rounded-2xl text-[11px] sm:text-xs font-black leading-snug text-white cursor-pointer flex items-center justify-center text-center"
+              className="rabtv-ltv-btn py-3 px-4 sm:px-5 rounded-2xl text-xs font-black leading-snug text-white cursor-pointer flex items-center justify-center text-center"
             >
               <span
                 className="rabtv-ltv-btn-bg"
@@ -3783,7 +3814,25 @@ function LiveTvComponent() {
               />
               <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
               <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-                🏆 Live Sports Games (NBA • NHL • NFL+)
+                🏆 Live Sports (NBA • NHL • NFL+)
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveMode('predictions')}
+              className="rabtv-ltv-btn py-3 px-4 sm:px-5 rounded-2xl text-xs font-black leading-snug text-white cursor-pointer flex items-center justify-center text-center"
+            >
+              <span
+                className="rabtv-ltv-btn-bg"
+                aria-hidden="true"
+                style={{
+                  backgroundImage: `url(${activeMode === 'predictions' ? IMG_PILL_ACTIVE : IMG_PILL_INACTIVE})`,
+                  opacity: activeMode === 'predictions' ? 0.98 : 0.86,
+                }}
+              />
+              <span className="rabtv-ltv-btn-scrim" aria-hidden="true" />
+              <span className="relative z-10 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                🎲 Game Predictions (10-Sim)
               </span>
             </button>
           </div>
@@ -4035,11 +4084,17 @@ function LiveTvComponent() {
 
       {/* Main Content Wrapper */}
       <div className="max-w-7xl mx-auto box-border relative z-10 space-y-6 sm:space-y-7">
-        {activeMode === 'sports' ? (
+        {activeMode === 'predictions' ? (
+          <SportsPredictionsHub
+            appTheme={appTheme}
+            initialSport={initialSport}
+            onOpenMatchInArena={handleOpenPredictedMatchInArena}
+          />
+        ) : activeMode === 'sports' ? (
           <LiveSportsArena
             appTheme={appTheme}
             initialSport={initialSport}
-            autoOpenMatchId={routeSearch.matchId}
+            autoOpenMatchId={arenaJumpMatchId}
             onPlayM3u8Channel={handlePlayPublicSportM3u8}
           />
         ) : (
