@@ -430,15 +430,17 @@ function RootComponent() {
       });
     };
 
-    // Always do a fresh non-blocking Gist check on boot so banner/flag changes appear immediately
-    syncRemote(true);
+    // Respect 5-minute Gist cache on boot & tab resume to conserve GitHub API quota
+    let lastResumeSyncAt = Date.now();
+    syncRemote(false);
     const onStoreUpdate = () => {
       setMotdDismissed(false);
       applyRemote(getCachedBrandingConfig());
     };
     const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        syncRemote(true);
+      if (document.visibilityState === "visible" && Date.now() - lastResumeSyncAt > 5 * 60_000) {
+        lastResumeSyncAt = Date.now();
+        syncRemote(false);
       }
     };
     window.addEventListener(ADMIN_STORE_UPDATED_EVENT, onStoreUpdate);
@@ -832,21 +834,14 @@ function RootComponent() {
     };
   }, []);
 
-  // Couch Corner Clock updater (pauses when hidden to save CPU/battery, refreshes immediately on resume)
+  // Couch Corner Clock updater (runs only when user turns it on)
   useEffect(() => {
     if (!showCornerClock || typeof window === "undefined") return;
-    const refreshClock = () => {
-      if (!document.hidden) {
-        setCornerClockText(formatAppTime(new Date(), getClockFormat()));
-      }
-    };
-    setCornerClockText(formatAppTime(new Date(), getClockFormat()));
+    const refreshClock = () =>
+      setCornerClockText(formatAppTime(new Date(), getClockFormat()));
+    refreshClock();
     const interval = window.setInterval(refreshClock, 15000);
-    document.addEventListener("visibilitychange", refreshClock);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", refreshClock);
-    };
+    return () => window.clearInterval(interval);
   }, [showCornerClock]);
 
   // Active Couch Sleep Timer Engine (Native APK only — OS handles sleep on Web)
@@ -1133,7 +1128,8 @@ function RootComponent() {
     const checkUnreadDms = async () => {
       if (cancelled || !isUserChatAllowed()) return;
       try {
-        const res = await fetchUserChatNetwork({ force: false, maxAgeMs: 24_000 });
+        if (document.hidden) return;
+        const res = await fetchUserChatNetwork({ force: false, maxAgeMs: 90_000 });
         if (cancelled || !res.ok) return;
         const count = countUnreadUserMessages(res.doc);
         const friendReqs = countIncomingFriendRequests(res.doc);
@@ -1152,7 +1148,7 @@ function RootComponent() {
     };
 
     const boot = window.setTimeout(() => void checkUnreadDms(), 5500);
-    const interval = window.setInterval(() => void checkUnreadDms(), 32_000);
+    const interval = window.setInterval(() => void checkUnreadDms(), 120_000);
     const onUpdated = () => void checkUnreadDms();
     window.addEventListener(USER_CHAT_UPDATED_EVENT, onUpdated);
 
@@ -1188,7 +1184,8 @@ function RootComponent() {
     const checkReplies = async () => {
       if (cancelled) return;
       try {
-        const all = await fetchActivationThreads({ force: false, maxAgeMs: 12000 });
+        if (document.hidden) return;
+        const all = await fetchActivationThreads({ force: false, maxAgeMs: 60_000 });
         if (cancelled) return;
         const mine = findMyActivationThread(all, deviceId);
         const latestAdmin = mine ? getLatestAdminMessage(mine) : null;
@@ -1215,7 +1212,7 @@ function RootComponent() {
     };
 
     const bootTimer = window.setTimeout(() => void checkReplies(), 4000);
-    const interval = window.setInterval(() => void checkReplies(), 20000);
+    const interval = window.setInterval(() => void checkReplies(), 90_000);
     return () => {
       cancelled = true;
       window.clearTimeout(bootTimer);
@@ -1230,9 +1227,9 @@ function RootComponent() {
     const timer = window.setTimeout(async () => {
       try {
         const [threads, trlRep, repList] = await Promise.all([
-          fetchActivationThreads({ force: true }).catch(() => []),
-          fetchTrialMonitorReport(true).catch(() => null),
-          fetchChatReportsForAdmin(true).catch(() => []),
+          fetchActivationThreads({ force: false, maxAgeMs: 60_000 }).catch(() => []),
+          fetchTrialMonitorReport(false).catch(() => null),
+          fetchChatReportsForAdmin(false).catch(() => []),
         ]);
         if (cancelled) return;
         const unreadChats = threads.filter((t) => !t.closed && t.unreadByAdmin).length;
@@ -1254,7 +1251,7 @@ function RootComponent() {
       if (cancelled) return;
       try {
         const [threads, repList] = await Promise.all([
-          fetchActivationThreads({ force: false, maxAgeMs: 22000 }).catch(() => []),
+          fetchActivationThreads({ force: false, maxAgeMs: 60_000 }).catch(() => []),
           fetchChatReportsForAdmin(false).catch(() => []),
         ]);
         if (cancelled) return;
@@ -1309,8 +1306,8 @@ function RootComponent() {
     };
 
     const adminPollInterval = window.setInterval(
-      () => void pollAdminBackgroundAlerts(),
-      30000
+      () => { if (!document.hidden) void pollAdminBackgroundAlerts(); },
+      90_000
     );
 
     return () => {
