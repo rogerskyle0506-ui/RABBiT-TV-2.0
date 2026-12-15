@@ -29,11 +29,12 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
   const [manualNonce, setManualNonce] = useState<number>(0);
   const [rerunToast, setRerunToast] = useState<string | null>(null);
 
+  const latestPlay = liveDetail?.plays?.[liveDetail.plays.length - 1];
   const liveScoreKey = `${liveDetail?.state || match.state}:${
     liveDetail?.awayTeam?.score ?? match.awayTeam?.score ?? "0"
   }-${liveDetail?.homeTeam?.score ?? match.homeTeam?.score ?? "0"}:${
     liveDetail?.statusText || match.statusText || ""
-  }:${liveDetail?.plays?.length || 0}`;
+  }:${liveDetail?.plays?.length || 0}:${latestPlay?.id || ""}`;
 
   useEffect(() => {
     let active = true;
@@ -41,7 +42,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
     const isManualRerun = manualNonce > 0;
     setLoading(true);
     if (isManualRerun) {
-      setRerunToast("🎲 Running 10 fresh game simulations…");
+      setRerunToast("🎲 Running 3,500 fresh game simulations…");
     }
 
     const minSpinDelay = isManualRerun
@@ -64,7 +65,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
         if (isManualRerun) {
           const ts = formatAppTime(Date.now(), getClockFormat());
           setRerunToast(
-            `✓ Fresh 10-Sim Batch #${manualNonce + 1} complete at ${ts} (${res.awayAbbr} ${res.projectedAwayScore} – ${res.homeAbbr} ${res.projectedHomeScore})`
+            `✓ Fresh 3,500-Sim Batch #${manualNonce + 1} complete at ${ts} (${res.awayAbbr} ${res.projectedAwayScore} – ${res.homeAbbr} ${res.projectedHomeScore})`
           );
         }
       })
@@ -128,7 +129,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             <span
               className={`text-[11px] font-black uppercase tracking-wider ${accentText}`}
             >
-              🎲 10-Sim Projection &amp; Probability
+              🎲 3,500-Sim Projection &amp; Probability
             </span>
             {bundle && (
               <span
@@ -149,7 +150,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             )}
           </div>
           <p className="text-[11px] text-zinc-400 leading-snug">
-            Separated from live scoreboard truth above — statistical model averaged across 10 simulated games.
+            Separated from live scoreboard truth above — averaged across 3,500 Monte Carlo simulations (updates automatically on scores &amp; major plays).
           </p>
         </div>
 
@@ -160,7 +161,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
           className="self-start sm:self-center shrink-0 rounded-xl border border-white/25 bg-white/12 hover:bg-white/22 px-3.5 py-2 text-xs font-black text-white cursor-pointer disabled:opacity-60 transition inline-flex items-center gap-1.5"
         >
           <span className={loading ? "inline-block animate-spin" : ""}>↻</span>
-          <span>{loading ? "Simulating 10x…" : "Re-Run 10 Sims"}</span>
+          <span>{loading ? "Simulating 3,500x…" : "Re-Run 3,500 Sims"}</span>
         </button>
       </div>
 
@@ -181,7 +182,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
       {loading && !bundle ? (
         <div className="rabtv-sim-card p-6 text-center space-y-2 animate-pulse">
           <p className={`text-xs font-black uppercase tracking-wider ${accentText}`}>
-            Running 10 Mathematical Game Simulations…
+            Running 3,500 Mathematical Game Simulations…
           </p>
           <p className="text-xs text-zinc-400 leading-relaxed">
             Checking season efficiency, home/away splits, rest days, rosters, injury reports &amp; team news morale
@@ -208,7 +209,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
 
                 <div className="min-w-0 text-center space-y-0.5">
                   <span className="block text-[10px] font-black uppercase tracking-wider text-zinc-400">
-                    10-Sim Avg
+                    3,500-Sim Avg
                   </span>
                   <span className="block text-lg sm:text-2xl font-black text-white tabular-nums leading-tight">
                     {bundle.projectedAwayScore} – {bundle.projectedHomeScore}
@@ -228,10 +229,20 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                 </div>
               </div>
 
-              <div className="flex items-center justify-center">
+              <div className="flex items-center justify-center flex-wrap gap-1.5">
                 <span className="inline-block rounded-full border border-white/15 bg-white/8 px-3 py-0.5 text-[10px] font-extrabold text-zinc-200 whitespace-nowrap">
                   {bundle.confidenceLabel} • Avg Total {bundle.projectedTotalPoints}
                 </span>
+                {bundle.marketContext.weather && (
+                  <span className="inline-block rounded-full border border-cyan-400/35 bg-cyan-950/50 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 whitespace-nowrap">
+                    🌦️ {bundle.marketContext.weather.displayLabel}
+                  </span>
+                )}
+                {bundle.accuracyLedger.gradedGames > 0 && (
+                  <span className="inline-block rounded-full border border-emerald-400/35 bg-emerald-950/50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 whitespace-nowrap">
+                    ✓ Model Track Record: {bundle.accuracyLedger.hitRatePct}% ({bundle.accuracyLedger.winnerHits}/{bundle.accuracyLedger.gradedGames})
+                  </span>
+                )}
               </div>
             </div>
 
@@ -322,7 +333,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                 { id: "breakdown", label: "📊 Breakdown" },
                 { id: "scorers", label: `🎯 Lineup & Scorers` },
                 { id: "health", label: `🩺 Health (${bundle.injuries.length})` },
-                { id: "runs", label: "🎲 All 10 Runs" },
+                { id: "runs", label: "🎲 10 Sample Runs" },
               ] as Array<{ id: SimSubTab; label: string }>
             ).map((tab) => (
               <button
@@ -701,7 +712,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             <div className="rabtv-sim-card p-4 space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
-                  🎲 All 10 Individual Game Simulations
+                  🎲 10 Sample Runs (Out of 3,500 Simulated)
                 </h4>
                 <span className="text-[11px] text-zinc-400">
                   Averaged into {bundle.awayAbbr} {bundle.projectedAwayScore} –{" "}
