@@ -737,7 +737,7 @@ export async function saveMyMemberPublicProfile(
     const ok = await patchGistFilesSerialized(
       {
         [MEMBER_PROFILES_FILE]: {
-          content: JSON.stringify(doc, null, 2),
+          content: JSON.stringify(doc),
         },
       },
       { bucket: "community" }
@@ -1351,7 +1351,7 @@ export async function createPendingMessageRequest(params: {
 
     const ok = await patchGistFilesSerialized(
       {
-        [CHAT_HANDSHAKES_FILE]: { content: JSON.stringify(doc, null, 2) },
+        [CHAT_HANDSHAKES_FILE]: { content: JSON.stringify(doc) },
       },
       { bucket: "community" }
     );
@@ -1387,7 +1387,7 @@ export async function respondToMessageRequest(
 
     const ok = await patchGistFilesSerialized(
       {
-        [CHAT_HANDSHAKES_FILE]: { content: JSON.stringify(doc, null, 2) },
+        [CHAT_HANDSHAKES_FILE]: { content: JSON.stringify(doc) },
       },
       { bucket: "community" }
     );
