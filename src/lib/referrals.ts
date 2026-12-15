@@ -1532,7 +1532,7 @@ async function saveReferralAndAuditAtomically(
 
   const files: Record<string, { content: string }> = {
     [PRIMARY_GIST_FILE]: {
-      content: JSON.stringify(nextData, null, 2),
+      content: JSON.stringify(nextData),
     },
   };
 
@@ -1543,7 +1543,7 @@ async function saveReferralAndAuditAtomically(
       updatedAt: Date.now(),
     };
     files[AUDIT_GIST_FILE] = {
-      content: JSON.stringify(nextLedger, null, 2),
+      content: JSON.stringify(nextLedger),
     };
   }
 
