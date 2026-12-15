@@ -26,6 +26,10 @@
 
 import { getHardwareLimits, purgeOldTmdbCaches } from "@/lib/settings";
 import type { LiveSportCategoryId, LiveSportMatch } from "@/lib/sports-hub";
+import {
+  runTrackedGameMiniProbability,
+  gradeCompletedGameInLedger,
+} from "@/lib/sports-simulator";
 
 export const SPORTS_TRACKER_UPDATED_EVENT = "rabtv_sports_tracker_updated";
 export const SPORTS_TRACKER_ALERT_EVENT = "rabtv_sports_tracker_alert";
@@ -154,6 +158,8 @@ export interface SportsAlertNotification {
   timeRemainingLabel: string;
   scorerHeadline: string;
   playDetail: string;
+  /** Clean 3,500-sim mini note showing ONLY the tracked team's win/lose % */
+  trackedMiniNote?: string;
   winProb: WinProbabilityResult;
   durationMs: number;
   flashColor: FlashColorId;
@@ -941,6 +947,7 @@ interface EventSnapshot {
   awayScore: number;
   homeScore: number;
   lastPlayId: string;
+  lastHomeWinPct: number;
   lastAlertAt: number;
 }
 
@@ -1062,6 +1069,13 @@ export function triggerTestSportsAlert(): void {
     homeRecord: "48-49",
   });
 
+  const demoMiniNote = `🎲 Toronto Blue Jays: ${winProb.awayPct}% Win • ${winProb.homePct}% Lose`;
+  const upgradedWinProb: WinProbabilityResult = {
+    ...winProb,
+    sourceLabel: "3,500-Sim Model",
+    factorsSummary: demoMiniNote,
+  };
+
   emitSportsAlert({
     id: `test-${Date.now()}`,
     createdAt: Date.now(),
@@ -1081,8 +1095,9 @@ export function triggerTestSportsAlert(): void {
     timeRemainingLabel: "Top 7th • 2.5 inn left",
     scorerHeadline: "🚨 HOME RUN — Vladimir Guerrero Jr.!",
     playDetail:
-      "Vladimir Guerrero Jr. blasts a 2-run home run to deep left-center field (428 ft). Blue Jays extend lead to 6–1!",
-    winProb,
+      `Vladimir Guerrero Jr. blasts a 2-run home run to deep left-center field (428 ft). ${demoMiniNote}`,
+    trackedMiniNote: demoMiniNote,
+    winProb: upgradedWinProb,
     durationMs: settings.toastDurationSec * 1000,
     flashColor: settings.flashColor,
     playBuzzer: settings.buzzerEnabled,
@@ -1192,6 +1207,7 @@ export async function pollTrackedSportsOnce(): Promise<{ hasLiveTracked: boolean
               awayScore,
               homeScore,
               lastPlayId: "",
+              lastHomeWinPct: 50,
               lastAlertAt: 0,
             });
             continue;
@@ -1202,16 +1218,16 @@ export async function pollTrackedSportsOnce(): Promise<{ hasLiveTracked: boolean
             (awayScore !== prev.awayScore || homeScore !== prev.homeScore);
           const justStarted = prev.state === "upcoming" && state === "live";
           const justFinished = prev.state === "live" && state === "final";
-          const checkShots =
+          const checkMajorLiveDetail =
             state === "live" &&
-            settings.triggerLevel === "scores_and_shots" &&
-            Date.now() - prev.lastAlertAt > 45_000;
+            Date.now() - prev.lastAlertAt >
+              (settings.triggerLevel === "scores_and_shots" ? 45_000 : 75_000);
 
-          if (!scoreChanged && !justStarted && !justFinished && !checkShots) {
+          if (!scoreChanged && !justStarted && !justFinished && !checkMajorLiveDetail) {
             continue;
           }
 
-          // Fetch deep summary for scorer, shot/play detail, season predictor, live WP & boxscore!
+          // Fetch deep summary for scorer, major play detail, injury/penalty updates & live WP!
           const sumUrl = `https://site.api.espn.com/apis/site/v2/sports/${espnSport}/${espnLeague}/summary?event=${encodeURIComponent(
             eventId
           )}`;
@@ -1221,7 +1237,12 @@ export async function pollTrackedSportsOnce(): Promise<{ hasLiveTracked: boolean
             scoreChanged || justFinished
           );
 
-          // Avoid duplicate alerts for the exact same shot playId
+          // Detect major probability-shifting details (penalties/power plays, ejections, turnovers, red cards, injuries)
+          const isMajorPlay =
+            /\b(penalty|power play|ejection|red card|turnover|interception|fumble|injury|injured|flagrant|foul out|empty net)\b/i.test(
+              `${playInfo.headline} ${playInfo.detail}`
+            );
+
           if (
             !scoreChanged &&
             !justStarted &&
@@ -1239,24 +1260,133 @@ export async function pollTrackedSportsOnce(): Promise<{ hasLiveTracked: boolean
             statusText
           );
 
-          const winProb = computeAdvancedWinProbability({
-            category: matchedEntry.category,
-            state,
-            period,
-            clock,
-            statusText,
-            awayName,
-            homeName,
-            awayScore,
-            homeScore,
-            awayRecord,
-            homeRecord,
-            awayTeamId: awayId,
-            homeTeamId: homeId,
-            summaryJson: summary,
-          });
+          const awayAbbrStr = String(
+            awayRaw.team?.abbreviation || awayName.slice(0, 3)
+          ).toUpperCase();
+          const homeAbbrStr = String(
+            homeRaw.team?.abbreviation || homeName.slice(0, 3)
+          ).toUpperCase();
+
+          // Identify which side is the user's tracked team (e.g. Maple Leafs!)
+          let trackedTeamSide: "away" | "home" | "auto" = "auto";
+          if (matchedEntry.kind === "team") {
+            const trNameLow = (matchedEntry.teamName || "").toLowerCase();
+            if (
+              (matchedEntry.teamId && matchedEntry.teamId === awayId) ||
+              (trNameLow && awayName.toLowerCase().includes(trNameLow))
+            ) {
+              trackedTeamSide = "away";
+            } else if (
+              (matchedEntry.teamId && matchedEntry.teamId === homeId) ||
+              (trNameLow && homeName.toLowerCase().includes(trNameLow))
+            ) {
+              trackedTeamSide = "home";
+            }
+          }
 
           const leagueMeta = TRACKER_LEAGUES.find((l) => l.espnLeague === espnLeague);
+
+          // Grade completed games automatically in our self-checking calibration ledger
+          if (justFinished) {
+            gradeCompletedGameInLedger({
+              eventId,
+              actualAwayScore: awayScore,
+              actualHomeScore: homeScore,
+            });
+          }
+
+          // Run our 3,500-simulation engine for live win probability + tracked-team mini note!
+          let winProb: WinProbabilityResult;
+          let trackedMiniNote = "";
+
+          try {
+            const mini = await runTrackedGameMiniProbability({
+              category: matchedEntry.category,
+              espnSport,
+              espnLeague,
+              espnEventId: eventId,
+              leagueLabel: leagueMeta?.label || matchedEntry.leagueLabel,
+              state,
+              statusText,
+              awayId,
+              awayName,
+              awayAbbr: awayAbbrStr,
+              awayScore,
+              awayRecord,
+              homeId,
+              homeName,
+              homeAbbr: homeAbbrStr,
+              homeScore,
+              homeRecord,
+              trackedTeamSide,
+              summaryJson: summary,
+            });
+
+            // If user only wants score/major alerts (not minor shots), skip unless score/start/final/major play OR >=4% WP swing!
+            const wpSwing = Math.abs(mini.homeWinPct - prev.lastHomeWinPct);
+            if (
+              !scoreChanged &&
+              !justStarted &&
+              !justFinished &&
+              settings.triggerLevel === "scores" &&
+              !isMajorPlay &&
+              wpSwing < 4
+            ) {
+              continue;
+            }
+
+            trackedMiniNote = mini.miniNote;
+            const favSide: "away" | "home" | "even" =
+              Math.abs(mini.homeWinPct - mini.awayWinPct) <= 2
+                ? "even"
+                : mini.homeWinPct > mini.awayWinPct
+                  ? "home"
+                  : "away";
+            winProb = {
+              awayPct: mini.awayWinPct,
+              homePct: mini.homeWinPct,
+              tiePct: mini.tiePct,
+              favoriteSide: favSide,
+              favoriteName:
+                favSide === "home" ? homeName : favSide === "away" ? awayName : "Toss-Up",
+              favoritePct: Math.max(mini.awayWinPct, mini.homeWinPct),
+              sourceLabel: "3,500-Sim Model",
+              factorsSummary: trackedMiniNote,
+            };
+          } catch {
+            // Safe fallback to fast Gaussian model if anything fails
+            winProb = computeAdvancedWinProbability({
+              category: matchedEntry.category,
+              state,
+              period,
+              clock,
+              statusText,
+              awayName,
+              homeName,
+              awayScore,
+              homeScore,
+              awayRecord,
+              homeRecord,
+              awayTeamId: awayId,
+              homeTeamId: homeId,
+              summaryJson: summary,
+            });
+            const tName =
+              trackedTeamSide === "away"
+                ? awayName
+                : trackedTeamSide === "home"
+                  ? homeName
+                  : winProb.favoriteName;
+            const tWin =
+              trackedTeamSide === "away"
+                ? winProb.awayPct
+                : trackedTeamSide === "home"
+                  ? winProb.homePct
+                  : winProb.favoritePct;
+            trackedMiniNote = `🎲 ${tName}: ${tWin}% Win • ${Math.max(0, 100 - tWin - winProb.tiePct)}% Lose`;
+            winProb = { ...winProb, factorsSummary: trackedMiniNote };
+          }
+
           const alertKind: SportsAlertNotification["kind"] = justFinished
             ? "final"
             : justStarted
@@ -1271,17 +1401,23 @@ export async function pollTrackedSportsOnce(): Promise<{ hasLiveTracked: boolean
               ? `🟢 GAME LIVE NOW — ${awayName} @ ${homeName}`
               : playInfo.headline;
 
-          const playDetail = justFinished
+          const baseDetail = justFinished
             ? `Final: ${awayName} ${awayScore}, ${homeName} ${homeScore}.`
             : justStarted
-              ? `Game just got underway (${timeLabel}). Live updates & win probability active!`
+              ? `Game just got underway (${timeLabel}).`
               : playInfo.detail;
+
+          const playDetail =
+            !justFinished && trackedMiniNote
+              ? `${baseDetail} • ${trackedMiniNote}`
+              : baseDetail;
 
           eventSnapshots.set(snapKey, {
             state,
             awayScore,
             homeScore,
             lastPlayId: playInfo.playId,
+            lastHomeWinPct: winProb.homePct,
             lastAlertAt: Date.now(),
           });
 
@@ -1295,18 +1431,19 @@ export async function pollTrackedSportsOnce(): Promise<{ hasLiveTracked: boolean
             matchId: `espn-${espnLeague}-${eventId}`,
             espnEventId: eventId,
             awayName,
-            awayAbbr: String(awayRaw.team?.abbreviation || awayName.slice(0, 3)).toUpperCase(),
+            awayAbbr: awayAbbrStr,
             awayBadgeUrl: awayRaw.team?.logo || undefined,
             awayScore: String(awayScore),
             awayRecord,
             homeName,
-            homeAbbr: String(homeRaw.team?.abbreviation || homeName.slice(0, 3)).toUpperCase(),
+            homeAbbr: homeAbbrStr,
             homeBadgeUrl: homeRaw.team?.logo || undefined,
             homeScore: String(homeScore),
             homeRecord,
             timeRemainingLabel: timeLabel,
             scorerHeadline: headline,
             playDetail,
+            trackedMiniNote: !justFinished ? trackedMiniNote : undefined,
             winProb,
             durationMs: settings.toastDurationSec * 1000,
             flashColor: settings.flashColor,
