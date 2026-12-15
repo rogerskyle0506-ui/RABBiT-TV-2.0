@@ -32,6 +32,7 @@ import {
   patchGistFilesSerialized,
   runSerializedGistTransaction,
   generateSecureId,
+  getLastGistWriteError,
 } from "@/lib/gist-client";
 import { bgAudio } from "@/lib/background-audio";
 import { getDefaultHeartbeatStationUrl } from "@/components/sidebar";
@@ -50,11 +51,8 @@ import {
 } from "@/lib/onboarding-taste";
 
 // ——— Private GitHub Gist Key Verification, Trial Registry & Admin Alerts ———
-const GIST_ID = ((import.meta as any).env?.VITE_GIST_ID as string) || "";
-const GITHUB_TOKEN = ((import.meta as any).env?.VITE_GH_PAT as string) || "";
 const ADMIN_PASSCODE_ENV =
   ((import.meta as any).env?.VITE_ADMIN_CODE as string) || "";
-const GIST_API_URL = GIST_ID ? `https://api.github.com/gists/${GIST_ID}` : "";
 
 const ADMIN_NAME = "Rabbit";
 const ADMIN_BIRTH_YEAR = 1988;
@@ -807,7 +805,7 @@ async function verifyAndClaimHardenedTrialInternal(
     const nextRegistry = [entry, ...registry].slice(0, 1500);
     const saved = await patchGistFilesSerialized({
       "trial_devices.json": {
-        content: JSON.stringify(nextRegistry, null, 2),
+        content: JSON.stringify(nextRegistry),
       },
     });
 
@@ -849,13 +847,14 @@ async function verifyUnlockCodeWithGitHub(
   if (!cleanKey) {
     return { valid: false, errorMsg: "⚠️ Please enter an unlock code." };
   }
-  if (!GIST_ID || !GITHUB_TOKEN || !GIST_API_URL) {
+  if (!isGistConfigured()) {
     return {
       valid: false,
       errorMsg: "⚠️ Verification service unavailable. Check connection.",
     };
   }
 
+  return runSerializedGistTransaction(async () => {
   try {
     const bundle = await fetchGistBundle();
     if (!bundle.ok || !bundle.files) {
@@ -958,15 +957,17 @@ async function verifyUnlockCodeWithGitHub(
 
     const patchOk = await patchGistFiles({
       "keys.json": {
-        content: JSON.stringify(keysList, null, 2),
+        content: JSON.stringify(keysList),
       },
     });
 
     if (!patchOk) {
+      const detail = getLastGistWriteError();
       return {
         valid: false,
-        errorMsg:
-          "⚠️ Could not finalize key redemption on server. Please try again with a stable connection.",
+        errorMsg: detail
+          ? `⚠️ Could not finalize key redemption (${detail}).`
+          : "⚠️ Could not finalize key redemption on server. Please try again with a stable connection.",
       };
     }
 
@@ -978,6 +979,7 @@ async function verifyUnlockCodeWithGitHub(
       errorMsg: "⚠️ Network error while verifying key. Please try again.",
     };
   }
+  });
 }
 
 // ——— 2-Way Activation Chat Storage Helpers (ETag-Cached & Serialized via gist-client) ———
@@ -1155,7 +1157,7 @@ async function sendUserActivationChatMessage(
 
       const saved = await patchGistFilesSerialized({
         "activation_requests.json": {
-          content: JSON.stringify(nextList, null, 2),
+          content: JSON.stringify(nextList),
         },
       });
 
@@ -1243,7 +1245,7 @@ async function sendAdminActivationReply(params: {
           createdAt: nowIso,
         });
         filesToPatch["keys.json"] = {
-          content: JSON.stringify(keysList, null, 2),
+          content: JSON.stringify(keysList),
         };
       }
 
@@ -1281,7 +1283,7 @@ async function sendAdminActivationReply(params: {
       ].slice(0, MAX_CHAT_THREADS);
 
       filesToPatch["activation_requests.json"] = {
-        content: JSON.stringify(nextList, null, 2),
+        content: JSON.stringify(nextList),
       };
 
       const saved = await patchGistFilesSerialized(filesToPatch);
@@ -1308,7 +1310,7 @@ async function closeAdminActivationThread(threadId: string): Promise<boolean> {
       );
       return await patchGistFilesSerialized({
         "activation_requests.json": {
-          content: JSON.stringify(updated, null, 2),
+          content: JSON.stringify(updated),
         },
       });
     } catch {
