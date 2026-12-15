@@ -2,6 +2,14 @@
 import React, { useEffect, useState, useMemo, useCallback } from "react";
 import { getHardwareLimits } from "@/lib/settings";
 import {
+  isGistConfigured,
+  readGistJsonFile,
+  patchGistFilesSerialized,
+  runSerializedGistTransaction,
+  generateSecureId,
+  getLastGistWriteError,
+} from "@/lib/gist-client";
+import {
   fetchBugSystemData,
   updateBugReportStatus,
   banUserFromReport,
@@ -34,9 +42,7 @@ const IMG_ABI_TAB_ACTIVE =
 const IMG_ABI_TAB_IDLE =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-legal-tab-idle.jpg";
 
-const GIST_ID = ((import.meta as any).env?.VITE_GIST_ID as string) || "";
-const GITHUB_TOKEN = ((import.meta as any).env?.VITE_GH_PAT as string) || "";
-const GIST_API_URL = GIST_ID ? `https://api.github.com/gists/${GIST_ID}` : "";
+
 
 export function AdminBugInbox({ isOpen = true, onClose }: AdminBugInboxProps) {
   const [reports, setReports] = useState<BugReport[]>([]);
@@ -259,67 +265,34 @@ export function AdminBugInbox({ isOpen = true, onClose }: AdminBugInboxProps) {
     const cleanReply = replyMessage.trim();
     if (!cleanReply) return;
 
-    if (!GIST_ID || !GITHUB_TOKEN || !GIST_API_URL) {
+    if (!isGistConfigured()) {
       showTempFeedback("⚠️ Gist credentials missing for toast reply.", true);
       return;
     }
 
     setBusyActionId(report.id);
     try {
-      const getRes = await fetch(GIST_API_URL, {
-        headers: {
-          Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "RabbitTV-App",
-        },
-        cache: "no-store",
+      const saved = await runSerializedGistTransaction(async () => {
+        const existing = await readGistJsonFile<any[]>("notifications.json", [], {
+          force: true,
+        });
+        const notifsList = Array.isArray(existing) ? [...existing] : [];
+        notifsList.push({
+          target: report.name.trim(),
+          message: `🛠️ [Admin Reply to "${report.message.slice(
+            0,
+            22
+          )}..."]: ${cleanReply}`,
+          severity: "info",
+          timestamp: Date.now(),
+          id: generateSecureId("ntf", 4),
+        });
+        return patchGistFilesSerialized({
+          "notifications.json": { content: JSON.stringify(notifsList) },
+        });
       });
 
-      let notifsList: any[] = [];
-      if (getRes.ok) {
-        const gistData = await getRes.json();
-        const rawNotifs = gistData.files?.["notifications.json"]?.content;
-        if (rawNotifs) {
-          try {
-            const parsed = JSON.parse(rawNotifs);
-            if (Array.isArray(parsed)) notifsList = parsed;
-          } catch {
-            notifsList = [];
-          }
-        }
-      }
-
-      const newToast = {
-        target: report.name.trim(),
-        message: `🛠️ [Admin Reply to "${report.message.slice(
-          0,
-          22
-        )}..."]: ${cleanReply}`,
-        severity: "info",
-        timestamp: Date.now(),
-        id: Math.random().toString(36).substring(2, 9),
-      };
-
-      notifsList.push(newToast);
-
-      const patchRes = await fetch(GIST_API_URL, {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-          "User-Agent": "RabbitTV-App",
-        },
-        body: JSON.stringify({
-          files: {
-            "notifications.json": {
-              content: JSON.stringify(notifsList, null, 2),
-            },
-          },
-        }),
-      });
-
-      if (patchRes.ok) {
+      if (saved) {
         if (replyAutoComplete && report.status !== "completed") {
           await updateBugReportStatus(report.id, "completed");
         }
@@ -328,7 +301,11 @@ export function AdminBugInbox({ isOpen = true, onClose }: AdminBugInboxProps) {
         showTempFeedback(`📢 Toast reply pushed to ${report.name}!`);
         await loadData();
       } else {
-        showTempFeedback("⚠️ Failed to push toast reply.", true);
+        const err = getLastGistWriteError();
+        showTempFeedback(
+          err ? `⚠️ Failed to push toast reply (${err}).` : "⚠️ Failed to push toast reply.",
+          true
+        );
       }
     } catch (err) {
       console.error("Failed to send direct toast reply:", err);
