@@ -43,8 +43,8 @@ const DEFAULT_GH_PAT = (
 const DEFAULT_TIMEOUT_MS = 22000;
 const MIN_FULL_GIST_TIMEOUT_MS = 18000;
 const MUTATION_PACING_MS = 1050; // GitHub best practice: >= 1s between PATCH calls
-const MIN_FRESH_MS = 8000;
-const REGISTRY_CACHE_TTL_MS = 60_000;
+const MIN_FRESH_MS = 60_000;
+const REGISTRY_CACHE_TTL_MS = 5 * 60_000;
 const AUTO_ISOLATE_FILE_BYTES = 320 * 1024; // Unknown non-core files >320 KB get their own private Gist
 const SHARD_TRIGGER_BYTES = 550 * 1024; // Auto-shard any single file past 550 KB (well under 1 MB limit)
 const SHARD_UNSHARD_BYTES = 460 * 1024; // Hysteresis threshold to collapse back to single file
@@ -543,21 +543,18 @@ export async function fetchGistSnapshot(options?: {
   const now = Date.now();
   const maxAge = options?.maxAgeMs ?? MIN_FRESH_MS;
 
-  if (
-    !options?.force &&
-    slot.snapshot &&
-    now - slot.snapshot.fetchedAt < maxAge
-  ) {
+  // Burst shield: even if multiple callers pass force:true in parallel (e.g. Promise.all),
+  // reuse an in-flight GET or a <3s-old snapshot so we NEVER fire duplicate GitHub API calls!
+  if (slot.inFlightGet) {
+    return slot.inFlightGet;
+  }
+  if (slot.snapshot && now - slot.snapshot.fetchedAt < (options?.force ? 3000 : maxAge)) {
     return slot.snapshot;
   }
 
   if (slot.rateLimitedUntil > now) {
     slot.lastError = `GitHub rate-limited until ${new Date(slot.rateLimitedUntil).toLocaleTimeString()}`;
     return slot.snapshot;
-  }
-
-  if (slot.inFlightGet && !options?.force) {
-    return slot.inFlightGet;
   }
 
   const effectiveTimeoutMs = Math.max(
