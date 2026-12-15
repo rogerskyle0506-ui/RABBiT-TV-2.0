@@ -253,7 +253,7 @@ async function pushActivationTelemetryToGist(
       return await patchGistFilesSerialized(
         {
           "activations.json": {
-            content: JSON.stringify(updated, null, 2),
+            content: JSON.stringify(updated),
           },
         },
         { timeoutMs: 5500 }
