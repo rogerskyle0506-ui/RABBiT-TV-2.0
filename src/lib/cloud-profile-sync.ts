@@ -76,7 +76,7 @@ const SYNC_META_STORE_KEY = "rabtv_cloud_sync_meta_v1";
 
 const NORMAL_DEBOUNCE_MS = 3_500;
 const PLAYBACK_DEBOUNCE_MS = 12_000;
-const HEARTBEAT_PULL_MS = 90_000;
+const HEARTBEAT_PULL_MS = 5 * 60_000;
 const MAX_VALUE_CHARS = 95_000;
 const MAX_HISTORY_ITEMS = 240;
 const MAX_TOMBSTONES_PER_BUCKET = 300;
@@ -765,7 +765,7 @@ async function readCloudSyncVault(force = false): Promise<{
     const raw = await readGistFileText(SYNC_GIST_FILE, {
       bucket: "cloud_sync",
       force,
-      maxAgeMs: 18_000,
+      maxAgeMs: 60_000,
       timeoutMs: 12_000,
     });
 
@@ -1688,7 +1688,7 @@ export function initCloudProfileSync(): () => void {
   syncInitialized = true;
 
   // 1. Immediate startup pull (0ms delay so fresh logins restore BEFORE user edits)
-  void runCloudProfileSync({ force: true, reason: "startup" });
+  void runCloudProfileSync({ force: false, reason: "startup" });
 
   // 2. Periodic gentle pull while tab/app is visible (ETag-cached)
   heartbeatTimer = window.setInterval(() => {
@@ -1713,7 +1713,7 @@ export function initCloudProfileSync(): () => void {
     if (document.hidden) {
       flushNowIfDirty("background_flush", true);
     } else {
-      void runCloudProfileSync({ force: true, reason: "resume_pull" });
+      void runCloudProfileSync({ force: false, reason: "resume_pull" });
     }
   };
 
