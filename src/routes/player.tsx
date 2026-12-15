@@ -47,6 +47,11 @@ import {
   reportStreamDown,
 } from "@/lib/stream-status";
 import {
+  isGistConfigured,
+  readGistJsonFile,
+  patchGistFilesSerialized,
+} from "@/lib/gist-client";
+import {
   StreamStatusOverlay,
   StreamStatusActionBar,
   useIsFullscreen,
@@ -127,6 +132,267 @@ const TRUSTED_EMBED_ORIGINS = new Set<string>(
 
 // Session-level failure tracker so broken sources are silently skipped on next title
 const sessionFailedStreams = new Set<CinemaStreamId>();
+
+// === Crowd-Sourced Self-Healing Provider Health Engine (Additive & Gist-API-Friendly) ===
+const PROVIDER_HEALTH_GIST_FILE = "provider_health.json";
+const PROVIDER_HEALTH_LOCAL_KEY = "rabtv_provider_health_v1";
+const PROVIDER_HEALTH_READ_TTL_MS = 15 * 60_000; // Read at most once every 15 min
+const PROVIDER_HEALTH_WRITE_COOLDOWN_MS = 60_000; // Batch writes: max 1 PATCH/min
+const HEALTHY_STAY_REWARD_MS = 45_000; // 45s watch without refresh = healthy signal
+const LONG_STAY_REWARD_MS = 180_000; // 3m watch without refresh = strong recovery signal
+const HEALTH_MIN_SCORE = -40;
+const HEALTH_MAX_SCORE = 25;
+const STALE_PENALTY_DECAY_MS = 48 * 60 * 60 * 1000; // Gently soften old penalties after 48h
+
+interface ProviderHealthRecord {
+  score: number;
+  refreshes: number;
+  stays: number;
+  updatedAt: number;
+}
+type ProviderHealthMap = Record<string, ProviderHealthRecord>;
+type HealthSignalKind = "refresh_skip" | "http_404" | "auto_fail" | "healthy_stay" | "long_stay";
+
+let providerHealthMem: ProviderHealthMap | null = null;
+let providerHealthFetchedAt = 0;
+let providerHealthLastWriteAt = 0;
+let providerHealthWriteTimer: number | null = null;
+let pendingHealthDeltas: Record<string, { scoreDelta: number; refreshes: number; stays: number }> = {};
+
+function loadLocalProviderHealth(): ProviderHealthMap {
+  if (providerHealthMem) return providerHealthMem;
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(PROVIDER_HEALTH_LOCAL_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        providerHealthMem = parsed as ProviderHealthMap;
+        return providerHealthMem;
+      }
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  providerHealthMem = {};
+  return providerHealthMem;
+}
+
+function saveLocalProviderHealth(map: ProviderHealthMap): void {
+  providerHealthMem = map;
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(PROVIDER_HEALTH_LOCAL_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function getEffectiveProviderScore(rec?: ProviderHealthRecord): number {
+  if (!rec || typeof rec.score !== "number") return 0;
+  // Gently decay very old negative penalties so fixed providers can recover naturally
+  if (rec.score < 0 && rec.updatedAt && Date.now() - rec.updatedAt > STALE_PENALTY_DECAY_MS) {
+    const decaySteps = Math.floor((Date.now() - rec.updatedAt) / STALE_PENALTY_DECAY_MS);
+    return Math.min(0, rec.score + decaySteps * 3);
+  }
+  return rec.score;
+}
+
+async function syncCrowdProviderHealth(): Promise<ProviderHealthMap> {
+  const local = loadLocalProviderHealth();
+  if (!isGistConfigured()) return local;
+  if (Date.now() - providerHealthFetchedAt < PROVIDER_HEALTH_READ_TTL_MS) {
+    return local;
+  }
+  providerHealthFetchedAt = Date.now();
+  try {
+    const remote = await readGistJsonFile<ProviderHealthMap>(
+      PROVIDER_HEALTH_GIST_FILE,
+      {},
+      { bucket: "ops", force: false, maxAgeMs: PROVIDER_HEALTH_READ_TTL_MS, timeoutMs: 8000 }
+    );
+    if (remote && typeof remote === "object" && !Array.isArray(remote)) {
+      const merged: ProviderHealthMap = { ...local };
+      for (const [id, rec] of Object.entries(remote)) {
+        if (!rec || typeof rec.score !== "number") continue;
+        const prev = merged[id];
+        if (!prev || (rec.updatedAt || 0) >= (prev.updatedAt || 0)) {
+          merged[id] = rec;
+        }
+      }
+      saveLocalProviderHealth(merged);
+      return merged;
+    }
+  } catch {
+    // non-fatal; stay on local cache
+  }
+  return local;
+}
+
+function flushPendingHealthDeltas(): void {
+  if (!isGistConfigured()) return;
+  const deltas = pendingHealthDeltas;
+  const keys = Object.keys(deltas);
+  if (keys.length === 0) return;
+  pendingHealthDeltas = {};
+  providerHealthLastWriteAt = Date.now();
+
+  void (async () => {
+    try {
+      const remote = await readGistJsonFile<ProviderHealthMap>(
+        PROVIDER_HEALTH_GIST_FILE,
+        {},
+        { bucket: "ops", force: false, maxAgeMs: 60_000, timeoutMs: 8000 }
+      );
+      const next: ProviderHealthMap =
+        remote && typeof remote === "object" && !Array.isArray(remote) ? { ...remote } : {};
+      const now = Date.now();
+      for (const id of keys) {
+        const d = deltas[id];
+        const prev = next[id] || { score: 0, refreshes: 0, stays: 0, updatedAt: 0 };
+        next[id] = {
+          score: Math.max(HEALTH_MIN_SCORE, Math.min(HEALTH_MAX_SCORE, (prev.score || 0) + d.scoreDelta)),
+          refreshes: (prev.refreshes || 0) + d.refreshes,
+          stays: (prev.stays || 0) + d.stays,
+          updatedAt: now,
+        };
+      }
+      saveLocalProviderHealth(next);
+      await patchGistFilesSerialized(
+        { [PROVIDER_HEALTH_GIST_FILE]: { content: JSON.stringify(next) } },
+        { bucket: "ops", timeoutMs: 10_000 }
+      );
+    } catch {
+      // non-fatal
+    }
+  })();
+}
+
+function recordProviderHealthSignal(
+  providerId: string,
+  kind: HealthSignalKind
+): ProviderHealthMap {
+  const map = { ...loadLocalProviderHealth() };
+  const prev = map[providerId] || { score: 0, refreshes: 0, stays: 0, updatedAt: 0 };
+  const scoreDelta =
+    kind === "http_404"
+      ? -5
+      : kind === "refresh_skip"
+        ? -3
+        : kind === "auto_fail"
+          ? -2
+          : 2;
+  const isPositive = kind === "healthy_stay" || kind === "long_stay";
+  const refreshes = isPositive ? 0 : 1;
+  const stays = isPositive ? 1 : 0;
+
+  map[providerId] = {
+    score: Math.max(HEALTH_MIN_SCORE, Math.min(HEALTH_MAX_SCORE, (prev.score || 0) + scoreDelta)),
+    refreshes: (prev.refreshes || 0) + refreshes,
+    stays: (prev.stays || 0) + stays,
+    updatedAt: Date.now(),
+  };
+  saveLocalProviderHealth(map);
+
+  const pend = pendingHealthDeltas[providerId] || { scoreDelta: 0, refreshes: 0, stays: 0 };
+  pendingHealthDeltas[providerId] = {
+    scoreDelta: pend.scoreDelta + scoreDelta,
+    refreshes: pend.refreshes + refreshes,
+    stays: pend.stays + stays,
+  };
+
+  if (typeof window !== "undefined") {
+    const elapsed = Date.now() - providerHealthLastWriteAt;
+    if (elapsed >= PROVIDER_HEALTH_WRITE_COOLDOWN_MS) {
+      flushPendingHealthDeltas();
+    } else if (providerHealthWriteTimer === null) {
+      providerHealthWriteTimer = window.setTimeout(() => {
+        providerHealthWriteTimer = null;
+        flushPendingHealthDeltas();
+      }, PROVIDER_HEALTH_WRITE_COOLDOWN_MS - elapsed);
+    }
+  }
+  return map;
+}
+
+const SOFT_404_PATTERN =
+  /(<title[^>]*>[^<]*(404|not\s+found|error\s*404|page\s+not\s+found)[^<]*<\/title>| (404\s+not\s+found|media\s+(not\s+found|unavailable)|file\s+was\s+deleted|no\s+sources?\s+found|video\s+not\s+found) )/i;
+
+/**
+ * Checks if an embed URL returns an HTTP 404/410/5xx or soft-404 error page.
+ * Uses native CapacitorHttp on Android APK (bypasses CORS completely!) and
+ * falls back to CORS GET -> no-cors reachability probe on standard browsers.
+ */
+async function probeEmbedHealthStatus(
+  url: string,
+  signal: AbortSignal
+): Promise<"ok" | "dead_404" | "unreachable"> {
+  if (!url || url === "about:blank") return "dead_404";
+
+  // 1. Native Android CapacitorHttp (sees real 404/500 status & HTML even without CORS)
+  try {
+    const capHttp = (typeof window !== "undefined" && (window as any).Capacitor?.Plugins?.CapacitorHttp);
+    if (capHttp && typeof capHttp.get === "function") {
+      const nativeRes = await capHttp.get({
+        url,
+        connectTimeout: SILENT_PROBE_TIMEOUT_MS,
+        readTimeout: SILENT_PROBE_TIMEOUT_MS,
+        responseType: "text",
+      });
+      if (signal.aborted) return "ok";
+      const status = Number(nativeRes?.status || 0);
+      if (status === 404 || status === 410 || status >= 500) {
+        return "dead_404";
+      }
+      if (typeof nativeRes?.data === "string" && nativeRes.data.length > 0) {
+        if (SOFT_404_PATTERN.test(nativeRes.data.slice(0, 4096))) {
+          return "dead_404";
+        }
+      }
+      if (status >= 200 && status < 400) return "ok";
+    }
+  } catch {
+    // Fall through to standard fetch probe
+  }
+
+  // 2. Standard browser CORS GET (catches 404/410/5xx & soft-404 when server allows CORS)
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      mode: "cors",
+      cache: "no-store",
+      signal,
+    });
+    if (res.status === 404 || res.status === 410 || res.status >= 500) {
+      void res.body?.cancel().catch(() => {});
+      return "dead_404";
+    }
+    try {
+      const sample = (await res.text()).slice(0, 4096);
+      if (sample && SOFT_404_PATTERN.test(sample)) {
+        return "dead_404";
+      }
+    } catch {
+      // ignore body read issues
+    }
+    return "ok";
+  } catch {
+    if (signal.aborted) return "unreachable";
+  }
+
+  // 3. Fallback no-cors reachability probe (preserves existing dead-host detection)
+  try {
+    await fetch(url, {
+      method: "GET",
+      mode: "no-cors",
+      cache: "no-store",
+      signal,
+    });
+    return "ok";
+  } catch {
+    return "unreachable";
+  }
+}
 
 const THEME_HEX_ACCENT: Record<AppTheme, string> = {
   red: "ef4444",
@@ -237,16 +503,20 @@ function sanitizePositiveInt(raw: unknown, fallback = 1): number {
 
 function getSavedCinemaStream(): CinemaStreamId {
   if (typeof window === "undefined") return "rabbit-s1";
+  const healthMap = loadLocalProviderHealth();
   const saved = localStorage.getItem(PLAYER_SERVER_STORAGE_KEY);
   if (
     saved &&
     CINEMA_STREAMS.some((s) => s.id === saved) &&
-    !sessionFailedStreams.has(saved as CinemaStreamId)
+    !sessionFailedStreams.has(saved as CinemaStreamId) &&
+    getEffectiveProviderScore(healthMap[saved]) > -6
   ) {
     return saved as CinemaStreamId;
   }
-  const healthy = CINEMA_STREAMS.find((s) => !sessionFailedStreams.has(s.id));
-  return healthy ? healthy.id : "rabbit-s1";
+  const ranked = [...CINEMA_STREAMS]
+    .filter((s) => !sessionFailedStreams.has(s.id))
+    .sort((a, b) => getEffectiveProviderScore(healthMap[b.id]) - getEffectiveProviderScore(healthMap[a.id]));
+  return ranked[0]?.id || "rabbit-s1";
 }
 
 function getNextHealthyStream(
@@ -2095,11 +2365,36 @@ export function PlayerPage() {
 
   const themeTokens = useMemo(() => getPlayerThemeTokens(appTheme), [appTheme]);
 
-  // Active enabled providers ordered by Admin Command Center priority (+ Tier-1 panic filter)
-  const activeProviders = useMemo<StreamProviderConfig[]>(
-    () => getActiveProvidersForPlayer(remoteManifest, remoteBranding),
-    [remoteManifest, remoteBranding]
+  const [providerHealth, setProviderHealth] = useState<ProviderHealthMap>(() =>
+    loadLocalProviderHealth()
   );
+  const healthyStayRewardedRef = useRef<string | null>(null);
+  const longStayRewardedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void syncCrowdProviderHealth().then((map) => {
+      if (alive) setProviderHealth(map);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Active enabled providers ordered by Admin Command Center priority + Crowd Self-Healing Score
+  // (Additive layer: keeps Admin enable/disable, Tier-1 panic mode, and sessionFailedStreams intact)
+  const activeProviders = useMemo<StreamProviderConfig[]>(() => {
+    const base = getActiveProvidersForPlayer(remoteManifest, remoteBranding);
+    return [...base].sort((a, b) => {
+      const scoreA = getEffectiveProviderScore(providerHealth[a.id]);
+      const scoreB = getEffectiveProviderScore(providerHealth[b.id]);
+      // Each health point shifts effective rank: refreshed providers sink down, healthy stays float back up
+      const rankA = a.priority - scoreA * 0.75;
+      const rankB = b.priority - scoreB * 0.75;
+      if (rankA !== rankB) return rankA - rankB;
+      return a.priority - b.priority;
+    });
+  }, [remoteManifest, remoteBranding, providerHealth]);
 
   const dynamicTrustedOrigins = useMemo(() => {
     const origins = new Set<string>();
@@ -2124,13 +2419,21 @@ export function PlayerPage() {
   const isGloballyQuarantined =
     activeTitleOverride?.action === "quarantine_hide";
 
-  // Ensure activeStream always points to an enabled provider from the remote manifest
+  // Ensure activeStream always points to an enabled provider (and skips heavily-penalized ones before playback starts)
   useEffect(() => {
     if (activeProviders.length === 0) return;
-    if (!activeProviders.some((p) => p.id === activeStream)) {
+    const isEnabled = activeProviders.some((p) => p.id === activeStream);
+    const curScore = getEffectiveProviderScore(providerHealth[activeStream]);
+    if (
+      !isEnabled ||
+      (streamPhase === "tuning" &&
+        !iframeLoadedRef.current &&
+        curScore <= -6 &&
+        activeProviders[0].id !== activeStream)
+    ) {
       setActiveStream(activeProviders[0].id);
     }
-  }, [activeProviders, activeStream]);
+  }, [activeProviders, activeStream, providerHealth, streamPhase]);
 
   const getNextDynamicStream = useCallback(
     (current: CinemaStreamId, tried: Set<CinemaStreamId>): CinemaStreamId | null => {
@@ -2243,26 +2546,23 @@ export function PlayerPage() {
       SILENT_PROBE_TIMEOUT_MS
     );
 
-    // 1. Fast silent reachability probe (2.8s — invisibly hops behind the loading curtain if unreachable)
-    void fetch(embedUrl, {
-      method: "GET",
-      mode: "no-cors",
-      cache: "no-store",
-      signal: probeController.signal,
-    })
-      .then(() => {
-        window.clearTimeout(probeTimer);
-      })
-      .catch(() => {
-        window.clearTimeout(probeTimer);
-        if (!cancelled && !iframeLoadedRef.current) {
-          silentHealStream();
-        }
-      });
+    // 1. Fast silent 404 / soft-404 / dead-host probe (2.8s — jumps automatically behind loading curtain)
+    void probeEmbedHealthStatus(embedUrl, probeController.signal).then((status) => {
+      window.clearTimeout(probeTimer);
+      if (cancelled || iframeLoadedRef.current) return;
+      if (status === "dead_404") {
+        setProviderHealth(recordProviderHealthSignal(activeStream, "http_404"));
+        silentHealStream();
+      } else if (status === "unreachable") {
+        setProviderHealth(recordProviderHealthSignal(activeStream, "auto_fail"));
+        silentHealStream();
+      }
+    });
 
     // 2. Silent iframe lock watchdog (5.6s)
     const iframeWatchdog = window.setTimeout(() => {
       if (!cancelled && !iframeLoadedRef.current) {
+        setProviderHealth(recordProviderHealthSignal(activeStream, "auto_fail"));
         silentHealStream();
       }
     }, SILENT_IFRAME_TIMEOUT_MS);
@@ -2278,6 +2578,35 @@ export function PlayerPage() {
       probeController.abort();
     };
   }, [embedUrl, activeStream, mediaId, loading, playerReloadNonce, silentHealStream]);
+
+  // Reward providers when users watch cleanly without refreshing (45s + 3m = moves recovered providers back up!)
+  useEffect(() => {
+    if (streamPhase !== "ready" || !mediaId || isGloballyQuarantined) return;
+    const rewardKey = `${activeStream}:${mediaId}:${season}:${episode}`;
+
+    const shortTimer =
+      healthyStayRewardedRef.current !== rewardKey
+        ? window.setTimeout(() => {
+            if (document.hidden) return;
+            healthyStayRewardedRef.current = rewardKey;
+            setProviderHealth(recordProviderHealthSignal(activeStream, "healthy_stay"));
+          }, HEALTHY_STAY_REWARD_MS)
+        : null;
+
+    const longTimer =
+      longStayRewardedRef.current !== rewardKey
+        ? window.setTimeout(() => {
+            if (document.hidden) return;
+            longStayRewardedRef.current = rewardKey;
+            setProviderHealth(recordProviderHealthSignal(activeStream, "long_stay"));
+          }, LONG_STAY_REWARD_MS)
+        : null;
+
+    return () => {
+      if (shortTimer !== null) window.clearTimeout(shortTimer);
+      if (longTimer !== null) window.clearTimeout(longTimer);
+    };
+  }, [streamPhase, activeStream, mediaId, season, episode, isGloballyQuarantined]);
 
   // Secure origin-verified postMessage telemetry bridge (syncs Watch History progress & Auto-Next)
   useEffect(() => {
@@ -2516,6 +2845,9 @@ export function PlayerPage() {
       window.clearTimeout(settleTimerRef.current);
       settleTimerRef.current = null;
     }
+    // Track user refresh so providers users keep skipping slide farther down the list
+    setProviderHealth(recordProviderHealthSignal(activeStream, "refresh_skip"));
+    sessionFailedStreams.add(activeStream);
     triedStreamsRef.current.add(activeStream);
     const nextId = getNextDynamicStream(activeStream, triedStreamsRef.current);
     iframeLoadedRef.current = false;
@@ -3159,17 +3491,31 @@ export function PlayerPage() {
               onClick={handleSilentRefresh}
               className={`rabtv-plr-btn shrink-0 rounded-xl text-white ${
                 largeButtons ? "px-3.5 py-2 text-xs" : "px-3 py-1.5 text-[11px]"
-              } font-bold whitespace-nowrap transition hover:scale-[1.03] active:scale-95 cursor-pointer focus:outline-none focus:ring-2 ${themeTokens.ring}`}
-              title="Refresh video playback"
+              } font-extrabold whitespace-nowrap transition hover:scale-[1.03] active:scale-95 cursor-pointer focus:outline-none focus:ring-2 ${themeTokens.ring}`}
+              title="Blank screen or not playing? Tap to refresh playback"
             >
               <span
-                className="rabtv-plr-btn-art rabtv-plr-btn-art--idle"
+                className="rabtv-plr-btn-art rabtv-plr-btn-art--active"
                 aria-hidden="true"
-                style={{ backgroundImage: `url(${RABBIT_TV_PLAYER_ACTION_IDLE_URL})` }}
+                style={{ backgroundImage: `url(${RABBIT_TV_PLAYER_ACTION_ACTIVE_URL})` }}
               />
               <span className="rabtv-plr-btn-scrim" aria-hidden="true" />
-              <span className="rabtv-plr-btn-label">↻ Refresh</span>
+              <span className="rabtv-plr-btn-label">↻ Refresh Playback</span>
             </button>
+          </div>
+
+          <div className="relative z-10 w-full flex items-center justify-between gap-2 pt-1.5 mt-0.5 border-t border-white/10 text-[10.5px] sm:text-xs font-bold text-amber-200/95">
+            <span className="leading-snug">
+              💡 Blank screen or won&apos;t play? Tap{" "}
+              <button
+                type="button"
+                onClick={handleSilentRefresh}
+                className="underline decoration-amber-300/80 underline-offset-2 font-black text-white hover:text-amber-200 cursor-pointer"
+              >
+                ↻ Refresh Playback
+              </button>{" "}
+              — your video isn&apos;t broken.
+            </span>
           </div>
         </div>
 
