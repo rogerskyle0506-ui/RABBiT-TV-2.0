@@ -1,47 +1,55 @@
 // src/lib/gist-client.ts
 /**
  * ===========================================================================
- * RABBiT TV — SELF-PROVISIONING UNLIMITED MULTI-GIST ENGINE (gist-client.ts v4)
+ * RABBiT TV — UNIFIED MULTI-GIST & AUTO-SHARDING ENGINE (gist-client.ts v5)
  * ===========================================================================
- * Solves GitHub's 1 MB Gist truncation limit PERMANENTLY with ZERO manual Gist
- * creation or extra GitHub Secrets required ever again:
+ * Solves GitHub's 1 MB Gist truncation limit & split-brain writes PERMANENTLY
+ * with ZERO manual Gist creation or extra GitHub Secrets required ever again:
  *
- *  1. ROOT DIRECTORY (`gist_registry.json` inside `VITE_GIST_ID`):
- *     - Keeps `VITE_GIST_ID` as your tiny, fast Core Auth/Keys Gist (100%
- *       backwards-compatible with older APKs already installed on devices!).
- *     - Stores a live directory of UNLIMITED private feature Gists (`community`,
- *       `cloud_sync`, `ops`, plus ANY new app/feature bucket added in the future).
- *  2. SELF-PROVISIONING PRIVATE GISTS (`POST /gists`):
- *     - Whenever a feature bucket (or any future app module) needs its own Gist,
- *       `ensureBucketGist()` automatically creates a brand-new private Gist via
- *       your existing `VITE_GH_PAT`, registers its ID in `gist_registry.json`,
- *       and routes all future reads & writes there transparently!
- *     - If ANY single file grows past 320 KB, auto-isolation can spin off its
- *       own dedicated private Gist so NO Gist ever hits GitHub's 1 MB cutoff!
- *  3. ZERO-DOWNTIME TRANSPARENT FALLBACK + AUTO-HYDRATION:
- *     - `fetchGistSnapshot()` auto-hydrates any `truncated: true` files via
- *       `raw_url` so no screen ever gets chopped JSON.
- *     - `readGistFileText()` checks the file's routed Gist first and falls back
- *       to the Root Gist automatically if a file hasn't been migrated yet.
- *     - `patchGistFilesSerialized()` automatically splits multi-file writes by
- *       target Gist bucket and runs each Gist on its own independent write queue!
+ *  1. SINGLE SOURCE OF TRUTH (`gist_registry.json` inside `VITE_GIST_ID`):
+ *     - Keeps `VITE_GIST_ID` as your lean Core Auth/Keys Gist (100% compatible
+ *       with older APKs already installed on devices).
+ *     - Routes `community`, `cloud_sync`, `ops`, and any future bucket to its
+ *       own auto-provisioned private Gist (`POST /gists`) using `VITE_GH_PAT`.
+ *  2. TRANSPARENT PART 1 / PART 2 / PART 3 AUTO-SHARDING (`__rabtv_sharded_v1`):
+ *     - Whenever ANY file grows past 550 KB (e.g. `account_cloud_sync.json`,
+ *       `keys.json`, `trial_devices.json`, `referrals_audit_ledger.json`,
+ *       `community_reviews.json`, `web_users_vault.json`), `gist-client.ts`
+ *       automatically splits it into ~440 KB chunks across auto-provisioned
+ *       shard Gists (max 2 chunks per shard Gist so NO Gist ever nears 1 MB!)
+ *       and writes a tiny ~300-byte pointer manifest to the primary filename.
+ *     - `readGistFileText()` & `readGistJsonFile()` reassemble all parts in
+ *       parallel transparently (fail-closed: never returns partial JSON).
+ *  3. ZERO-DOWNTIME FALLBACK + AUTO-HYDRATION + SERIALIZED WRITE QUEUES:
+ *     - Every Gist ID has its own serialized write queue + 1.05s pacing + 1x
+ *       retry on transient 409/422/5xx conflicts + ETag 304 conditional cache.
+ *     - Auto-hydrates any `truncated: true` files via `raw_url`.
  *  4. 1-TAP SAFE MIGRATOR (`migrateRootGistToMultiGist()`):
- *     - Hydrates every file from the Root Gist, auto-spawns private Gists for
- *       `community`, `cloud_sync`, `ops` (and any oversized >320 KB file),
- *       verifies every copy succeeded, updates `gist_registry.json`, and ONLY
- *       THEN removes the migrated copies from the Root Gist!
+ *     - Hydrates every file from Root Gist, compacts bloated whitespace,
+ *       migrates all non-core files to their private bucket Gists (auto-sharding
+ *       any >550 KB file), verifies every copy, updates `gist_registry.json`,
+ *       and ONLY THEN prunes migrated copies & legacy Live TV blobs from Root.
  */
 
 const ENV = ((import.meta as any).env || {}) as Record<string, string | undefined>;
-const DEFAULT_GIST_ID = (ENV.VITE_GIST_ID || "").trim();
-const DEFAULT_GH_PAT = (ENV.VITE_GH_PAT || ENV.VITE_GITHUB_TOKEN || "").trim();
+const DEFAULT_GIST_ID = (ENV.VITE_GIST_ID || ENV.VITE_WEB_GIST_ID || "").trim();
+const DEFAULT_GH_PAT = (
+  ENV.VITE_GH_PAT ||
+  ENV.VITE_WEB_GIST_PAT ||
+  ENV.VITE_GITHUB_TOKEN ||
+  ""
+).trim();
 
 const DEFAULT_TIMEOUT_MS = 22000;
 const MIN_FULL_GIST_TIMEOUT_MS = 18000;
 const MUTATION_PACING_MS = 1050; // GitHub best practice: >= 1s between PATCH calls
 const MIN_FRESH_MS = 8000;
 const REGISTRY_CACHE_TTL_MS = 60_000;
-const AUTO_ISOLATE_FILE_BYTES = 320 * 1024; // Files >320 KB automatically get their own private Gist
+const AUTO_ISOLATE_FILE_BYTES = 320 * 1024; // Unknown non-core files >320 KB get their own private Gist
+const SHARD_TRIGGER_BYTES = 550 * 1024; // Auto-shard any single file past 550 KB (well under 1 MB limit)
+const SHARD_UNSHARD_BYTES = 460 * 1024; // Hysteresis threshold to collapse back to single file
+const SHARD_CHUNK_BYTES = 440 * 1024; // 440 KB per part -> 2 parts/shard Gist = max ~880 KB
+const MAX_CHUNKS_PER_SHARD_GIST = 2;
 
 export const GIST_REGISTRY_FILENAME = "gist_registry.json";
 
@@ -55,11 +63,9 @@ export const BLOATED_LIVE_GIST_FILES = [
  * Default logical bucket routing.
  * - `core` stays on `VITE_GIST_ID` so older APKs keep working seamlessly.
  * - Every other bucket automatically spawns its own private Gist when needed!
- * - Any brand-new future feature can pass `{ bucket: "my_new_app" }` or call
- *   `registerFileInDedicatedGist("my_feature.json")` to auto-create a new Gist.
  */
 export const DEFAULT_FILE_BUCKET_MAP: Record<string, string> = {
-  // Core Auth, Keys, Trials, Admin Config & Referrals (stays tiny on Root Gist)
+  // Core Auth, Keys, Trials, Admin Config & Referrals (stays lean on Root Gist)
   "gist_registry.json": "core",
   "keys.json": "core",
   "activation_keys.json": "core",
@@ -74,7 +80,7 @@ export const DEFAULT_FILE_BUCKET_MAP: Record<string, string> = {
   "referrals.json": "core",
   "referrals_audit_ledger.json": "core",
 
-  // Bucket 2: Chat & Community
+  // Bucket 2: Chat, Profiles, Movie Club & Social Governance
   "user_chats_network.json": "community",
   "user_chat_reports.json": "community",
   "member_profiles_v2.json": "community",
@@ -83,11 +89,12 @@ export const DEFAULT_FILE_BUCKET_MAP: Record<string, string> = {
   "community_buddies.json": "community",
   "community_reviews.json": "community",
   "chat_reports.json": "community",
+  "social_governance.json": "community",
 
-  // Bucket 3: Cross-Device Cloud Sync (grows with user watch history)
+  // Bucket 3: Cross-Device Cloud Sync (grows with user watch history & auto-shards)
   "account_cloud_sync.json": "cloud_sync",
 
-  // Bucket 4: Ops, Streams, Telemetry & Bug Tracker
+  // Bucket 4: Ops, Streams, Adblock, Enforcement, Audit & Bug Tracker
   "stream_status.json": "ops",
   "sources_manifest.json": "ops",
   "audit_log.json": "ops",
@@ -95,13 +102,16 @@ export const DEFAULT_FILE_BUCKET_MAP: Record<string, string> = {
   "bug-strikes.json": "ops",
   "bug-bans.json": "ops",
   "live_channels.json": "ops",
+  "adblock_overrides.json": "ops",
+  "ad_tickets.json": "ops",
+  "user_enforcement.json": "ops",
 };
 
 const BUCKET_DESCRIPTIONS: Record<string, string> = {
   core: "RABBiT TV — Core Auth, Keys & Trials",
-  community: "RABBiT TV — Messenger, Profiles & Community Reviews",
+  community: "RABBiT TV — Messenger, Profiles, Reviews & Governance",
   cloud_sync: "RABBiT TV — Cross-Device Account Cloud Sync",
-  ops: "RABBiT TV — Stream Health, Sources, Audit & Bug Tracker",
+  ops: "RABBiT TV — Stream Health, Sources, Adblock, Audit & Bug Tracker",
 };
 
 /** Optional env-var pins if ever set (completely optional — registry auto-creates otherwise!) */
@@ -169,6 +179,19 @@ export interface MultiGistMigrationResult {
   error?: string;
 }
 
+interface ShardPartRef {
+  name: string;
+  gistId: string;
+}
+
+interface ShardManifestV1 {
+  __rabtv_sharded_v1: true;
+  file: string;
+  parts: ShardPartRef[];
+  totalBytes: number;
+  updatedAt: number;
+}
+
 interface GistCacheSlot {
   snapshot: GistSnapshot | null;
   inFlightGet: Promise<GistSnapshot | null> | null;
@@ -183,6 +206,9 @@ interface GistCacheSlot {
 const slots = new Map<string, GistCacheSlot>();
 let cachedRegistry: GistRegistrySchema | null = null;
 let lastGlobalWriteError: string | null = null;
+let cachedRegistryAt = 0;
+let registryLoadInFlight: Promise<GistRegistrySchema> | null = null;
+const bucketCreateInFlight = new Map<string, Promise<string | null>>();
 
 export function getLastGistWriteError(gistId?: string): string | null {
   if (gistId && slots.has(gistId.trim())) {
@@ -191,9 +217,6 @@ export function getLastGistWriteError(gistId?: string): string | null {
   }
   return lastGlobalWriteError;
 }
-let cachedRegistryAt = 0;
-let registryLoadInFlight: Promise<GistRegistrySchema> | null = null;
-const bucketCreateInFlight = new Map<string, Promise<string | null>>();
 
 function getSlot(gistId: string): GistCacheSlot {
   let slot = slots.get(gistId);
@@ -228,6 +251,32 @@ export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T
   }
 }
 
+function parseShardManifest(rawText: string | null | undefined): ShardManifestV1 | null {
+  if (!rawText || rawText.length > 32_768) return null;
+  const trimmed = rawText.trimStart();
+  if (!trimmed.startsWith('{"__rabtv_sharded_v1":true')) return null;
+  const parsed = safeJsonParse<any>(trimmed, null);
+  if (
+    !parsed ||
+    parsed.__rabtv_sharded_v1 !== true ||
+    !Array.isArray(parsed.parts) ||
+    parsed.parts.length === 0
+  ) {
+    return null;
+  }
+  const validParts: ShardPartRef[] = parsed.parts.filter(
+    (p: any) => p && typeof p.name === "string" && typeof p.gistId === "string" && p.gistId.trim()
+  );
+  if (validParts.length !== parsed.parts.length) return null;
+  return {
+    __rabtv_sharded_v1: true,
+    file: String(parsed.file || ""),
+    parts: validParts,
+    totalBytes: Number(parsed.totalBytes) || 0,
+    updatedAt: Number(parsed.updatedAt) || 0,
+  };
+}
+
 /** Cryptographically strong ID generator */
 export function generateSecureId(prefix = "id", randomBytes = 6): string {
   const ts = Date.now().toString(36);
@@ -250,8 +299,8 @@ export function generateSecureId(prefix = "id", randomBytes = 6): string {
   return `${prefix}_${ts}_${rand}`;
 }
 
-export function isGistConfigured(gistId = DEFAULT_GIST_ID): boolean {
-  return Boolean((gistId || "").trim() && DEFAULT_GH_PAT);
+export function isGistConfigured(gistId = DEFAULT_GIST_ID, token = DEFAULT_GH_PAT): boolean {
+  return Boolean((gistId || "").trim() && (token || "").trim());
 }
 
 function sanitizeBucketKey(raw: string): string {
@@ -475,14 +524,16 @@ function sleepMs(ms: number): Promise<void> {
  */
 export async function fetchGistSnapshot(options?: {
   gistId?: string;
+  token?: string;
   force?: boolean;
   maxAgeMs?: number;
   timeoutMs?: number;
 }): Promise<GistSnapshot | null> {
   const gistId = (options?.gistId || DEFAULT_GIST_ID).trim();
+  const pat = (options?.token || DEFAULT_GH_PAT).trim();
   const slot = getSlot(gistId || "default");
 
-  if (!gistId || !DEFAULT_GH_PAT) {
+  if (!gistId || !pat) {
     slot.lastError = !gistId
       ? "Missing VITE_GIST_ID in app build"
       : "Missing VITE_GH_PAT in app build";
@@ -519,7 +570,7 @@ export async function fetchGistSnapshot(options?: {
 
     const attemptOnce = async (): Promise<{ done: boolean; snap: GistSnapshot | null }> => {
       const headers: Record<string, string> = {
-        Authorization: `Bearer ${DEFAULT_GH_PAT}`,
+        Authorization: `Bearer ${pat}`,
         Accept: "application/vnd.github+json",
       };
 
@@ -699,9 +750,11 @@ export async function getGistRegistry(force = false): Promise<GistRegistrySchema
  */
 async function createPrivateGistOnGitHub(
   description: string,
-  initialFiles: Record<string, { content: string }>
+  initialFiles: Record<string, { content: string }>,
+  token = DEFAULT_GH_PAT
 ): Promise<{ ok: boolean; gistId?: string; files?: Record<string, GistFilePayload>; error?: string }> {
-  if (!DEFAULT_GH_PAT) {
+  const pat = (token || DEFAULT_GH_PAT).trim();
+  if (!pat) {
     return { ok: false, error: "Missing VITE_GH_PAT" };
   }
 
@@ -712,7 +765,7 @@ async function createPrivateGistOnGitHub(
   }
   if (Object.keys(safeFiles).length === 0) {
     safeFiles["_bucket_meta.json"] = {
-      content: JSON.stringify({ createdAt: new Date().toISOString(), description }, null, 2),
+      content: JSON.stringify({ createdAt: new Date().toISOString(), description }),
     };
   }
 
@@ -722,7 +775,7 @@ async function createPrivateGistOnGitHub(
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${DEFAULT_GH_PAT}`,
+          Authorization: `Bearer ${pat}`,
           Accept: "application/vnd.github+json",
           "Content-Type": "application/json",
         },
@@ -776,14 +829,21 @@ async function createPrivateGistOnGitHub(
 function patchSingleGistDirect(
   gistId: string,
   files: Record<string, { content: string } | null>,
-  options?: { timeoutMs?: number; maxPayloadBytes?: number }
+  options?: {
+    token?: string;
+    timeoutMs?: number;
+    maxPayloadBytes?: number;
+    keepalive?: boolean;
+  }
 ): Promise<boolean> {
   const cleanId = gistId.trim();
+  const pat = (options?.token || DEFAULT_GH_PAT).trim();
   const slot = getSlot(cleanId || "default");
-  if (!cleanId || !DEFAULT_GH_PAT) {
+  if (!cleanId || !pat) {
     slot.lastError = !cleanId
       ? "Missing VITE_GIST_ID in app build"
       : "Missing VITE_GH_PAT in app build";
+    lastGlobalWriteError = slot.lastError;
     return Promise.resolve(false);
   }
 
@@ -797,7 +857,7 @@ function patchSingleGistDirect(
     }
 
     const bodyStr = JSON.stringify({ files });
-    const limit = options?.maxPayloadBytes ?? 950 * 1024;
+    const limit = options?.maxPayloadBytes ?? 960 * 1024;
     if (bodyStr.length > limit) {
       slot.lastError = `Blocked oversized Gist PATCH (${Math.round(bodyStr.length / 1024)}KB > ${Math.round(limit / 1024)}KB)`;
       lastGlobalWriteError = slot.lastError;
@@ -810,7 +870,7 @@ function patchSingleGistDirect(
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const sinceLast = Date.now() - slot.lastMutationAt;
-      if (sinceLast < MUTATION_PACING_MS) {
+      if (sinceLast < MUTATION_PACING_MS && !options?.keepalive) {
         await sleepMs(MUTATION_PACING_MS - sinceLast);
       }
       slot.lastMutationAt = Date.now();
@@ -821,11 +881,12 @@ function patchSingleGistDirect(
           {
             method: "PATCH",
             headers: {
-              Authorization: `Bearer ${DEFAULT_GH_PAT}`,
+              Authorization: `Bearer ${pat}`,
               Accept: "application/vnd.github+json",
               "Content-Type": "application/json",
             },
             body: bodyStr,
+            keepalive: Boolean(options?.keepalive) && bodyStr.length < 60_000,
           },
           timeoutMs
         );
@@ -845,7 +906,6 @@ function patchSingleGistDirect(
           const detail = errJson?.message ? ` — ${String(errJson.message).slice(0, 80)}` : "";
           slot.lastError = `Gist PATCH failed (HTTP ${res.status}${detail})`;
           lastGlobalWriteError = slot.lastError;
-          // Auto-retry once on transient 409 / 422 / 5xx server glitches
           if (attempt === 0 && (res.status === 409 || res.status === 422 || res.status >= 500)) {
             await sleepMs(950);
             continue;
@@ -932,7 +992,7 @@ function patchSingleGistDirect(
 }
 
 /**
- * Ensures ANY logical bucket (built-in OR any brand-new future feature!) has its
+ * Ensures ANY logical bucket (built-in OR shard OR any future feature!) has its
  * own dedicated private Gist. If it doesn't exist yet, creates it automatically
  * via `POST /gists` and saves its ID into `gist_registry.json` on the Root Gist!
  */
@@ -942,11 +1002,12 @@ export async function ensureBucketGist(
     description?: string;
     initialFiles?: Record<string, { content: string }>;
     registerFileNames?: string[];
+    token?: string;
   }
 ): Promise<string | null> {
   const cleanBucket = sanitizeBucketKey(bucketName);
   if (!cleanBucket || cleanBucket === "core") return DEFAULT_GIST_ID || null;
-  if (!isGistConfigured()) return null;
+  if (!isGistConfigured(DEFAULT_GIST_ID, options?.token || DEFAULT_GH_PAT)) return null;
 
   const existingInFlight = bucketCreateInFlight.get(cleanBucket);
   if (existingInFlight) return existingInFlight;
@@ -981,9 +1042,11 @@ export async function ensureBucketGist(
       }
       if (dirty) {
         reg.updatedAt = Date.now();
-        const savedReg = await patchSingleGistDirect(DEFAULT_GIST_ID, {
-          [GIST_REGISTRY_FILENAME]: { content: JSON.stringify(reg, null, 2) },
-        });
+        const savedReg = await patchSingleGistDirect(
+          DEFAULT_GIST_ID,
+          { [GIST_REGISTRY_FILENAME]: { content: JSON.stringify(reg) } },
+          { token: options?.token }
+        );
         if (savedReg) {
           cachedRegistry = reg;
           cachedRegistryAt = Date.now();
@@ -997,7 +1060,11 @@ export async function ensureBucketGist(
       BUCKET_DESCRIPTIONS[cleanBucket] ||
       `RABBiT TV — ${cleanBucket} (Auto-Provisioned)`;
 
-    const created = await createPrivateGistOnGitHub(desc, options?.initialFiles || {});
+    const created = await createPrivateGistOnGitHub(
+      desc,
+      options?.initialFiles || {},
+      options?.token
+    );
     if (!created.ok || !created.gistId) {
       console.error(`[Multi-Gist] Failed to spawn private Gist for "${cleanBucket}":`, created.error);
       return null;
@@ -1017,13 +1084,17 @@ export async function ensureBucketGist(
       files: fileList,
     };
     for (const fn of fileList) {
-      reg.fileToBucket[fn] = cleanBucket;
+      if (!fn.includes(".part")) {
+        reg.fileToBucket[fn] = cleanBucket;
+      }
     }
     reg.updatedAt = Date.now();
 
-    const saved = await patchSingleGistDirect(DEFAULT_GIST_ID, {
-      [GIST_REGISTRY_FILENAME]: { content: JSON.stringify(reg, null, 2) },
-    });
+    const saved = await patchSingleGistDirect(
+      DEFAULT_GIST_ID,
+      { [GIST_REGISTRY_FILENAME]: { content: JSON.stringify(reg) } },
+      { token: options?.token }
+    );
     if (saved) {
       cachedRegistry = reg;
       cachedRegistryAt = Date.now();
@@ -1056,7 +1127,7 @@ export async function registerFileInDedicatedGist(
 
 /**
  * Resolves the target Gist ID for a given filename without creating a Gist yet.
- * Returns `{ gistId, bucket, isMigratedBucket }`.
+ * Returns `{ gistId, bucket, isDedicated }`.
  */
 export async function resolveGistIdForFile(
   fileName: string,
@@ -1076,80 +1147,124 @@ export async function resolveGistIdForFile(
   return { gistId: DEFAULT_GIST_ID, bucket, isDedicated: false };
 }
 
+async function readSingleRawFileFromTarget(
+  targetId: string,
+  fileName: string,
+  options?: {
+    token?: string;
+    force?: boolean;
+    maxAgeMs?: number;
+    timeoutMs?: number;
+  }
+): Promise<string | null> {
+  const snapshot = await fetchGistSnapshot({
+    gistId: targetId,
+    token: options?.token,
+    force: options?.force,
+    maxAgeMs: options?.maxAgeMs,
+    timeoutMs: options?.timeoutMs,
+  });
+  if (!snapshot) return null;
+  const fileObj = snapshot.files[fileName];
+  if (!fileObj) return null;
+
+  const needsRawHydration =
+    (fileObj.truncated || typeof fileObj.content !== "string") &&
+    typeof fileObj.raw_url === "string" &&
+    fileObj.raw_url.startsWith("https://");
+
+  if (needsRawHydration && fileObj.raw_url) {
+    try {
+      const rawRes = await fetchWithAbortTimeout(
+        fileObj.raw_url,
+        { method: "GET", cache: "no-store" },
+        Math.max(15000, options?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+      );
+      if (rawRes.ok) {
+        const fullText = await rawRes.text();
+        fileObj.content = fullText;
+        fileObj.truncated = false;
+        return fullText;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return typeof fileObj.content === "string" ? fileObj.content : null;
+}
+
 /**
- * Safely reads a single file's full text from its routed Gist (with automatic
- * fallback to the Root Gist if not yet migrated, and `raw_url` hydration if >1MB!).
+ * Safely reads a single file's full text from its routed Gist:
+ *  - Automatically checks the routed bucket Gist first, falling back to Root Gist
+ *    if the file has not been migrated yet.
+ *  - Hydrates `truncated: true` files via `raw_url`.
+ *  - Transparently reassembles `__rabtv_sharded_v1` (Part 1, Part 2, Part 3...)
+ *    in parallel, failing closed if any shard part is missing.
  */
 export async function readGistFileText(
   fileName: string,
   options?: {
     gistId?: string;
+    token?: string;
     bucket?: string;
     force?: boolean;
     maxAgeMs?: number;
     timeoutMs?: number;
   }
 ): Promise<string | null> {
-  const readFromTarget = async (targetId: string): Promise<string | null> => {
-    const snapshot = await fetchGistSnapshot({
-      gistId: targetId,
-      force: options?.force,
-      maxAgeMs: options?.maxAgeMs,
-      timeoutMs: options?.timeoutMs,
-    });
-    if (!snapshot) return null;
-    const fileObj = snapshot.files[fileName];
-    if (!fileObj) return null;
-
-    const needsRawHydration =
-      (fileObj.truncated || typeof fileObj.content !== "string") &&
-      typeof fileObj.raw_url === "string" &&
-      fileObj.raw_url.startsWith("https://");
-
-    if (needsRawHydration && fileObj.raw_url) {
-      try {
-        const rawRes = await fetchWithAbortTimeout(
-          fileObj.raw_url,
-          { method: "GET", cache: "no-store" },
-          Math.max(15000, options?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
-        );
-        if (rawRes.ok) {
-          const fullText = await rawRes.text();
-          fileObj.content = fullText;
-          fileObj.truncated = false;
-          return fullText;
-        }
-      } catch {
-        // fall through
-      }
-    }
-    return typeof fileObj.content === "string" ? fileObj.content : null;
-  };
-
   const resolved = await resolveGistIdForFile(fileName, {
     gistId: options?.gistId,
     bucket: options?.bucket,
   });
 
-  const primary = await readFromTarget(resolved.gistId);
-  if (primary !== null) return primary;
+  let primary = await readSingleRawFileFromTarget(resolved.gistId, fileName, options);
 
-  // Transparent fallback to Root Gist if a dedicated bucket Gist was just spawned
-  // and doesn't hold this legacy file yet!
-  if (resolved.isDedicated && resolved.gistId !== DEFAULT_GIST_ID && DEFAULT_GIST_ID) {
-    return readFromTarget(DEFAULT_GIST_ID);
+  // Transparent fallback to Root Gist if dedicated bucket Gist doesn't hold this legacy file yet
+  if (
+    primary === null &&
+    resolved.isDedicated &&
+    !options?.gistId &&
+    resolved.gistId !== DEFAULT_GIST_ID &&
+    DEFAULT_GIST_ID
+  ) {
+    primary = await readSingleRawFileFromTarget(DEFAULT_GIST_ID, fileName, options);
   }
-  return null;
+
+  if (primary === null) return null;
+
+  // Transparently reassemble Part 1 / Part 2 / Part 3 sharded files!
+  const manifest = parseShardManifest(primary);
+  if (!manifest) return primary;
+
+  const chunks = await Promise.all(
+    manifest.parts.map((part) =>
+      readSingleRawFileFromTarget(part.gistId, part.name, {
+        token: options?.token,
+        force: options?.force,
+        maxAgeMs: options?.maxAgeMs,
+        timeoutMs: options?.timeoutMs,
+      })
+    )
+  );
+
+  // Fail closed if ANY part failed to load (never return half-truncated JSON!)
+  if (chunks.some((c) => c === null)) {
+    lastGlobalWriteError = `Shard reassembly failed for ${fileName} (missing part)`;
+    return null;
+  }
+
+  return chunks.join("");
 }
 
 /**
- * Reads & parses a JSON file from its routed Gist safely.
+ * Reads & parses a JSON file from its routed Gist safely (auto-reassembling shards).
  */
 export async function readGistJsonFile<T>(
   fileName: string,
   fallback: T,
   options?: {
     gistId?: string;
+    token?: string;
     bucket?: string;
     force?: boolean;
     maxAgeMs?: number;
@@ -1162,26 +1277,108 @@ export async function readGistJsonFile<T>(
 }
 
 /**
- * Multi-Gist Aware Serialized PATCH Writer:
- *  - Automatically routes each file to its bucket's private Gist!
- *  - If a write targets a non-core bucket (or an explicit `{ bucket }` for a brand-new
- *    future feature, OR a huge >320 KB file!) and no Gist exists yet, it AUTOMATICALLY
- *    creates a new private Gist via `POST /gists` and registers it in `gist_registry.json`!
- *  - Supports file deletion via `null` payload.
+ * Splits an oversized (>550 KB) file cleanly into ~440 KB parts across
+ * auto-provisioned shard Gists (max 2 parts per shard Gist) and returns
+ * the tiny `__rabtv_sharded_v1` pointer manifest string.
+ */
+async function writeShardedFileAndBuildManifest(
+  fileName: string,
+  fullContent: string,
+  bucket: string,
+  prevManifest: ShardManifestV1 | null,
+  options?: { token?: string; timeoutMs?: number }
+): Promise<string | null> {
+  const chunks: string[] = [];
+  for (let offset = 0; offset < fullContent.length; offset += SHARD_CHUNK_BYTES) {
+    chunks.push(fullContent.slice(offset, offset + SHARD_CHUNK_BYTES));
+  }
+
+  const baseSlug = sanitizeBucketKey(fileName.replace(/\.json$/i, "")) || bucket || "data";
+  const partsByGist = new Map<string, Record<string, { content: string }>>();
+  const partRefs: ShardPartRef[] = [];
+
+  for (let i = 0; i < chunks.length; i++) {
+    const partIndex = i + 1;
+    const partFileName = `${fileName}.part${partIndex}`;
+    const shardGroupIdx = Math.floor(i / MAX_CHUNKS_PER_SHARD_GIST) + 1;
+    const shardBucketName = sanitizeBucketKey(`${baseSlug}_s${shardGroupIdx}`);
+
+    const shardGistId = await ensureBucketGist(shardBucketName, {
+      description: `RABBiT TV — ${fileName} Shard Group ${shardGroupIdx}`,
+      token: options?.token,
+    });
+    if (!shardGistId) {
+      lastGlobalWriteError = `Failed provisioning shard Gist for ${fileName} (part ${partIndex})`;
+      return null;
+    }
+
+    partRefs.push({ name: partFileName, gistId: shardGistId });
+    const batch = partsByGist.get(shardGistId) || {};
+    batch[partFileName] = { content: chunks[i] };
+    partsByGist.set(shardGistId, batch);
+  }
+
+  // Write EVERY chunk FIRST before updating the pointer manifest (atomic safety!)
+  for (const [shardGistId, batch] of partsByGist.entries()) {
+    const ok = await patchSingleGistDirect(shardGistId, batch, {
+      token: options?.token,
+      timeoutMs: Math.max(25000, options?.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      maxPayloadBytes: 960 * 1024,
+    });
+    if (!ok) return null;
+  }
+
+  // Clean up any stale trailing parts if shard count shrank
+  if (prevManifest && prevManifest.parts.length > partRefs.length) {
+    const newKeys = new Set(partRefs.map((p) => `${p.gistId}:${p.name}`));
+    const deletionsByGist = new Map<string, Record<string, null>>();
+    for (const oldPart of prevManifest.parts) {
+      if (!newKeys.has(`${oldPart.gistId}:${oldPart.name}`)) {
+        const delBatch = deletionsByGist.get(oldPart.gistId) || {};
+        delBatch[oldPart.name] = null;
+        deletionsByGist.set(oldPart.gistId, delBatch);
+      }
+    }
+    for (const [oldGistId, delBatch] of deletionsByGist.entries()) {
+      void patchSingleGistDirect(oldGistId, delBatch, { token: options?.token });
+    }
+  }
+
+  const manifest: ShardManifestV1 = {
+    __rabtv_sharded_v1: true,
+    file: fileName,
+    parts: partRefs,
+    totalBytes: fullContent.length,
+    updatedAt: Date.now(),
+  };
+  return JSON.stringify(manifest);
+}
+
+/**
+ * Multi-Gist & Auto-Sharding Aware Serialized PATCH Writer:
+ *  - Automatically routes each file to its bucket's private Gist.
+ *  - Auto-provisions missing non-core bucket Gists via `POST /gists`.
+ *  - Automatically shards any file > 550 KB into Part 1 / Part 2 / Part 3...
+ *    across dedicated shard Gists so NO file or Gist ever hits GitHub's 1 MB cutoff!
+ *  - Supports file deletion via `null` payload and `keepalive` for pagehide flushes.
  */
 export async function patchGistFilesSerialized(
   files: Record<string, { content: string } | null>,
   options?: {
     gistId?: string;
+    token?: string;
     bucket?: string;
     autoCreateBucket?: boolean;
     timeoutMs?: number;
     maxPayloadBytes?: number;
+    keepalive?: boolean;
   }
 ): Promise<boolean> {
-  if (!isGistConfigured(options?.gistId || DEFAULT_GIST_ID)) return false;
+  const effectiveRootId = (options?.gistId || DEFAULT_GIST_ID).trim();
+  const effectivePat = (options?.token || DEFAULT_GH_PAT).trim();
+  if (!isGistConfigured(effectiveRootId, effectivePat)) return false;
 
-  // Explicit gistId bypasses bucket routing cleanly
+  // Explicit custom gistId bypasses bucket routing (e.g. personal admin vault override)
   if (options?.gistId && options.gistId.trim()) {
     return patchSingleGistDirect(options.gistId.trim(), files, options);
   }
@@ -1190,11 +1387,11 @@ export async function patchGistFilesSerialized(
   const autoCreate = options?.autoCreateBucket !== false;
   const groupedByGistId = new Map<string, Record<string, { content: string } | null>>();
 
-  for (const [fileName, payload] of Object.entries(files)) {
+  for (const [fileName, rawPayload] of Object.entries(files)) {
+    let payload = rawPayload;
     let bucket = getLogicalBucketForFile(fileName, options?.bucket, reg);
 
-    // Future-proof auto-isolation: if a non-core or oversized (>320 KB) file is written,
-    // automatically spin up a dedicated private Gist so Root never crosses 1 MB again!
+    // Future-proof auto-isolation: unknown non-core files > 320 KB get their own private Gist
     const payloadSize = payload && typeof payload.content === "string" ? payload.content.length : 0;
     if (
       bucket === "core" &&
@@ -1211,15 +1408,61 @@ export async function patchGistFilesSerialized(
       const existingBucketGistId = reg.buckets[bucket]?.gistId || ENV_BUCKET_OVERRIDES[bucket];
       if (existingBucketGistId) {
         targetGistId = existingBucketGistId;
-      } else if (autoCreate && payload !== null) {
+      } else if (autoCreate && payload !== null && payloadSize <= SHARD_TRIGGER_BYTES) {
         const spawnedId = await ensureBucketGist(bucket, {
           initialFiles: { [fileName]: payload },
           registerFileNames: [fileName],
+          token: options?.token,
         });
         if (spawnedId) {
           // Already seeded on creation — skip redundant PATCH for this file!
           continue;
         }
+      } else if (autoCreate && payload !== null) {
+        const spawnedId = await ensureBucketGist(bucket, {
+          registerFileNames: [fileName],
+          token: options?.token,
+        });
+        if (spawnedId) targetGistId = spawnedId;
+      }
+    }
+
+    // Check if previous cached copy of this file was sharded
+    const targetSlot = getSlot(targetGistId);
+    const prevRawContent = targetSlot.snapshot?.files?.[fileName]?.content;
+    const prevManifest = parseShardManifest(prevRawContent);
+
+    // Transparent Part 1 / Part 2 / Part 3 Auto-Sharding whenever content > 550 KB!
+    if (
+      payload !== null &&
+      fileName !== GIST_REGISTRY_FILENAME &&
+      typeof payload.content === "string" &&
+      (payload.content.length > SHARD_TRIGGER_BYTES ||
+        (prevManifest && payload.content.length >= SHARD_UNSHARD_BYTES))
+    ) {
+      const manifestStr = await writeShardedFileAndBuildManifest(
+        fileName,
+        payload.content,
+        bucket,
+        prevManifest,
+        { token: options?.token, timeoutMs: options?.timeoutMs }
+      );
+      if (!manifestStr) return false;
+      payload = { content: manifestStr };
+    } else if (
+      prevManifest &&
+      (payload === null ||
+        (typeof payload.content === "string" && payload.content.length < SHARD_UNSHARD_BYTES))
+    ) {
+      // Unsharded or deleted -> clean up old shard chunks cleanly in background
+      const deletionsByGist = new Map<string, Record<string, null>>();
+      for (const oldPart of prevManifest.parts) {
+        const delBatch = deletionsByGist.get(oldPart.gistId) || {};
+        delBatch[oldPart.name] = null;
+        deletionsByGist.set(oldPart.gistId, delBatch);
+      }
+      for (const [oldGistId, delBatch] of deletionsByGist.entries()) {
+        void patchSingleGistDirect(oldGistId, delBatch, { token: options?.token });
       }
     }
 
@@ -1235,7 +1478,7 @@ export async function patchGistFilesSerialized(
     let ok = await patchSingleGistDirect(targetId, batch, options);
     if (!ok && targetId !== DEFAULT_GIST_ID && DEFAULT_GIST_ID) {
       const targetSlot = getSlot(targetId);
-      // Self-heal if dedicated bucket Gist was deleted or missing (HTTP 404)
+      // Self-heal if dedicated bucket Gist was manually deleted (HTTP 404)
       if (targetSlot.lastHttpStatus === 404) {
         ok = await patchSingleGistDirect(DEFAULT_GIST_ID, batch, options);
       }
@@ -1245,15 +1488,24 @@ export async function patchGistFilesSerialized(
   return allOk;
 }
 
+function tryCompactJsonString(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return raw;
+  try {
+    return JSON.stringify(JSON.parse(trimmed));
+  } catch {
+    return raw;
+  }
+}
+
 /**
- * 1-TAP ZERO-DATA-LOSS AUTO-SPLIT & MIGRATOR:
- *  1. Hydrates every file from your Root Gist (100% intact even if >1 MB truncated).
- *  2. Auto-spawns private Gists (`POST /gists`) for `community`, `cloud_sync`, `ops`,
- *     plus a dedicated Gist for any other non-core file over 320 KB.
- *  3. Verifies every file is safely saved in its new private Gist and recorded in
- *     `gist_registry.json`.
- *  4. ONLY after verifying all writes succeeded, deletes the old copies (plus any
- *     leftover Live TV/EPG blobs) from the Root Gist so Root drops to ~50 KB!
+ * 1-TAP ZERO-DATA-LOSS AUTO-SPLIT, COMPACT & MIGRATOR:
+ *  1. Hydrates every file from Root Gist (100% intact even if >1 MB truncated).
+ *  2. Compacts pretty-printed JSON (~40% immediate size reduction across every file!).
+ *  3. Auto-spawns private Gists (`POST /gists`) for `community`, `cloud_sync`, `ops`,
+ *     auto-sharding any >550 KB file cleanly so migration NEVER fails on big files!
+ *  4. Verifies every copy succeeded, updates `gist_registry.json`, compacts core files,
+ *     and removes migrated copies + legacy Live TV blobs from Root Gist!
  */
 export async function migrateRootGistToMultiGist(): Promise<MultiGistMigrationResult> {
   if (!isGistConfigured()) {
@@ -1290,13 +1542,14 @@ export async function migrateRootGistToMultiGist(): Promise<MultiGistMigrationRe
       const reg = await getGistRegistry(true);
       let rootBytesBefore = 0;
       const filesByBucket = new Map<string, Record<string, { content: string }>>();
+      const coreCompactUpdates: Record<string, { content: string }> = {};
       const prunedLiveFiles: string[] = [];
 
       for (const [fileName, fileObj] of Object.entries(rootSnap.files)) {
         const text =
           typeof fileObj.content === "string"
             ? fileObj.content
-            : (await readGistFileText(fileName, { gistId: DEFAULT_GIST_ID, force: false })) || "";
+            : (await readSingleRawFileFromTarget(DEFAULT_GIST_ID, fileName, { force: false })) || "";
         rootBytesBefore += Math.max(fileObj.size || 0, text.length);
 
         if ((BLOATED_LIVE_GIST_FILES as readonly string[]).includes(fileName)) {
@@ -1304,21 +1557,29 @@ export async function migrateRootGistToMultiGist(): Promise<MultiGistMigrationRe
           continue;
         }
 
+        const compacted = fileName.endsWith(".json") ? tryCompactJsonString(text) : text;
         let targetBucket = getLogicalBucketForFile(fileName, undefined, reg);
 
-        // If an unknown/unmapped file on Root is huge (>320 KB), give it its own dedicated Gist!
         if (
           targetBucket === "core" &&
+          fileName !== GIST_REGISTRY_FILENAME &&
           !(fileName in DEFAULT_FILE_BUCKET_MAP) &&
-          text.length > AUTO_ISOLATE_FILE_BYTES
+          compacted.length > AUTO_ISOLATE_FILE_BYTES
         ) {
           targetBucket = sanitizeBucketKey(fileName.replace(/\.json$/i, "")) || "overflow";
         }
 
         if (targetBucket !== "core") {
           const group = filesByBucket.get(targetBucket) || {};
-          group[fileName] = { content: text.trim().length > 0 ? text : "{}" };
+          group[fileName] = { content: compacted.trim().length > 0 ? compacted : "{}" };
           filesByBucket.set(targetBucket, group);
+        } else if (
+          fileName !== GIST_REGISTRY_FILENAME &&
+          compacted.length > 0 &&
+          compacted.length + 128 < text.length
+        ) {
+          // Compact bloated whitespace on core files staying on Root Gist too!
+          coreCompactUpdates[fileName] = { content: compacted };
         }
       }
 
@@ -1330,15 +1591,26 @@ export async function migrateRootGistToMultiGist(): Promise<MultiGistMigrationRe
         rootCleanupPatch[liveFile] = null;
       }
 
-      // Create or update each target bucket Gist BEFORE deleting anything from Root!
+      // Migrate each bucket BEFORE deleting anything from Root!
       for (const [bucketName, bucketFiles] of filesByBucket.entries()) {
         const fileNames = Object.keys(bucketFiles);
         let targetId = reg.buckets[bucketName]?.gistId || ENV_BUCKET_OVERRIDES[bucketName];
 
+        // Separate oversized (>550 KB) files so they auto-shard cleanly instead of overflowing PATCH
+        const normalFiles: Record<string, { content: string }> = {};
+        const oversizedFiles: Record<string, { content: string }> = {};
+        for (const [fn, payload] of Object.entries(bucketFiles)) {
+          if (payload.content.length > SHARD_TRIGGER_BYTES) {
+            oversizedFiles[fn] = payload;
+          } else {
+            normalFiles[fn] = payload;
+          }
+        }
+
         if (!targetId) {
           const desc =
             BUCKET_DESCRIPTIONS[bucketName] || `RABBiT TV — ${bucketName} (Auto-Provisioned)`;
-          const created = await createPrivateGistOnGitHub(desc, bucketFiles);
+          const created = await createPrivateGistOnGitHub(desc, normalFiles);
           if (!created.ok || !created.gistId) {
             return {
               ok: false,
@@ -1352,8 +1624,8 @@ export async function migrateRootGistToMultiGist(): Promise<MultiGistMigrationRe
           }
           targetId = created.gistId;
           createdBuckets.push(bucketName);
-        } else {
-          const patched = await patchSingleGistDirect(targetId, bucketFiles, { timeoutMs: 30000 });
+        } else if (Object.keys(normalFiles).length > 0) {
+          const patched = await patchSingleGistDirect(targetId, normalFiles, { timeoutMs: 30000 });
           if (!patched) {
             return {
               ok: false,
@@ -1363,6 +1635,44 @@ export async function migrateRootGistToMultiGist(): Promise<MultiGistMigrationRe
               rootSizeBeforeKB: Math.round(rootBytesBefore / 1024),
               rootSizeAfterKB: Math.round(rootBytesBefore / 1024),
               error: `Failed copying files into existing "${bucketName}" Gist.`,
+            };
+          }
+        }
+
+        // Write any oversized files via transparent auto-sharding into Part 1 / Part 2 / Part 3!
+        for (const [bigFn, bigPayload] of Object.entries(oversizedFiles)) {
+          const manifestStr = await writeShardedFileAndBuildManifest(
+            bigFn,
+            bigPayload.content,
+            bucketName,
+            null,
+            { timeoutMs: 30000 }
+          );
+          if (!manifestStr) {
+            return {
+              ok: false,
+              createdBuckets,
+              migratedFiles,
+              prunedLiveFiles: [],
+              rootSizeBeforeKB: Math.round(rootBytesBefore / 1024),
+              rootSizeAfterKB: Math.round(rootBytesBefore / 1024),
+              error: `Failed auto-sharding oversized file "${bigFn}" into "${bucketName}".`,
+            };
+          }
+          const manifestSaved = await patchSingleGistDirect(
+            targetId,
+            { [bigFn]: { content: manifestStr } },
+            { timeoutMs: 30000 }
+          );
+          if (!manifestSaved) {
+            return {
+              ok: false,
+              createdBuckets,
+              migratedFiles,
+              prunedLiveFiles: [],
+              rootSizeBeforeKB: Math.round(rootBytesBefore / 1024),
+              rootSizeAfterKB: Math.round(rootBytesBefore / 1024),
+              error: `Failed writing shard pointer for "${bigFn}".`,
             };
           }
         }
@@ -1385,11 +1695,29 @@ export async function migrateRootGistToMultiGist(): Promise<MultiGistMigrationRe
         };
       }
 
+      // Auto-shard any oversized core file that stays on Root Gist
+      for (const [coreFn, corePayload] of Object.entries(coreCompactUpdates)) {
+        if (corePayload.content.length > SHARD_TRIGGER_BYTES) {
+          const manifestStr = await writeShardedFileAndBuildManifest(
+            coreFn,
+            corePayload.content,
+            "core",
+            null,
+            { timeoutMs: 30000 }
+          );
+          if (manifestStr) {
+            rootCleanupPatch[coreFn] = { content: manifestStr };
+          }
+        } else {
+          rootCleanupPatch[coreFn] = corePayload;
+        }
+      }
+
       // Commit updated gist_registry.json + remove safely migrated copies from Root Gist atomically
       if (Object.keys(rootCleanupPatch).length > 0 || createdBuckets.length > 0) {
         reg.updatedAt = Date.now();
         rootCleanupPatch[GIST_REGISTRY_FILENAME] = {
-          content: JSON.stringify(reg, null, 2),
+          content: JSON.stringify(reg),
         };
 
         const cleanedRoot = await patchSingleGistDirect(DEFAULT_GIST_ID, rootCleanupPatch, {
