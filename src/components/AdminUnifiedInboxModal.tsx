@@ -17,7 +17,7 @@ import {
   type ActivationRequestRecord,
   type AdminInboxTab,
 } from "@/lib/activation-chat";
-import { fetchBugSystemData, type BugReport } from "@/lib/bugReports";
+import { fetchBugSystemData, updateBugReportStatus, type BugReport } from "@/lib/bugReports";
 import {
   fetchReferralSystemData,
   computeReferrerSummary,
@@ -179,12 +179,16 @@ async function updateBugStatusDirect(
   reportId: string,
   nextStatus: "pending" | "in_progress" | "completed"
 ): Promise<boolean> {
+  // Primary path: Multi-Gist ops-bucket aware updater via bugReports.ts
+  const primaryOk = await updateBugReportStatus(reportId, nextStatus);
+  if (primaryOk) return true;
+
+  // Legacy fallback for any custom-named bug file still sitting on Root Gist
   return runSerializedGistTransaction(async () => {
     try {
       const snap = await fetchGistSnapshot({ force: true });
       if (!snap?.files) return false;
 
-      // Dynamically locate the exact bug file inside the Gist (bug_reports.json / bugs.json / etc.)
       let targetFileName = "";
       let parsedObj: any = null;
       for (const [fn, payload] of Object.entries(snap.files)) {
@@ -209,7 +213,7 @@ async function updateBugStatusDirect(
           r?.id === reportId ? { ...r, status: nextStatus } : r
         );
         return await patchGistFilesSerialized({
-          [targetFileName]: { content: JSON.stringify(nextArr, null, 2) },
+          [targetFileName]: { content: JSON.stringify(nextArr) },
         });
       }
 
@@ -220,7 +224,7 @@ async function updateBugStatusDirect(
         ),
       };
       return await patchGistFilesSerialized({
-        [targetFileName]: { content: JSON.stringify(nextObj, null, 2) },
+        [targetFileName]: { content: JSON.stringify(nextObj) },
       });
     } catch {
       return false;
