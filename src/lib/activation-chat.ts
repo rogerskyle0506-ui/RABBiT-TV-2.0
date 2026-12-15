@@ -327,7 +327,7 @@ export async function sendUserActivationChatMessage(params: {
 
       const saved = await patchGistFilesSerialized({
         "activation_requests.json": {
-          content: JSON.stringify(nextList, null, 2),
+          content: JSON.stringify(nextList),
         },
       });
 
@@ -417,7 +417,7 @@ export async function sendAdminActivationReply(params: {
           createdAt: nowIso,
         });
         filesToPatch["keys.json"] = {
-          content: JSON.stringify(keysList, null, 2),
+          content: JSON.stringify(keysList),
         };
       }
 
@@ -457,7 +457,7 @@ export async function sendAdminActivationReply(params: {
       ].slice(0, MAX_CHAT_THREADS);
 
       filesToPatch["activation_requests.json"] = {
-        content: JSON.stringify(nextList, null, 2),
+        content: JSON.stringify(nextList),
       };
 
       const saved = await patchGistFilesSerialized(filesToPatch);
@@ -491,7 +491,7 @@ export async function markAdminThreadRead(threadId: string): Promise<boolean> {
       );
       const ok = await patchGistFilesSerialized({
         "activation_requests.json": {
-          content: JSON.stringify(updated, null, 2),
+          content: JSON.stringify(updated),
         },
       });
       if (ok && typeof window !== "undefined") {
@@ -518,7 +518,7 @@ export async function closeAdminActivationThread(
       );
       const ok = await patchGistFilesSerialized({
         "activation_requests.json": {
-          content: JSON.stringify(updated, null, 2),
+          content: JSON.stringify(updated),
         },
       });
       if (ok && typeof window !== "undefined") {
@@ -543,7 +543,7 @@ export async function reopenAdminActivationThread(
       );
       const ok = await patchGistFilesSerialized({
         "activation_requests.json": {
-          content: JSON.stringify(updated, null, 2),
+          content: JSON.stringify(updated),
         },
       });
       if (ok && typeof window !== "undefined") {
@@ -623,7 +623,7 @@ export async function redeemPushedLifetimeKey(params: {
       }
 
       const filesToPatch: Record<string, { content: string }> = {
-        "keys.json": { content: JSON.stringify(keysList, null, 2) },
+        "keys.json": { content: JSON.stringify(keysList) },
       };
 
       // Also mark the upgrade chat thread resolved with a confirmation note
@@ -649,7 +649,7 @@ export async function redeemPushedLifetimeKey(params: {
             : t
         );
         filesToPatch["activation_requests.json"] = {
-          content: JSON.stringify(nextThreads, null, 2),
+          content: JSON.stringify(nextThreads),
         };
       }
 
@@ -680,7 +680,7 @@ export async function redeemPushedLifetimeKey(params: {
           });
           if (changed) {
             filesToPatch["trial_devices.json"] = {
-              content: JSON.stringify(nextTrials, null, 2),
+              content: JSON.stringify(nextTrials),
             };
           }
         }
