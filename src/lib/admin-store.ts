@@ -4,6 +4,12 @@
 // Global Ad Blocklist Overrides, Branding & Feature Flags, and Audit Logs via GitHub Gist.
 
 import type { AppTheme } from "@/lib/settings";
+import {
+  readGistFileText,
+  patchGistFilesSerialized,
+  runSerializedGistTransaction,
+  getLastGistWriteError,
+} from "@/lib/gist-client";
 
 export const ADMIN_STORE_UPDATED_EVENT = "rabtv_admin_store_updated";
 
@@ -630,25 +636,41 @@ function safeJsonParse<T>(raw: string | undefined, fallback: T): T {
 // =============================================================================
 // GIST FETCH & ATOMIC-STYLE READ-BEFORE-WRITE PATCHING
 // =============================================================================
+const ADMIN_SNAPSHOT_FILES = [
+  "keys.json",
+  "notifications.json",
+  "sources_manifest.json",
+  "admin_config.json",
+  "branding_config.json",
+  "user_enforcement.json",
+  "adblock_overrides.json",
+  "ad_tickets.json",
+  "audit_log.json",
+] as const;
+
 async function fetchRawGistFiles(): Promise<Record<string, { content?: string }> | null> {
-  const { apiUrl, token } = resolveAdminGistConfig();
-  if (!apiUrl) return null;
+  const { gistId, token, usingPersonalVault } = resolveAdminGistConfig();
+  if (!gistId) return null;
 
-  const headers: Record<string, string> = {
-    Accept: "application/vnd.github+json",
-    "User-Agent": "RabbitTV-Admin",
+  const opts = {
+    gistId: usingPersonalVault ? gistId : undefined,
+    token: usingPersonalVault ? token : undefined,
+    force: true,
+    maxAgeMs: 0,
   };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
 
-  const res = await fetch(`${apiUrl}?t=${Date.now()}`, {
-    headers,
-    cache: "no-store",
-  });
-  if (!res.ok) return null;
-  const data = await res.json();
-  return data?.files || {};
+  const entries = await Promise.all(
+    ADMIN_SNAPSHOT_FILES.map(async (fn) => {
+      const content = await readGistFileText(fn, opts);
+      return [fn, content !== null ? { content } : undefined] as const;
+    })
+  );
+
+  const out: Record<string, { content?: string }> = {};
+  for (const [fn, payload] of entries) {
+    if (payload) out[fn] = payload;
+  }
+  return out;
 }
 
 export async function fetchFullAdminSnapshot(): Promise<{
@@ -863,32 +885,28 @@ export async function commitAdminGistFiles(options: {
 
     const payloadFiles: Record<string, { content: string }> = {
       "audit_log.json": {
-        content: JSON.stringify(nextAuditLog, null, 2),
+        content: JSON.stringify(nextAuditLog),
       },
     };
 
     for (const [filename, value] of Object.entries(options.filesToUpdate)) {
       payloadFiles[filename] = {
-        content: JSON.stringify(value, null, 2),
+        content: JSON.stringify(value),
       };
     }
 
-    const patchRes = await fetch(apiUrl, {
-      method: "PATCH",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/vnd.github+json",
-        "Content-Type": "application/json",
-        "User-Agent": "RabbitTV-Admin",
-      },
-      body: JSON.stringify({ files: payloadFiles }),
-    });
+    const { gistId, usingPersonalVault } = resolveAdminGistConfig();
+    const patchOk = await runSerializedGistTransaction(() =>
+      patchGistFilesSerialized(payloadFiles, {
+        gistId: usingPersonalVault ? gistId : undefined,
+        token: usingPersonalVault ? token : undefined,
+      })
+    );
 
-    if (!patchRes.ok) {
-      const errBody = await patchRes.json().catch(() => ({}));
+    if (!patchOk) {
       return {
         ok: false,
-        error: errBody?.message || `GitHub Gist returned HTTP ${patchRes.status}`,
+        error: getLastGistWriteError() || "GitHub Gist write failed.",
       };
     }
 
