@@ -1639,7 +1639,7 @@ function SidebarDrawerInner({
           }
 
           return await patchGistFilesSerialized({
-            "keys.json": { content: JSON.stringify(keysList, null, 2) },
+            "keys.json": { content: JSON.stringify(keysList) },
           });
         } catch (err) {
           console.error("Upgrade error", err);
