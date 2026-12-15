@@ -1192,7 +1192,7 @@ export async function syncActiveTrialTelemetry(): Promise<{
       }
 
       const saved = await patchGistFilesSerialized({
-        "trial_devices.json": { content: JSON.stringify(list, null, 2) },
+        "trial_devices.json": { content: JSON.stringify(list) },
       });
       return { revoked: false, synced: saved };
     } catch {
@@ -1249,7 +1249,7 @@ export async function setTrialRevokedState(
       };
 
       const ok = await patchGistFilesSerialized({
-        "trial_devices.json": { content: JSON.stringify(list, null, 2) },
+        "trial_devices.json": { content: JSON.stringify(list) },
       });
       if (ok && typeof window !== "undefined") {
         window.dispatchEvent(new Event(TRIALS_UPDATED_EVENT));
@@ -1307,7 +1307,7 @@ export async function setTrialManualVerified(
       };
 
       const ok = await patchGistFilesSerialized({
-        "trial_devices.json": { content: JSON.stringify(list, null, 2) },
+        "trial_devices.json": { content: JSON.stringify(list) },
       });
       if (ok && typeof window !== "undefined") {
         window.dispatchEvent(new Event(TRIALS_UPDATED_EVENT));
@@ -1396,7 +1396,7 @@ export async function generateAndPushKeyForTrial(
       };
 
       const saved = await patchGistFilesSerialized({
-        "keys.json": { content: JSON.stringify(keysList, null, 2) },
+        "keys.json": { content: JSON.stringify(keysList) },
         "activation_requests.json": {
           content: JSON.stringify([newThread, ...existingChats].slice(0, 80), null, 2),
         },
