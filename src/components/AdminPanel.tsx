@@ -40,6 +40,7 @@ import {
   runSerializedGistTransaction,
   safeJsonParse,
   generateSecureId,
+  getLastGistWriteError,
 } from "@/lib/gist-client";
 import {
   syncMySocialGovernance,
@@ -534,7 +535,7 @@ export function AdminPanel({
         createdAt: new Date().toISOString(),
       });
       return patchGistFilesSerialized({
-        "keys.json": { content: JSON.stringify(keysList, null, 2) },
+        "keys.json": { content: JSON.stringify(keysList) },
       });
     });
 
@@ -544,7 +545,12 @@ export function AdminPanel({
       setKeygenAge("");
       void fetchRemoteAdminData();
     } else {
-      setKeygenResult("⚠️ Could not save key to cloud. Check connection and try again.");
+      const detail = getLastGistWriteError();
+      setKeygenResult(
+        detail
+          ? `⚠️ Could not save key (${detail}).`
+          : "⚠️ Could not save key to cloud. Check connection and try again."
+      );
     }
   };
 
@@ -575,7 +581,7 @@ export function AdminPanel({
         })
         .filter(Boolean);
       return patchGistFilesSerialized({
-        "keys.json": { content: JSON.stringify(nextList, null, 2) },
+        "keys.json": { content: JSON.stringify(nextList) },
       });
     });
 
@@ -616,7 +622,7 @@ export function AdminPanel({
       const existing = await readGistJsonFile<any[]>("notifications.json", [], { force: true });
       const nextList = [...(Array.isArray(existing) ? existing : []), newToast];
       const ok = await patchGistFilesSerialized({
-        "notifications.json": { content: JSON.stringify(nextList, null, 2) },
+        "notifications.json": { content: JSON.stringify(nextList) },
       });
       return { ok, nextList };
     });
@@ -627,7 +633,12 @@ export function AdminPanel({
       setActiveNotifs(res.nextList);
       window.setTimeout(() => setToastPushStatus(null), 4000);
     } else {
-      setToastPushStatus("⚠️ Failed to push toast notification.");
+      const detail = getLastGistWriteError();
+      setToastPushStatus(
+        detail
+          ? `⚠️ Failed to push toast (${detail}).`
+          : "⚠️ Failed to push toast notification."
+      );
     }
   };
 
@@ -643,7 +654,7 @@ export function AdminPanel({
       : activeNotifs.filter((n) => n.id !== toastId);
 
     const ok = await patchGistFilesSerialized({
-      "notifications.json": { content: JSON.stringify(updatedList, null, 2) },
+      "notifications.json": { content: JSON.stringify(updatedList) },
     });
 
     if (ok) {
