@@ -520,7 +520,7 @@ export function WebAuthGate({
     void runLiveCheck(false);
 
     const heartbeat = window.setInterval(() => {
-      void runLiveCheck(false);
+      if (!document.hidden) void runLiveCheck(false);
     }, 4 * 60 * 1000);
 
     const onVis = () => {
