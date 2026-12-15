@@ -483,7 +483,7 @@ export async function setUserFeatureRestrictions(params: {
     const ok = await patchGistFilesSerialized(
       {
         [SOCIAL_GOVERNANCE_FILE]: {
-          content: JSON.stringify(doc, null, 2),
+          content: JSON.stringify(doc),
         },
       },
       { bucket: "community" }
@@ -551,7 +551,7 @@ export async function adminSetModeratorPermission(params: {
     const ok = await patchGistFilesSerialized(
       {
         [SOCIAL_GOVERNANCE_FILE]: {
-          content: JSON.stringify(doc, null, 2),
+          content: JSON.stringify(doc),
         },
       },
       { bucket: "community" }
