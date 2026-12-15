@@ -1,6 +1,6 @@
 // src/components/SportsSimulationPanel.tsx
 import React, { useEffect, useState, useCallback, memo } from "react";
-import type { AppTheme } from "@/lib/settings";
+import { type AppTheme, getClockFormat, formatAppTime } from "@/lib/settings";
 import type {
   LiveSportMatch,
   MatchLiveStatsDetail,
@@ -27,6 +27,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
   const [loading, setLoading] = useState<boolean>(true);
   const [activeSubTab, setActiveSubTab] = useState<SimSubTab>("breakdown");
   const [manualNonce, setManualNonce] = useState<number>(0);
+  const [rerunToast, setRerunToast] = useState<string | null>(null);
 
   const liveScoreKey = `${liveDetail?.state || match.state}:${
     liveDetail?.awayTeam?.score ?? match.awayTeam?.score ?? "0"
@@ -37,20 +38,40 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
+    const isManualRerun = manualNonce > 0;
     setLoading(true);
+    if (isManualRerun) {
+      setRerunToast("🎲 Running 10 fresh game simulations…");
+    }
 
-    void runTenGameSimulations({
-      match,
-      liveDetail,
-      forceResimulate: manualNonce > 0,
-      signal: controller.signal,
-    })
-      .then((res) => {
+    const minSpinDelay = isManualRerun
+      ? new Promise<void>((resolve) => window.setTimeout(resolve, 340))
+      : Promise.resolve();
+
+    void Promise.all([
+      runTenGameSimulations({
+        match,
+        liveDetail,
+        forceResimulate: isManualRerun,
+        rerunNonce: manualNonce,
+        signal: controller.signal,
+      }),
+      minSpinDelay,
+    ])
+      .then(([res]) => {
         if (!active || controller.signal.aborted) return;
         setBundle(res);
+        if (isManualRerun) {
+          const ts = formatAppTime(Date.now(), getClockFormat());
+          setRerunToast(
+            `✓ Fresh 10-Sim Batch #${manualNonce + 1} complete at ${ts} (${res.awayAbbr} ${res.projectedAwayScore} – ${res.homeAbbr} ${res.projectedHomeScore})`
+          );
+        }
       })
       .catch(() => {
-        // non-fatal fallback
+        if (active && isManualRerun) {
+          setRerunToast("Could not refresh simulations — try again.");
+        }
       })
       .finally(() => {
         if (active && !controller.signal.aborted) {
@@ -136,11 +157,26 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
           type="button"
           disabled={loading}
           onClick={handleRerun}
-          className="self-start sm:self-center shrink-0 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 px-3.5 py-2 text-xs font-black text-white cursor-pointer disabled:opacity-50 transition"
+          className="self-start sm:self-center shrink-0 rounded-xl border border-white/25 bg-white/12 hover:bg-white/22 px-3.5 py-2 text-xs font-black text-white cursor-pointer disabled:opacity-60 transition inline-flex items-center gap-1.5"
         >
-          {loading ? "Simulating..." : "↻ Re-Run 10 Sims"}
+          <span className={loading ? "inline-block animate-spin" : ""}>↻</span>
+          <span>{loading ? "Simulating 10x…" : "Re-Run 10 Sims"}</span>
         </button>
       </div>
+
+      {rerunToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`rounded-xl border px-3.5 py-2 text-xs font-black transition ${
+            loading
+              ? "border-amber-400/45 bg-amber-950/55 text-amber-200 animate-pulse"
+              : "border-emerald-400/50 bg-emerald-950/60 text-emerald-200"
+          }`}
+        >
+          {rerunToast}
+        </div>
+      )}
 
       {loading && !bundle ? (
         <div className="rabtv-sim-card p-6 text-center space-y-2 animate-pulse">
@@ -155,41 +191,46 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
         <div className="space-y-4">
           {/* 1. ALWAYS-VISIBLE HERO CONSENSUS CARD (Spacious, Uncrowded on 360px Phones!) */}
           <div className="rabtv-sim-card p-4 sm:p-5 space-y-4">
-            {/* Win Probabilities + Averaged Final Score */}
-            <div className="grid grid-cols-3 items-center gap-2">
-              <div className="min-w-0 text-left space-y-0.5">
-                <span className="block text-[10px] font-bold uppercase tracking-wide text-zinc-400 truncate">
-                  {bundle.awayAbbr} Win
-                </span>
-                <span className="block text-xl sm:text-2xl font-black text-amber-300 tabular-nums leading-none">
-                  {bundle.awayWinPct}%
-                </span>
-                <span className="block text-[10px] text-zinc-400 truncate">
-                  {bundle.awaySnapshot.overallRecord}
-                </span>
+            {/* Win Probabilities + Averaged Final Score (Zero Overlap Even With Long NHL Records!) */}
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-3 items-start gap-2">
+                <div className="min-w-0 text-left space-y-0.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wide text-zinc-400 truncate">
+                    {bundle.awayAbbr} Win
+                  </span>
+                  <span className="block text-xl sm:text-2xl font-black text-amber-300 tabular-nums leading-none">
+                    {bundle.awayWinPct}%
+                  </span>
+                  <span className="block text-[10px] text-zinc-400 truncate">
+                    {bundle.awaySnapshot.overallRecord.split(",")[0]}
+                  </span>
+                </div>
+
+                <div className="min-w-0 text-center space-y-0.5">
+                  <span className="block text-[10px] font-black uppercase tracking-wider text-zinc-400">
+                    10-Sim Avg
+                  </span>
+                  <span className="block text-lg sm:text-2xl font-black text-white tabular-nums leading-tight">
+                    {bundle.projectedAwayScore} – {bundle.projectedHomeScore}
+                  </span>
+                </div>
+
+                <div className="min-w-0 text-right space-y-0.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wide text-zinc-400 truncate">
+                    {bundle.homeAbbr} Win
+                  </span>
+                  <span className="block text-xl sm:text-2xl font-black text-rose-300 tabular-nums leading-none">
+                    {bundle.homeWinPct}%
+                  </span>
+                  <span className="block text-[10px] text-zinc-400 truncate">
+                    {bundle.homeSnapshot.overallRecord.split(",")[0]}
+                  </span>
+                </div>
               </div>
 
-              <div className="min-w-0 text-center space-y-1">
-                <span className="block text-[10px] font-black uppercase tracking-wider text-zinc-400">
-                  10-Sim Avg
-                </span>
-                <span className="block text-lg sm:text-2xl font-black text-white tabular-nums leading-tight">
-                  {bundle.projectedAwayScore} – {bundle.projectedHomeScore}
-                </span>
-                <span className="inline-block rounded-full border border-white/15 bg-white/8 px-2 py-0.5 text-[9.5px] font-extrabold text-zinc-200 whitespace-nowrap">
-                  {bundle.confidenceLabel}
-                </span>
-              </div>
-
-              <div className="min-w-0 text-right space-y-0.5">
-                <span className="block text-[10px] font-bold uppercase tracking-wide text-zinc-400 truncate">
-                  {bundle.homeAbbr} Win
-                </span>
-                <span className="block text-xl sm:text-2xl font-black text-rose-300 tabular-nums leading-none">
-                  {bundle.homeWinPct}%
-                </span>
-                <span className="block text-[10px] text-zinc-400 truncate">
-                  {bundle.homeSnapshot.overallRecord}
+              <div className="flex items-center justify-center">
+                <span className="inline-block rounded-full border border-white/15 bg-white/8 px-3 py-0.5 text-[10px] font-extrabold text-zinc-200 whitespace-nowrap">
+                  {bundle.confidenceLabel} • Avg Total {bundle.projectedTotalPoints}
                 </span>
               </div>
             </div>
@@ -250,7 +291,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
 
               <div className="rounded-xl border border-white/10 bg-white/5 p-2.5 space-y-0.5 min-w-0">
                 <span className="block text-[10px] font-bold uppercase text-zinc-400">
-                  🚩 Avg Penalties
+                  🚩 {bundle.penaltyCardLabel || "Avg Penalties"}
                 </span>
                 <span className="block text-xs sm:text-sm font-black text-white tabular-nums truncate">
                   {bundle.awayAbbr} {bundle.projectedAwayPenalties} • {bundle.homeAbbr}{" "}
@@ -279,7 +320,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             {(
               [
                 { id: "breakdown", label: "📊 Breakdown" },
-                { id: "scorers", label: `🎯 Scorers (${bundle.topProjectedScorers.length})` },
+                { id: "scorers", label: `🎯 Lineup & Scorers` },
                 { id: "health", label: `🩺 Health (${bundle.injuries.length})` },
                 { id: "runs", label: "🎲 All 10 Runs" },
               ] as Array<{ id: SimSubTab; label: string }>
@@ -421,66 +462,135 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             </div>
           )}
 
-          {/* SUB-TAB 2: PROJECTED TOP SCORERS */}
+          {/* SUB-TAB 2: ACTIVE GAME-DAY LINEUP & PROJECTED TOP SCORERS */}
           {activeSubTab === "scorers" && (
-            <div className="rabtv-sim-card p-4 space-y-3">
-              <div className="space-y-0.5">
-                <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
-                  🎯 Top Projected Scorers &amp; Scoring Odds
-                </h4>
-                <p className="text-[11px] text-zinc-400">
-                  Excludes players listed Out/IR and boosts usage when a starting teammate is injured.
-                </p>
+            <div className="space-y-4">
+              {/* Active Game-Day Starting Lineups (Proves we simulate ONLY active starters + rotation!) */}
+              <div className="rabtv-sim-card p-4 space-y-3">
+                <div className="space-y-0.5">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
+                    📋 Active Game-Day Lineups Simulated
+                  </h4>
+                  <p className="text-[11px] text-zinc-400 leading-snug">
+                    Simulates only confirmed starters &amp; key rotation (deep bench excluded except for low-probability injury subs).
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {[bundle.awayLineup, bundle.homeLineup].map((lu) => (
+                    <div
+                      key={lu.teamSide}
+                      className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span
+                          className={`text-xs font-black ${
+                            lu.teamSide === "away" ? "text-amber-300" : "text-rose-300"
+                          }`}
+                        >
+                          {lu.teamAbbr} ({lu.activeRotationSize}-Man Rotation)
+                        </span>
+                        <span className="rounded-full border border-white/15 bg-black/60 px-2 py-0.5 text-[9.5px] font-bold text-zinc-300">
+                          {lu.sourceLabel}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {lu.starters.map((st, idx) => (
+                          <span
+                            key={`${lu.teamSide}-st-${idx}`}
+                            className="rounded-lg border border-white/12 bg-black/65 px-2 py-1 text-[10.5px] font-bold text-zinc-100"
+                          >
+                            {st.name}{" "}
+                            <span className="text-zinc-400 font-normal">
+                              ({st.position})
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+
+                      {lu.injuryReplacement && (
+                        <p className="text-[10px] text-zinc-400 leading-snug">
+                          Emergency injury sub:{" "}
+                          <strong className="text-zinc-200">
+                            {lu.injuryReplacement.name} ({lu.injuryReplacement.position})
+                          </strong>
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {bundle.topProjectedScorers.map((pl) => (
-                  <div
-                    key={`${pl.teamSide}-${pl.playerName}`}
-                    className="rounded-xl border border-white/10 bg-white/5 p-3 flex items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-xs sm:text-sm font-black text-white leading-snug break-words">
-                        {pl.playerName}
-                      </p>
-                      <div className="flex items-center flex-wrap gap-1.5 text-[10px]">
-                        <span
-                          className={`font-black ${
-                            pl.teamSide === "away" ? "text-amber-300" : "text-rose-300"
-                          }`}
-                        >
-                          {pl.teamAbbr} • {pl.position}
-                        </span>
-                        <span className="text-zinc-400">• {pl.roleNote}</span>
-                      </div>
-                      <div className="flex items-center flex-wrap gap-1.5 text-[10px]">
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 font-bold ${
-                            pl.healthStatus === "Healthy"
-                              ? "bg-emerald-500/15 text-emerald-300"
-                              : "bg-amber-500/20 text-amber-200"
-                          }`}
-                        >
-                          {pl.healthStatus}
-                        </span>
-                        {pl.usageBoosted && (
-                          <span className="rounded-md bg-cyan-500/20 px-1.5 py-0.5 font-bold text-cyan-200">
-                            ↑ Usage Boost
-                          </span>
-                        )}
-                      </div>
-                    </div>
+              {/* Projected Top Scorers */}
+              <div className="rabtv-sim-card p-4 space-y-3">
+                <div className="space-y-0.5">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
+                    🎯 Top Projected Scorers &amp; Scoring Odds
+                  </h4>
+                  <p className="text-[11px] text-zinc-400">
+                    Excludes Out/IR players and shifts usage onto active starters when a teammate is out.
+                  </p>
+                </div>
 
-                    <div className="text-right shrink-0 tabular-nums space-y-0.5">
-                      <span className={`block text-sm font-black ${accentText}`}>
-                        {pl.projectedPoints}
-                      </span>
-                      <span className="block text-[10px] font-bold text-zinc-300 whitespace-nowrap">
-                        {pl.scoreAnytimePct}% anytime
-                      </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {bundle.topProjectedScorers.map((pl) => (
+                    <div
+                      key={`${pl.teamSide}-${pl.playerName}`}
+                      className="rounded-xl border border-white/10 bg-white/5 p-3 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-xs sm:text-sm font-black text-white leading-snug break-words">
+                          {pl.playerName}
+                        </p>
+                        <div className="flex items-center flex-wrap gap-1.5 text-[10px]">
+                          <span
+                            className={`font-black ${
+                              pl.teamSide === "away" ? "text-amber-300" : "text-rose-300"
+                            }`}
+                          >
+                            {pl.teamAbbr} • {pl.position}
+                          </span>
+                          <span className="text-zinc-400">• {pl.roleNote}</span>
+                        </div>
+                        <div className="flex items-center flex-wrap gap-1.5 text-[10px]">
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 font-bold ${
+                              pl.isStarter
+                                ? "bg-white/12 text-white"
+                                : "bg-zinc-800 text-zinc-300"
+                            }`}
+                          >
+                            {pl.isStarter ? "STARTER" : "ROTATION"}
+                          </span>
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 font-bold ${
+                              pl.healthStatus === "Healthy"
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : "bg-amber-500/20 text-amber-200"
+                            }`}
+                          >
+                            {pl.healthStatus}
+                          </span>
+                          {pl.usageBoosted && (
+                            <span className="rounded-md bg-cyan-500/20 px-1.5 py-0.5 font-bold text-cyan-200">
+                              ↑ Usage Boost
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0 tabular-nums space-y-0.5">
+                        <span className={`block text-sm font-black ${accentText}`}>
+                          {pl.projectedPoints}
+                        </span>
+                        <span className="block text-[10px] font-bold text-zinc-300 whitespace-nowrap">
+                          {pl.scoreAnytimePct}% anytime
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             </div>
           )}
@@ -612,7 +722,8 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                         {run.overtime ? " (OT)" : ""}
                       </p>
                       <p className="text-[11px] text-zinc-300 leading-snug break-words">
-                        Top: {run.topScorerLabel} • {run.totalPenalties} total pens
+                        Game High: {run.topScorerLabel} • {run.totalPenalties} total{" "}
+                        {bundle.penaltyUnit || "penalties"}
                       </p>
                       {run.injuryEventNote && (
                         <p className="text-[10.5px] font-semibold text-amber-300 leading-snug break-words">
