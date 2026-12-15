@@ -832,14 +832,21 @@ function RootComponent() {
     };
   }, []);
 
-  // Couch Corner Clock updater (runs only when user turns it on)
+  // Couch Corner Clock updater (pauses when hidden to save CPU/battery, refreshes immediately on resume)
   useEffect(() => {
     if (!showCornerClock || typeof window === "undefined") return;
-    const refreshClock = () =>
-      setCornerClockText(formatAppTime(new Date(), getClockFormat()));
-    refreshClock();
+    const refreshClock = () => {
+      if (!document.hidden) {
+        setCornerClockText(formatAppTime(new Date(), getClockFormat()));
+      }
+    };
+    setCornerClockText(formatAppTime(new Date(), getClockFormat()));
     const interval = window.setInterval(refreshClock, 15000);
-    return () => window.clearInterval(interval);
+    document.addEventListener("visibilitychange", refreshClock);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refreshClock);
+    };
   }, [showCornerClock]);
 
   // Active Couch Sleep Timer Engine (Native APK only — OS handles sleep on Web)
