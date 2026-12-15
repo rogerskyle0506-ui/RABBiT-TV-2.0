@@ -1973,7 +1973,7 @@ export async function reportChatHarassment(input: {
     const nextReports = [report, ...list].slice(0, 200);
     const saved = await patchGistFilesSerialized(
       {
-        [REPORTS_GIST_FILE]: { content: JSON.stringify(nextReports, null, 2) },
+        [REPORTS_GIST_FILE]: { content: JSON.stringify(nextReports) },
       },
       { bucket: "community" }
     );
@@ -2131,7 +2131,7 @@ export async function updateChatReportStatus(
     const next = list.map((r) => (r.id === reportId ? { ...r, status } : r));
     const saved = await patchGistFilesSerialized(
       {
-        [REPORTS_GIST_FILE]: { content: JSON.stringify(next, null, 2) },
+        [REPORTS_GIST_FILE]: { content: JSON.stringify(next) },
       },
       { bucket: "community" }
     );
@@ -2894,7 +2894,7 @@ export async function adminDeleteAccountRecords(
         );
         if (filtered.length !== parsed.length) {
           await patchGistFilesSerialized(
-            { "community_profiles.json": { content: JSON.stringify(filtered, null, 2) } },
+            { "community_profiles.json": { content: JSON.stringify(filtered) } },
             { bucket: "community" }
           );
           deletedCount += parsed.length - filtered.length;
@@ -2924,7 +2924,7 @@ export async function adminDeleteAccountRecords(
         if (changed) {
           refData.updatedAt = Date.now();
           await patchGistFilesSerialized({
-            "referrals.json": { content: JSON.stringify(refData, null, 2) },
+            "referrals.json": { content: JSON.stringify(refData) },
           });
           touchedFiles.add("referrals.json");
         }
@@ -2958,7 +2958,7 @@ export async function adminDeleteAccountRecords(
           return true;
         });
         if (removedHere > 0) {
-          await patchGistFilesSerialized({ [fn]: { content: JSON.stringify(next, null, 2) } });
+          await patchGistFilesSerialized({ [fn]: { content: JSON.stringify(next) } });
           touchedFiles.add(fn);
           deletedCount += removedHere;
         }
