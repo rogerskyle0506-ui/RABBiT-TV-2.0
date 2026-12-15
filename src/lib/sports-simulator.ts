@@ -131,6 +131,21 @@ export interface MarketContextSnapshot {
   officialsCount?: number;
 }
 
+export type LineupSourceKind =
+  | "confirmed_lineup"
+  | "depth_chart"
+  | "active_roster";
+
+export interface TeamLineupSnapshot {
+  teamSide: "away" | "home";
+  teamAbbr: string;
+  source: LineupSourceKind;
+  sourceLabel: string;
+  activeRotationSize: number;
+  starters: Array<{ name: string; position: string; status: string }>;
+  injuryReplacement?: { name: string; position: string };
+}
+
 export interface ProjectedPlayerPerformance {
   playerName: string;
   teamSide: "away" | "home";
@@ -140,6 +155,7 @@ export interface ProjectedPlayerPerformance {
   scoreAnytimePct: number;
   healthStatus: string;
   roleNote: string;
+  isStarter: boolean;
   usageBoosted?: boolean;
 }
 
@@ -188,9 +204,11 @@ export interface GameSimulationBundle {
   closeGameProbabilityPct: number; // likelihood of a 1-possession / 1-goal / close finish
   confidenceLabel: "High Consensus" | "Moderate Edge" | "Toss-Up / Volatile";
 
-  // Deep Stat Snapshots & Factor Ledger
+  // Deep Stat Snapshots, Active Game Lineups & Factor Ledger
   awaySnapshot: TeamSplitSnapshot;
   homeSnapshot: TeamSplitSnapshot;
+  awayLineup: TeamLineupSnapshot;
+  homeLineup: TeamLineupSnapshot;
   factorLedger: SimulationFactorEdge[];
   marketContext: MarketContextSnapshot;
 
@@ -199,6 +217,9 @@ export interface GameSimulationBundle {
   topProjectedScorers: ProjectedPlayerPerformance[];
   projectedAwayPenalties: number;
   projectedHomePenalties: number;
+  scoringUnit: string;
+  penaltyUnit: string;
+  penaltyCardLabel: string;
   overtimeProbabilityPct: number;
 
   // Health & Off-Court / News Morale
@@ -223,6 +244,8 @@ interface RosterCandidate {
   jersey?: string;
   avgPoints: number;
   usageRank: number;
+  isStarter: boolean;
+  depthOrder: number; // 1 = starter, 2 = key rotation, 3 = emergency injury replacement
 }
 
 interface ScheduleFormInfo {
@@ -241,12 +264,14 @@ interface ScheduleFormInfo {
 
 const SIM_CACHE_PREFIX = "rabtv_sim10_v2_";
 const ROSTER_CACHE_PREFIX = "rabtv_sim_roster_v2_";
+const DEPTH_CACHE_PREFIX = "rabtv_sim_depth_v1_";
 const NEWS_CACHE_PREFIX = "rabtv_sim_news_v2_";
 const STATS_CACHE_PREFIX = "rabtv_sim_tstats_v2_";
 const SCHED_CACHE_PREFIX = "rabtv_sim_sched_v2_";
 
 const simMemoryCache = new Map<string, GameSimulationBundle>();
 const rosterMemCache = new Map<string, { ts: number; players: RosterCandidate[] }>();
+const depthMemCache = new Map<string, { ts: number; players: RosterCandidate[] }>();
 const newsMemCache = new Map<string, { ts: number; articles: any[] }>();
 const teamStatsMemCache = new Map<string, { ts: number; stats: Record<string, number> }>();
 const scheduleMemCache = new Map<string, { ts: number; events: any[] }>();
@@ -352,9 +377,15 @@ function getSportDefaults(category: LiveSportCategoryId): {
   periods: number;
   periodPrefix: string;
   baseScorePerTeam: number;
+  minScorePerTeam: number;
+  maxScorePerTeam: number;
   periodSigma: number;
   basePenaltiesPerTeam: number;
+  minPenPerTeam: number;
+  maxPenPerTeam: number;
   baseDurationMin: number;
+  minDurationMin: number;
+  maxDurationMin: number;
   homeEdgePoints: number;
   closeMarginThreshold: number;
   scoringUnit: string;
@@ -366,10 +397,16 @@ function getSportDefaults(category: LiveSportCategoryId): {
       return {
         periods: 4,
         periodPrefix: "Q",
-        baseScorePerTeam: 112.5,
-        periodSigma: 5.6,
+        baseScorePerTeam: 113.0,
+        minScorePerTeam: 95,
+        maxScorePerTeam: 132,
+        periodSigma: 4.5,
         basePenaltiesPerTeam: 19.6,
+        minPenPerTeam: 13,
+        maxPenPerTeam: 27,
         baseDurationMin: 138,
+        minDurationMin: 126,
+        maxDurationMin: 172,
         homeEdgePoints: 2.5,
         closeMarginThreshold: 6,
         scoringUnit: "pts",
@@ -381,23 +418,35 @@ function getSportDefaults(category: LiveSportCategoryId): {
         periods: 3,
         periodPrefix: "P",
         baseScorePerTeam: 3.05,
+        minScorePerTeam: 1.8,
+        maxScorePerTeam: 4.8,
         periodSigma: 0.95,
-        basePenaltiesPerTeam: 3.7,
+        basePenaltiesPerTeam: 3.6,
+        minPenPerTeam: 1.8,
+        maxPenPerTeam: 6.5,
         baseDurationMin: 152,
+        minDurationMin: 140,
+        maxDurationMin: 185,
         homeEdgePoints: 0.24,
         closeMarginThreshold: 1,
         scoringUnit: "goals",
-        penaltyUnit: "pens",
+        penaltyUnit: "penalties",
         allowTie: false,
       };
     case "american-football":
       return {
         periods: 4,
         periodPrefix: "Q",
-        baseScorePerTeam: 22.6,
+        baseScorePerTeam: 22.8,
+        minScorePerTeam: 12,
+        maxScorePerTeam: 36,
         periodSigma: 5.2,
         basePenaltiesPerTeam: 6.2,
+        minPenPerTeam: 3.0,
+        maxPenPerTeam: 11.0,
         baseDurationMin: 192,
+        minDurationMin: 178,
+        maxDurationMin: 228,
         homeEdgePoints: 2.0,
         closeMarginThreshold: 7,
         scoringUnit: "pts",
@@ -409,13 +458,19 @@ function getSportDefaults(category: LiveSportCategoryId): {
         periods: 9,
         periodPrefix: "I",
         baseScorePerTeam: 4.45,
+        minScorePerTeam: 2.5,
+        maxScorePerTeam: 6.8,
         periodSigma: 0.85,
-        basePenaltiesPerTeam: 1.3,
+        basePenaltiesPerTeam: 1.2,
+        minPenPerTeam: 0.3,
+        maxPenPerTeam: 3.2,
         baseDurationMin: 162,
+        minDurationMin: 142,
+        maxDurationMin: 210,
         homeEdgePoints: 0.28,
         closeMarginThreshold: 2,
         scoringUnit: "runs",
-        penaltyUnit: "errs",
+        penaltyUnit: "errors",
         allowTie: false,
       };
     case "football":
@@ -423,9 +478,15 @@ function getSportDefaults(category: LiveSportCategoryId): {
         periods: 2,
         periodPrefix: "H",
         baseScorePerTeam: 1.38,
+        minScorePerTeam: 0.6,
+        maxScorePerTeam: 2.9,
         periodSigma: 0.80,
         basePenaltiesPerTeam: 11.4,
+        minPenPerTeam: 6.0,
+        maxPenPerTeam: 18.0,
         baseDurationMin: 116,
+        minDurationMin: 108,
+        maxDurationMin: 132,
         homeEdgePoints: 0.28,
         closeMarginThreshold: 1,
         scoringUnit: "goals",
@@ -437,9 +498,15 @@ function getSportDefaults(category: LiveSportCategoryId): {
         periods: 4,
         periodPrefix: "P",
         baseScorePerTeam: 24,
+        minScorePerTeam: 10,
+        maxScorePerTeam: 45,
         periodSigma: 4.2,
         basePenaltiesPerTeam: 5,
+        minPenPerTeam: 1,
+        maxPenPerTeam: 12,
         baseDurationMin: 145,
+        minDurationMin: 120,
+        maxDurationMin: 190,
         homeEdgePoints: 1.0,
         closeMarginThreshold: 4,
         scoringUnit: "pts",
@@ -698,11 +765,14 @@ function pickStat(
   seasonStats: Record<string, number>,
   boxStats: any[],
   keys: string[],
-  fallback: number
+  fallback: number,
+  minAllowed = 0.01,
+  maxAllowed = 10000
 ): number {
   for (const k of keys) {
-    if (seasonStats[k] !== undefined && seasonStats[k] > 0) {
-      return seasonStats[k];
+    const v = seasonStats[k];
+    if (v !== undefined && Number.isFinite(v) && v >= minAllowed && v <= maxAllowed) {
+      return v;
     }
   }
   for (const k of keys) {
@@ -716,7 +786,9 @@ function pickStat(
       const val = parseFloat(
         String(hit.displayValue ?? hit.value ?? "").replace(/[^0-9.-]/g, "")
       );
-      if (Number.isFinite(val) && val > 0) return val;
+      if (Number.isFinite(val) && val >= minAllowed && val <= maxAllowed) {
+        return val;
+      }
     }
   }
   return fallback;
@@ -859,59 +931,120 @@ function extractTeamSnapshots(
     seasonStats: Record<string, number>,
     boxStats: any[]
   ): TeamSplitSnapshot => {
-    const ppgFallback =
-      form.recentAvgFor > 0 ? form.recentAvgFor : defaults.baseScorePerTeam;
-    const paFallback =
-      form.recentAvgAgainst > 0 ? form.recentAvgAgainst : defaults.baseScorePerTeam;
+    const cat = (match.category as LiveSportCategoryId) || "basketball";
+    const clampedRecentFor =
+      form.recentAvgFor >= defaults.minScorePerTeam && form.recentAvgFor <= defaults.maxScorePerTeam
+        ? form.recentAvgFor
+        : defaults.baseScorePerTeam;
+    const clampedRecentAgainst =
+      form.recentAvgAgainst >= defaults.minScorePerTeam && form.recentAvgAgainst <= defaults.maxScorePerTeam
+        ? form.recentAvgAgainst
+        : defaults.baseScorePerTeam;
+
+    const ppgKeys =
+      cat === "hockey"
+        ? ["avggoals", "goalsforpergame", "goalspergame"]
+        : cat === "baseball"
+          ? ["avgruns", "runspergame"]
+          : cat === "football"
+            ? ["avggoals", "goalspergame"]
+            : ["avgpoints", "pointspergame", "ppg", "totalpointspergame"];
+
+    const paKeys =
+      cat === "hockey"
+        ? ["avggoalsagainst", "goalsagainstaverage", "goalsagainstpergame", "gaa"]
+        : cat === "baseball"
+          ? ["era", "avgrunsagainst", "runsagainstpergame"]
+          : cat === "football"
+            ? ["avggoalsagainst", "goalsagainstpergame"]
+            : ["avgpointsagainst", "pointsagainst", "opppointspergame"];
+
+    const penKeys =
+      cat === "hockey"
+        ? ["penaltiespergame", "avgpenalties"]
+        : cat === "basketball"
+          ? ["avgfouls", "foulspergame", "personalfoulspergame"]
+          : cat === "american-football"
+            ? ["penaltiespergame", "avgpenalties"]
+            : cat === "baseball"
+              ? ["errorspergame", "avgerrors"]
+              : ["foulspergame", "avgfouls"];
 
     const ppg = pickStat(
       seasonStats,
       boxStats,
-      ["avgpoints", "pointspergame", "ppg", "avggoals", "goalsforpergame", "runspergame", "totalpointspergame"],
-      ppgFallback
+      ppgKeys,
+      clampedRecentFor,
+      defaults.minScorePerTeam,
+      defaults.maxScorePerTeam
     );
     const pointsAgainst = pickStat(
       seasonStats,
       boxStats,
-      ["avgpointsagainst", "pointsagainst", "opppointspergame", "goalsagainstaverage", "goalsagainstpergame", "era"],
-      paFallback
+      paKeys,
+      clampedRecentAgainst,
+      defaults.minScorePerTeam,
+      defaults.maxScorePerTeam
     );
     const fgPct = pickStat(
       seasonStats,
       boxStats,
-      ["fieldgoalpct", "fg%", "shootingpct", "avg"],
-      45
+      ["fieldgoalpct", "fg%", "shootingpct"],
+      45,
+      5,
+      75
     );
     const threePtPct = pickStat(
       seasonStats,
       boxStats,
       ["threepointfieldgoalpct", "3p%", "3pt%", "powerplaypct"],
-      35
+      35,
+      5,
+      65
     );
     const ftPct = pickStat(
       seasonStats,
       boxStats,
       ["freethrowpct", "ft%", "penaltykillpct"],
-      78
+      78,
+      40,
+      98
     );
     const reboundsOrShots = pickStat(
       seasonStats,
       boxStats,
-      ["avgrebounds", "reboundspergame", "totalrebounds", "shotspergame", "shotsongoal", "hits"],
-      42
+      ["avgrebounds", "reboundspergame", "shotspergame", "shotsongoal"],
+      cat === "hockey" ? 30 : 42,
+      5,
+      65
     );
     const turnoversPerGame = pickStat(
       seasonStats,
       boxStats,
-      ["avgturnovers", "turnoverspergame", "turnovers", "giveaways"],
-      13.5
+      ["avgturnovers", "turnoverspergame"],
+      13.5,
+      0.5,
+      25
     );
-    const penaltiesPerGame = pickStat(
+    // Strict per-game penalty bounds so season-total PIM (like 393!) can NEVER leak in!
+    let penaltiesPerGame = pickStat(
       seasonStats,
       boxStats,
-      ["avgfouls", "fouls", "personalfouls", "penaltiespergame", "penalties", "penaltyminutes"],
-      defaults.basePenaltiesPerTeam
+      penKeys,
+      defaults.basePenaltiesPerTeam,
+      defaults.minPenPerTeam,
+      defaults.maxPenPerTeam
     );
+    if (cat === "hockey" && penaltiesPerGame === defaults.basePenaltiesPerTeam) {
+      // Optional conversion from per-game PIM (typically 6–14 PIM/game -> divide by 2.2 mins per call)
+      const pimPerGame = pickStat(seasonStats, boxStats, ["avgpenaltyminutes", "pimpergame"], 0, 4, 16);
+      if (pimPerGame > 0) {
+        penaltiesPerGame = Math.max(
+          defaults.minPenPerTeam,
+          Math.min(defaults.maxPenPerTeam, pimPerGame / 2.2)
+        );
+      }
+    }
 
     // Derive normalized pace index around 1.0
     const paceRaw = (ppg + pointsAgainst) / Math.max(1, defaults.baseScorePerTeam * 2);
@@ -1183,9 +1316,157 @@ function analyzeTeamNewsMorale(
   };
 }
 
+/** Filters out non-scoring positions (goalies, kickers/linemen/defenders, pitchers) from scorer pools */
+function isScoringPositionForSport(category: LiveSportCategoryId, pos: string): boolean {
+  const p = String(pos || "").toUpperCase().trim();
+  if (!p) return true;
+  if (category === "hockey") {
+    return p !== "G" && p !== "GK";
+  }
+  if (category === "american-football") {
+    return /^(QB|RB|FB|WR|TE|PK|K)$/.test(p);
+  }
+  if (category === "baseball") {
+    return !/^(P|SP|RP|CP|LHP|RHP)$/.test(p);
+  }
+  if (category === "football") {
+    return p !== "G" && p !== "GK";
+  }
+  return true;
+}
+
+/** Sport-realistic active game-day rotation limits (so we NEVER simulate the entire 15–53 man roster!) */
+function getSportLineupLimits(category: LiveSportCategoryId): {
+  starterSlots: number;
+  activeRotationMax: number;
+} {
+  switch (category) {
+    case "basketball":
+      return { starterSlots: 5, activeRotationMax: 8 }; // 5 starters + 3 key bench
+    case "hockey":
+      return { starterSlots: 5, activeRotationMax: 9 }; // Top 2 lines + top D pair (skaters)
+    case "american-football":
+      return { starterSlots: 5, activeRotationMax: 7 }; // QB1, RB1, WR1, WR2, TE1 + RB2/WR3
+    case "baseball":
+      return { starterSlots: 9, activeRotationMax: 9 }; // Starting 9 batting order
+    case "football":
+      return { starterSlots: 6, activeRotationMax: 8 }; // Attacking/midfield XI core + top subs
+    default:
+      return { starterSlots: 5, activeRotationMax: 8 };
+  }
+}
+
+/**
+ * Fetches official ESPN team Depth Chart (`/teams/{id}/depthcharts`, cached 6 hours)
+ * so pre-game simulations use true Starters (depth 1) & Top Rotation (depth 2)
+ * instead of arbitrary full-roster lists.
+ */
+async function fetchTeamDepthChartCandidates(
+  sport: string,
+  league: string,
+  category: LiveSportCategoryId,
+  teamId?: string,
+  signal?: AbortSignal
+): Promise<RosterCandidate[]> {
+  if (!teamId) return [];
+  const cacheKey = `${league}:${teamId}`;
+  const mem = depthMemCache.get(cacheKey);
+  if (mem && Date.now() - mem.ts < 6 * 60 * 60 * 1000) return mem.players;
+
+  if (typeof window !== "undefined") {
+    try {
+      const raw = sessionStorage.getItem(`${DEPTH_CACHE_PREFIX}${cacheKey}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Date.now() - parsed.ts < 6 * 60 * 60 * 1000 && Array.isArray(parsed.players)) {
+          setBounded(depthMemCache, cacheKey, parsed);
+          return parsed.players;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const url = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/teams/${encodeURIComponent(
+    teamId
+  )}/depthcharts`;
+  const data = await fetchJsonSafe<any>(url, 5500, signal);
+
+  const starters: RosterCandidate[] = [];
+  const backups: RosterCandidate[] = [];
+  const reserves: RosterCandidate[] = [];
+  const seen = new Set<string>();
+
+  const items: any[] = Array.isArray(data?.items)
+    ? data.items
+    : Array.isArray(data?.depthchart)
+      ? data.depthchart
+      : [];
+
+  for (const chart of items) {
+    const chartName = String(chart?.name || "").toLowerCase();
+    // For NFL/CFB, skip defensive & special-teams depth charts when picking scoring lineup
+    if (
+      category === "american-football" &&
+      /(defense|defensive|special teams|nickel|dime)/i.test(chartName)
+    ) {
+      continue;
+    }
+
+    const posObj = chart?.positions || {};
+    for (const posEntry of Object.values(posObj) as any[]) {
+      const posAbbr = String(
+        posEntry?.position?.abbreviation || posEntry?.position?.name || ""
+      ).toUpperCase();
+      if (!isScoringPositionForSport(category, posAbbr)) continue;
+
+      const athletes: any[] = Array.isArray(posEntry?.athletes) ? posEntry.athletes : [];
+      athletes.slice(0, 3).forEach((ath, depthIdx) => {
+        const nm = String(ath?.shortName || ath?.displayName || "").trim();
+        if (!nm) return;
+        const low = nm.toLowerCase();
+        if (seen.has(low)) return;
+        seen.add(low);
+
+        const cand: RosterCandidate = {
+          id: String(ath?.id || `dc-${posAbbr}-${depthIdx}-${nm}`),
+          name: nm,
+          position: posAbbr || String(ath?.position?.abbreviation || "ATH").toUpperCase(),
+          jersey: ath?.jersey ? String(ath.jersey) : undefined,
+          avgPoints: 0,
+          usageRank: depthIdx === 0 ? starters.length + 1 : 6 + backups.length,
+          isStarter: depthIdx === 0,
+          depthOrder: depthIdx + 1,
+        };
+        if (depthIdx === 0) starters.push(cand);
+        else if (depthIdx === 1) backups.push(cand);
+        else reserves.push(cand);
+      });
+    }
+  }
+
+  const players = [...starters, ...backups, ...reserves].map((p, idx) => ({
+    ...p,
+    usageRank: idx + 1,
+  }));
+
+  setBounded(depthMemCache, cacheKey, { ts: Date.now(), players });
+  try {
+    sessionStorage.setItem(
+      `${DEPTH_CACHE_PREFIX}${cacheKey}`,
+      JSON.stringify({ ts: Date.now(), players })
+    );
+  } catch {
+    // ignore
+  }
+  return players;
+}
+
 async function fetchTeamRosterCandidates(
   sport: string,
   league: string,
+  category: LiveSportCategoryId,
   teamId?: string,
   signal?: AbortSignal
 ): Promise<RosterCandidate[]> {
@@ -1222,8 +1503,14 @@ async function fetchTeamRosterCandidates(
   }
 
   const players: RosterCandidate[] = rawAthletes
-    .filter((a) => a?.displayName && a?.status?.type !== "inactive")
-    .slice(0, 14)
+    .filter((a) => {
+      if (!a?.displayName) return false;
+      const st = String(a?.status?.type || a?.status?.name || "").toLowerCase();
+      if (st.includes("inactive") || st.includes("injured") || st.includes("out")) return false;
+      const pos = String(a?.position?.abbreviation || "").toUpperCase();
+      return isScoringPositionForSport(category, pos);
+    })
+    .slice(0, 12)
     .map((a, idx) => ({
       id: String(a.id || idx),
       name: String(a.shortName || a.displayName),
@@ -1231,6 +1518,8 @@ async function fetchTeamRosterCandidates(
       jersey: a.jersey ? String(a.jersey) : undefined,
       avgPoints: 0,
       usageRank: idx + 1,
+      isStarter: idx < 5,
+      depthOrder: idx < 5 ? 1 : idx < 9 ? 2 : 3,
     }));
 
   setBounded(rosterMemCache, cacheKey, { ts: Date.now(), players });
@@ -1253,9 +1542,10 @@ export async function runTenGameSimulations(params: {
   match: LiveSportMatch;
   liveDetail?: MatchLiveStatsDetail | null;
   forceResimulate?: boolean;
+  rerunNonce?: number;
   signal?: AbortSignal;
 }): Promise<GameSimulationBundle> {
-  const { match, liveDetail, forceResimulate, signal } = params;
+  const { match, liveDetail, forceResimulate, rerunNonce = 0, signal } = params;
   const category = (match.category as LiveSportCategoryId) || "basketball";
   const defaults = getSportDefaults(category);
   const isLowRam = getHardwareLimits().effectiveMode === "low";
@@ -1323,6 +1613,8 @@ export async function runTenGameSimulations(params: {
     homeSchedEvents,
     awayNews,
     homeNews,
+    awayDepthChart,
+    homeDepthChart,
     awayRoster,
     homeRoster,
   ] = await Promise.all([
@@ -1345,10 +1637,16 @@ export async function runTenGameSimulations(params: {
       ? fetchTeamNewsArticles(match.espnSport!, match.espnLeague!, homeId, signal)
       : Promise.resolve([]),
     canQueryTeamEndpoints
-      ? fetchTeamRosterCandidates(match.espnSport!, match.espnLeague!, awayId, signal)
+      ? fetchTeamDepthChartCandidates(match.espnSport!, match.espnLeague!, category, awayId, signal)
       : Promise.resolve([]),
     canQueryTeamEndpoints
-      ? fetchTeamRosterCandidates(match.espnSport!, match.espnLeague!, homeId, signal)
+      ? fetchTeamDepthChartCandidates(match.espnSport!, match.espnLeague!, category, homeId, signal)
+      : Promise.resolve([]),
+    canQueryTeamEndpoints
+      ? fetchTeamRosterCandidates(match.espnSport!, match.espnLeague!, category, awayId, signal)
+      : Promise.resolve([]),
+    canQueryTeamEndpoints
+      ? fetchTeamRosterCandidates(match.espnSport!, match.espnLeague!, category, homeId, signal)
       : Promise.resolve([]),
   ]);
 
@@ -1399,24 +1697,23 @@ export async function runTenGameSimulations(params: {
     0.32 * homeL10Win +
     parseStreakBonus(teams.home.streak);
 
-  // Base Pace-Adjusted Offensive vs Defensive Rating Expectation
-  const combinedPace = (teams.away.paceIndex + teams.home.paceIndex) / 2;
-  const baseAwayOff = ((teams.away.ppg + teams.home.pointsAgainst) / 2) * combinedPace;
-  const baseHomeOff = ((teams.home.ppg + teams.away.pointsAgainst) / 2) * combinedPace;
+  // Base Offensive vs Opponent Defensive Expectation (NO pace double-counting: PPG/PA already include pace!)
+  const baseAwayOff = (teams.away.ppg + teams.home.pointsAgainst) / 2;
+  const baseHomeOff = (teams.home.ppg + teams.away.pointsAgainst) / 2;
 
   // Individual Additive Edge Components (positive favors HOME, negative favors AWAY)
   const efficiencyEdge = baseHomeOff - baseAwayOff;
   const venueHomeEdge =
     defaults.homeEdgePoints * (marketContext.isHighAltitude ? 1.32 : 1.0);
 
-  // Rest & Fatigue Edge (Back-to-Back costs ~2.4% scoring margin, extra rest helps)
+  // Rest & Fatigue Edge (Back-to-Back costs ~2.0% margin, extra rest helps)
   const restDiff =
     teams.home.restDays !== null && teams.away.restDays !== null
       ? Math.max(-2, Math.min(2, teams.home.restDays - teams.away.restDays))
       : 0;
   const b2bDelta = (teams.away.isBackToBack ? 1 : 0) - (teams.home.isBackToBack ? 1 : 0);
   const restEdgePts =
-    (b2bDelta * 0.022 + restDiff * 0.008) * defaults.baseScorePerTeam;
+    (b2bDelta * 0.020 + restDiff * 0.007) * defaults.baseScorePerTeam;
 
   // Form, Streak & Head-to-Head Edge
   const formDelta = homeStrength - awayStrength;
@@ -1425,43 +1722,52 @@ export async function runTenGameSimulations(params: {
       ? Math.max(-1, Math.min(1, -awayForm.h2hAvgMargin / Math.max(1, defaults.baseScorePerTeam * 0.12)))
       : 0;
   const formAndH2hEdgePts =
-    (formDelta * 0.22 + h2hNudge * 0.015) * defaults.baseScorePerTeam;
+    (formDelta * 0.18 + h2hNudge * 0.014) * defaults.baseScorePerTeam;
 
-  // Injury Impact Edge
+  // Realistic Injury Impact (Replacement players still fill minutes: max team net drop ~5.5%, NOT 18%!)
   const awayInjSev = injuries
     .filter((i) => i.teamSide === "away")
     .reduce((s, i) => s + i.impactWeight, 0);
   const homeInjSev = injuries
     .filter((i) => i.teamSide === "home")
     .reduce((s, i) => s + i.impactWeight, 0);
-  const awayInjPct = Math.min(0.18, awayInjSev * 0.030);
-  const homeInjPct = Math.min(0.18, homeInjSev * 0.030);
+  const awayInjPct = Math.min(0.055, awayInjSev * 0.011);
+  const homeInjPct = Math.min(0.055, homeInjSev * 0.011);
   const injuryEdgePts = (awayInjPct - homeInjPct) * defaults.baseScorePerTeam;
 
   // News & Off-Court Morale Edge
   const moraleEdgePts =
-    ((homeMorale.moraleScore - awayMorale.moraleScore) * 0.0045) *
-    defaults.baseScorePerTeam;
+    (homeMorale.moraleScore - awayMorale.moraleScore) * 0.0035 * defaults.baseScorePerTeam;
 
   // Combine into expected full-game scores
   let expectedAwayFull =
-    baseAwayOff * (1 - awayInjPct) * (1 + awayMorale.moraleScore * 0.004) -
+    baseAwayOff * (1 - awayInjPct) * (1 + awayMorale.moraleScore * 0.003) -
     (venueHomeEdge + restEdgePts + formAndH2hEdgePts) * 0.45;
   let expectedHomeFull =
-    baseHomeOff * (1 - homeInjPct) * (1 + homeMorale.moraleScore * 0.004) +
+    baseHomeOff * (1 - homeInjPct) * (1 + homeMorale.moraleScore * 0.003) +
     (venueHomeEdge + restEdgePts + formAndH2hEdgePts) * 0.55;
 
-  // Gentle Market Total Calibration (25% blend with Vegas Over/Under if available so pace stays ultra-realistic!)
-  if (marketContext.overUnder && marketContext.overUnder > 0) {
+  // Market Over/Under Total Calibration (50% blend with official O/U so NBA/NHL/NFL totals stay dead-on realistic!)
+  if (
+    marketContext.overUnder &&
+    marketContext.overUnder >= defaults.minScorePerTeam * 1.4 &&
+    marketContext.overUnder <= defaults.maxScorePerTeam * 2.2
+  ) {
     const curTotal = Math.max(1, expectedAwayFull + expectedHomeFull);
-    const calibratedTotal = 0.75 * curTotal + 0.25 * marketContext.overUnder;
+    const calibratedTotal = 0.50 * curTotal + 0.50 * marketContext.overUnder;
     const scale = calibratedTotal / curTotal;
     expectedAwayFull *= scale;
     expectedHomeFull *= scale;
   }
 
-  expectedAwayFull = Math.max(defaults.baseScorePerTeam * 0.45, expectedAwayFull);
-  expectedHomeFull = Math.max(defaults.baseScorePerTeam * 0.45, expectedHomeFull);
+  expectedAwayFull = Math.max(
+    defaults.minScorePerTeam * 0.88,
+    Math.min(defaults.maxScorePerTeam * 1.06, expectedAwayFull)
+  );
+  expectedHomeFull = Math.max(
+    defaults.minScorePerTeam * 0.88,
+    Math.min(defaults.maxScorePerTeam * 1.06, expectedHomeFull)
+  );
 
   // Build Human-Readable Factor Ledger (Every variable shown transparently!)
   const makeEdgeRow = (
@@ -1567,7 +1873,10 @@ export async function runTenGameSimulations(params: {
       .map((i) => i.playerName.toLowerCase())
   );
 
-  const extractSummaryLeaders = (side: "away" | "home", teamId: string): RosterCandidate[] => {
+  const lineupLimits = getSportLineupLimits(category);
+
+  const extractSummaryLeaders = (side: "away" | "home", teamId: string): Map<string, RosterCandidate> => {
+    const map = new Map<string, RosterCandidate>();
     const rawLeaders: any[] = Array.isArray(summaryJson?.leaders) ? summaryJson.leaders : [];
     const teamBlock = rawLeaders.find(
       (blk) =>
@@ -1575,9 +1884,7 @@ export async function runTenGameSimulations(params: {
         String(blk?.team?.abbreviation || "").toUpperCase() ===
           (side === "away" ? teams.away.abbreviation : teams.home.abbreviation)
     );
-    if (!teamBlock || !Array.isArray(teamBlock.leaders)) return [];
-    const seen = new Set<string>();
-    const out: RosterCandidate[] = [];
+    if (!teamBlock || !Array.isArray(teamBlock.leaders)) return map;
     for (const cat of teamBlock.leaders) {
       const catName = String(cat?.name || cat?.displayName || "").toLowerCase();
       if (!/(point|goal|score|touchdown|yard|rbi|home run|pass|rush|lead)/.test(catName)) {
@@ -1586,77 +1893,256 @@ export async function runTenGameSimulations(params: {
       for (const l of (cat.leaders || []).slice(0, 3)) {
         const ath = l?.athlete;
         const nm = String(ath?.shortName || ath?.displayName || "").trim();
-        if (!nm || seen.has(nm.toLowerCase()) || outNames.has(nm.toLowerCase())) continue;
-        seen.add(nm.toLowerCase());
+        if (!nm || outNames.has(nm.toLowerCase())) continue;
+        const pos = String(ath?.position?.abbreviation || "STAR").toUpperCase();
+        if (!isScoringPositionForSport(category, pos)) continue;
         const statVal = parseFloat(String(l?.displayValue || "").replace(/[^0-9.]/g, "")) || 0;
-        out.push({
-          id: String(ath?.id || `${side}-ldr-${out.length}`),
-          name: nm,
-          position: String(ath?.position?.abbreviation || "STAR").toUpperCase(),
-          avgPoints: statVal > 0 && statVal < 60 ? statVal : 0,
-          usageRank: out.length + 1,
-        });
+        const low = nm.toLowerCase();
+        if (!map.has(low)) {
+          map.set(low, {
+            id: String(ath?.id || `${side}-ldr-${map.size}`),
+            name: nm,
+            position: pos,
+            avgPoints: statVal > 0 && statVal < 60 ? statVal : 0,
+            usageRank: map.size + 1,
+            isStarter: true,
+            depthOrder: 1,
+          });
+        }
       }
     }
-    return out;
+    return map;
   };
 
-  const buildScorerPool = (
+  /** Extracts official confirmed game-day lineup from summaryJson.rosters or active boxscore starters */
+  const extractConfirmedGameLineup = (
     side: "away" | "home",
     teamId: string,
-    teamAbbr: string,
-    roster: RosterCandidate[]
+    teamAbbr: string
   ): RosterCandidate[] => {
+    const out: RosterCandidate[] = [];
+    const seen = new Set<string>();
+
+    // Source A: Official `summaryJson.rosters` (pre-game & live confirmed lineups)
+    const rawRosters: any[] = Array.isArray(summaryJson?.rosters) ? summaryJson.rosters : [];
+    const teamRosterBlock = rawRosters.find(
+      (r) =>
+        String(r?.team?.id) === teamId ||
+        String(r?.team?.abbreviation || "").toUpperCase() === teamAbbr ||
+        r?.homeAway === side
+    );
+    const rosterEntries: any[] = Array.isArray(teamRosterBlock?.roster)
+      ? teamRosterBlock.roster
+      : [];
+
+    if (rosterEntries.length > 0) {
+      const sorted = [...rosterEntries].sort((a, b) => {
+        const aS = a?.starter ? 0 : 1;
+        const bS = b?.starter ? 0 : 1;
+        if (aS !== bS) return aS - bS;
+        return (Number(a?.batOrder || a?.formationPlace || 99) - Number(b?.batOrder || b?.formationPlace || 99));
+      });
+      for (const entry of sorted) {
+        if (entry?.active === false || entry?.didNotPlay) continue;
+        const ath = entry?.athlete || entry;
+        const nm = String(ath?.shortName || ath?.displayName || "").trim();
+        if (!nm || seen.has(nm.toLowerCase()) || outNames.has(nm.toLowerCase())) continue;
+        const pos = String(
+          entry?.position?.abbreviation || ath?.position?.abbreviation || "ATH"
+        ).toUpperCase();
+        if (!isScoringPositionForSport(category, pos)) continue;
+        seen.add(nm.toLowerCase());
+        out.push({
+          id: String(ath?.id || `${side}-ros-${out.length}`),
+          name: nm,
+          position: pos,
+          jersey: ath?.jersey ? String(ath.jersey) : undefined,
+          avgPoints: 0,
+          usageRank: out.length + 1,
+          isStarter: Boolean(entry?.starter),
+          depthOrder: entry?.starter ? 1 : 2,
+        });
+      }
+      if (out.length >= 4) return out;
+    }
+
+    // Source B: Active live boxscore starters + players who actually checked into the game (excludes DNP!)
     const liveGroups =
       side === "away"
         ? liveDetail?.awayTeam?.groups || []
         : liveDetail?.homeTeam?.groups || [];
-    const fromBox: RosterCandidate[] = [];
+    const starterList: RosterCandidate[] = [];
+    const benchList: RosterCandidate[] = [];
     for (const grp of liveGroups) {
+      const grpLow = grp.groupLabel.toLowerCase();
+      if (category === "hockey" && grpLow.includes("goalie")) continue;
+      if (category === "baseball" && grpLow.includes("pitch")) continue;
+      if (category === "american-football" && /(defense|kicking|punting|return)/i.test(grpLow)) continue;
+
       for (let idx = 0; idx < grp.players.length; idx++) {
         const p = grp.players[idx];
-        if (outNames.has(p.name.toLowerCase())) continue;
+        if (!p.name || seen.has(p.name.toLowerCase()) || outNames.has(p.name.toLowerCase())) continue;
+        if (!isScoringPositionForSport(category, p.position || "")) continue;
         const ptsColIdx = grp.columns.findIndex((c) => /^(pts|g|r|td)$/i.test(c.trim()));
         const curPts = ptsColIdx >= 0 ? parseFloat(p.stats[ptsColIdx] || "0") || 0 : 0;
-        fromBox.push({
+        seen.add(p.name.toLowerCase());
+        const cand: RosterCandidate = {
           id: p.id,
           name: p.name,
           position: p.position || "ATH",
           jersey: p.jersey,
           avgPoints: curPts,
-          usageRank: idx + 1,
-        });
+          usageRank: 1,
+          isStarter: Boolean(p.starter),
+          depthOrder: p.starter ? 1 : 2,
+        };
+        if (p.starter) starterList.push(cand);
+        else benchList.push(cand);
       }
     }
 
-    if (fromBox.length >= 3) return fromBox.slice(0, 8);
-
-    const leaders = extractSummaryLeaders(side, teamId);
-    const merged: RosterCandidate[] = [...leaders];
-    const seen = new Set(merged.map((m) => m.name.toLowerCase()));
-    for (const r of roster) {
-      if (outNames.has(r.name.toLowerCase()) || seen.has(r.name.toLowerCase())) continue;
-      seen.add(r.name.toLowerCase());
-      merged.push({ ...r, usageRank: merged.length + 1 });
-      if (merged.length >= 8) break;
-    }
-
-    if (merged.length === 0) {
-      return [
-        {
-          id: `${side}-lead`,
-          name: `${teamAbbr} Primary Scorer`,
-          position: "STAR",
-          avgPoints: 0,
-          usageRank: 1,
-        },
-      ];
-    }
-    return merged;
+    const boxCombined = [...starterList, ...benchList].map((p, idx) => ({
+      ...p,
+      usageRank: idx + 1,
+    }));
+    return boxCombined;
   };
 
-  const awayPool = buildScorerPool("away", awayId, teams.away.abbreviation, awayRoster);
-  const homePool = buildScorerPool("home", homeId, teams.home.abbreviation, homeRoster);
+  /**
+   * Builds the strict game-day active lineup (Starters + Key Rotation ONLY)
+   * plus a single emergency injury replacement kept OFF the floor unless a
+   * low-probability injury event triggers in a simulation run.
+   */
+  const buildGameLineupPool = (
+    side: "away" | "home",
+    teamId: string,
+    teamAbbr: string,
+    depthChart: RosterCandidate[],
+    rosterFallback: RosterCandidate[]
+  ): {
+    activeLineup: RosterCandidate[];
+    injuryReplacement: RosterCandidate | null;
+    lineupSnapshot: TeamLineupSnapshot;
+  } => {
+    const leaderMap = extractSummaryLeaders(side, teamId);
+    const confirmed = extractConfirmedGameLineup(side, teamId, teamAbbr);
+
+    let source: LineupSourceKind = "active_roster";
+    let orderedCandidates: RosterCandidate[] = [];
+
+    if (confirmed.length >= 4) {
+      source = "confirmed_lineup";
+      orderedCandidates = confirmed;
+    } else if (depthChart.length >= 4) {
+      source = "depth_chart";
+      orderedCandidates = depthChart.filter((p) => !outNames.has(p.name.toLowerCase()));
+    } else {
+      source = "active_roster";
+      orderedCandidates = [
+        ...Array.from(leaderMap.values()),
+        ...rosterFallback.filter((p) => !outNames.has(p.name.toLowerCase())),
+      ];
+    }
+
+    // Deduplicate and enrich with known season leader scoring averages (puts real stars at top usage)
+    const deduped: RosterCandidate[] = [];
+    const seen = new Set<string>();
+
+    // Ensure healthy team leaders are always included in the active starting core
+    for (const ldr of leaderMap.values()) {
+      const low = ldr.name.toLowerCase();
+      if (outNames.has(low) || seen.has(low)) continue;
+      const inOrdered = orderedCandidates.find((c) => c.name.toLowerCase() === low);
+      seen.add(low);
+      deduped.push({
+        ...(inOrdered || ldr),
+        avgPoints: Math.max(ldr.avgPoints, inOrdered?.avgPoints || 0),
+        isStarter: true,
+        depthOrder: 1,
+      });
+    }
+
+    for (const cand of orderedCandidates) {
+      const low = cand.name.toLowerCase();
+      if (outNames.has(low) || seen.has(low)) continue;
+      seen.add(low);
+      deduped.push(cand);
+    }
+
+    // Strict game-day active rotation cap (e.g. 8-man NBA rotation, 9-man MLB lineup, NOT the whole team!)
+    const activeLineup = deduped
+      .slice(0, lineupLimits.activeRotationMax)
+      .map((p, idx) => ({
+        ...p,
+        usageRank: idx + 1,
+        isStarter: idx < lineupLimits.starterSlots || p.isStarter,
+        depthOrder: idx < lineupLimits.starterSlots ? 1 : 2,
+      }));
+
+    // Next man up on the bench — ONLY enters a simulation run on rare injury replacement!
+    const nextManUp = deduped[lineupLimits.activeRotationMax] || null;
+    const injuryReplacement = nextManUp
+      ? { ...nextManUp, isStarter: false, depthOrder: 3, usageRank: lineupLimits.activeRotationMax + 1 }
+      : null;
+
+    if (activeLineup.length === 0) {
+      activeLineup.push({
+        id: `${side}-lead`,
+        name: `${teamAbbr} Primary Scorer`,
+        position: "STAR",
+        avgPoints: 0,
+        usageRank: 1,
+        isStarter: true,
+        depthOrder: 1,
+      });
+    }
+
+    const teamInjuries = injuries.filter((i) => i.teamSide === side);
+    const lineupSnapshot: TeamLineupSnapshot = {
+      teamSide: side,
+      teamAbbr,
+      source,
+      sourceLabel:
+        source === "confirmed_lineup"
+          ? "Confirmed Game Lineup"
+          : source === "depth_chart"
+            ? "Projected Depth Chart"
+            : "Active Core Rotation",
+      activeRotationSize: activeLineup.length,
+      starters: activeLineup.slice(0, lineupLimits.starterSlots).map((st) => {
+        const inj = teamInjuries.find(
+          (i) => i.playerName.toLowerCase() === st.name.toLowerCase()
+        );
+        return {
+          name: st.name,
+          position: st.position,
+          status: inj ? inj.status : "Active",
+        };
+      }),
+      injuryReplacement: injuryReplacement
+        ? { name: injuryReplacement.name, position: injuryReplacement.position }
+        : undefined,
+    };
+
+    return { activeLineup, injuryReplacement, lineupSnapshot };
+  };
+
+  const awayLineupData = buildGameLineupPool(
+    "away",
+    awayId,
+    teams.away.abbreviation,
+    awayDepthChart,
+    awayRoster
+  );
+  const homeLineupData = buildGameLineupPool(
+    "home",
+    homeId,
+    teams.home.abbreviation,
+    homeDepthChart,
+    homeRoster
+  );
+  const awayPool = awayLineupData.activeLineup;
+  const homePool = homeLineupData.activeLineup;
   const awayHasOutStar = injuries.some(
     (i) => i.teamSide === "away" && i.inGameRiskPct >= 80
   );
@@ -1679,7 +2165,11 @@ export async function runTenGameSimulations(params: {
         : 0;
 
   // 5. RUN 10 SPORT-CALIBRATED MONTE CARLO SIMULATIONS
-  const rng = createSeededRng(stateFingerprint);
+  const effectiveSeed =
+    forceResimulate || rerunNonce > 0
+      ? `${stateFingerprint}:rerun:${rerunNonce}:${Date.now()}`
+      : stateFingerprint;
+  const rng = createSeededRng(effectiveSeed);
   const runs: SingleSimulationRun[] = [];
   const periodAwaySums = Array.from({ length: defaults.periods }, () => 0);
   const periodHomeSums = Array.from({ length: defaults.periods }, () => 0);
@@ -1722,18 +2212,70 @@ export async function runTenGameSimulations(params: {
     let runAway = 0;
     let runHome = 0;
 
-    // Simulate potential in-game aggravation / foul trouble / fatigue event
-    let injuryEventNote: string | undefined;
-    let runAwayMult = 1.0;
-    let runHomeMult = 1.0;
+    // Shared game-pace factor (fast up-tempo shootout vs tighter half-court/defensive grind)
+    const gamePaceShift =
+      category === "basketball"
+        ? Math.max(0.92, Math.min(1.09, sampleNormal(rng, 1.0, 0.042)))
+        : 1.0;
 
+    // Simulate active game-day lineup ONLY; rare low-probability in-game injury brings in next backup!
+    let injuryEventNote: string | undefined;
+    let runAwayMult = gamePaceShift;
+    let runHomeMult = gamePaceShift;
+    let runAwayPool = awayPool;
+    let runHomePool = homePool;
+
+    // 1) Questionable / Day-to-Day active players carry a modest aggravation risk (~18–25% per game)
     for (const q of questionablePool) {
-      if (rng() * 100 < q.inGameRiskPct * 0.42) {
-        if (!injuryEventNote) {
-          injuryEventNote = `${q.playerName} (${q.teamAbbr}) limited (${q.status})`;
+      if (rng() * 100 < q.inGameRiskPct * 0.36) {
+        if (q.teamSide === "away") {
+          runAwayMult -= 0.028;
+          if (awayLineupData.injuryReplacement) {
+            runAwayPool = [
+              ...awayPool.filter((p) => p.name.toLowerCase() !== q.playerName.toLowerCase()),
+              awayLineupData.injuryReplacement,
+            ];
+            if (!injuryEventNote) {
+              injuryEventNote = `${q.playerName} (${q.teamAbbr}) exited — ${awayLineupData.injuryReplacement.name} stepped in`;
+            }
+          } else if (!injuryEventNote) {
+            injuryEventNote = `${q.playerName} (${q.teamAbbr}) limited (${q.status})`;
+          }
+        } else {
+          runHomeMult -= 0.028;
+          if (homeLineupData.injuryReplacement) {
+            runHomePool = [
+              ...homePool.filter((p) => p.name.toLowerCase() !== q.playerName.toLowerCase()),
+              homeLineupData.injuryReplacement,
+            ];
+            if (!injuryEventNote) {
+              injuryEventNote = `${q.playerName} (${q.teamAbbr}) exited — ${homeLineupData.injuryReplacement.name} stepped in`;
+            }
+          } else if (!injuryEventNote) {
+            injuryEventNote = `${q.playerName} (${q.teamAbbr}) limited (${q.status})`;
+          }
         }
-        if (q.teamSide === "away") runAwayMult -= 0.032;
-        else runHomeMult -= 0.032;
+      }
+    }
+
+    // 2) Very low (~3.5%) baseline probability of an unexpected mid-game injury to a healthy starter
+    if (!injuryEventNote && rng() < 0.035) {
+      const hitHome = rng() < 0.5;
+      const targetPool = hitHome ? homePool : awayPool;
+      const sub = hitHome ? homeLineupData.injuryReplacement : awayLineupData.injuryReplacement;
+      const starters = targetPool.filter((p) => p.isStarter);
+      const injuredStarter = starters[Math.floor(rng() * Math.max(1, starters.length))];
+      if (injuredStarter && sub) {
+        if (hitHome) {
+          runHomeMult -= 0.022;
+          runHomePool = [...homePool.filter((p) => p.id !== injuredStarter.id), sub];
+        } else {
+          runAwayMult -= 0.022;
+          runAwayPool = [...awayPool.filter((p) => p.id !== injuredStarter.id), sub];
+        }
+        injuryEventNote = `Low-prob injury sub: ${sub.name} in for ${injuredStarter.name} (${
+          hitHome ? teams.home.abbreviation : teams.away.abbreviation
+        })`;
       }
     }
 
@@ -1853,16 +2395,20 @@ export async function runTenGameSimulations(params: {
     const distributePlayers = (
       pool: RosterCandidate[],
       teamTotal: number,
+      teamAbbr: string,
       hasOutStar: boolean,
       store: Map<string, { meta: RosterCandidate; ptsSum: number; scoredRuns: number }>
     ) => {
+      // Realistic night-to-night hot-hand variance so stars & co-stars genuinely rotate leading runs
       const weights = pool.map((pl, idx) => {
-        const base = pl.avgPoints > 0 ? pl.avgPoints : Math.pow(0.75, idx) * 18;
-        const boost = hasOutStar && idx < 2 ? 1.12 : 1.0;
-        return base * boost * (0.84 + rng() * 0.34);
+        const starterMult = pl.isStarter ? 1.28 : pl.depthOrder === 3 ? 0.55 : 0.72;
+        const base = pl.avgPoints > 0 ? pl.avgPoints : Math.pow(0.84, idx) * 17;
+        const boost = hasOutStar && pl.isStarter && idx < 2 ? 1.12 : 1.0;
+        const hotHand = 0.68 + rng() * 0.68;
+        return base * starterMult * boost * hotHand;
       });
       const wSum = weights.reduce((a, b) => a + b, 0) || 1;
-      let bestName = pool[0]?.name || "Star";
+      let bestLabel = `${pool[0]?.name || "Star"} (${teamAbbr})`;
       let bestPts = -1;
 
       pool.forEach((pl, idx) => {
@@ -1881,14 +2427,15 @@ export async function runTenGameSimulations(params: {
 
         if (pts > bestPts) {
           bestPts = pts;
-          bestName = `${pl.name} (${pts})`;
+          bestLabel = `${pl.name} (${teamAbbr}, ${pts})`;
         }
       });
-      return bestName;
+      return { label: bestLabel, pts: bestPts };
     };
 
-    const topAwayStr = distributePlayers(awayPool, runAway, awayHasOutStar, awayPlayerTotals);
-    const topHomeStr = distributePlayers(homePool, runHome, homeHasOutStar, homePlayerTotals);
+    const topAway = distributePlayers(runAwayPool, runAway, teams.away.abbreviation, awayHasOutStar, awayPlayerTotals);
+    const topHome = distributePlayers(runHomePool, runHome, teams.home.abbreviation, homeHasOutStar, homePlayerTotals);
+    const gameHighLabel = topAway.pts >= topHome.pts ? topAway.label : topHome.label;
 
     runs.push({
       runNumber: r,
@@ -1903,14 +2450,16 @@ export async function runTenGameSimulations(params: {
             : "TIE",
       overtime,
       totalPenalties: runAwayPen + runHomePen,
-      topScorerLabel: runAway >= runHome ? topAwayStr : topHomeStr,
+      topScorerLabel: gameHighLabel,
       injuryEventNote,
     });
   }
 
   // 6. AVERAGE ALL 10 SIMULATIONS + CALIBRATE WIN PROBABILITY
-  const avgAwayScore = Math.round(totalAwayScoreSum / 10);
-  const avgHomeScore = Math.round(totalHomeScoreSum / 10);
+  const rawAvgAway = totalAwayScoreSum / 10;
+  const rawAvgHome = totalHomeScoreSum / 10;
+  let avgAwayScore = Math.round(rawAvgAway);
+  let avgHomeScore = Math.round(rawAvgHome);
   const avgAwayPen = Number((totalAwayPenSum / 10).toFixed(1));
   const avgHomePen = Number((totalHomePenSum / 10).toFixed(1));
 
@@ -1958,6 +2507,16 @@ export async function runTenGameSimulations(params: {
         ? teams.away.abbreviation
         : "EVEN";
 
+  // In non-tie sports (NBA, NHL, NFL, MLB), never display an impossible tied average like 99 - 99!
+  if (!defaults.allowTie && state !== "final" && avgAwayScore === avgHomeScore) {
+    const favorHome =
+      projectedWinnerSide === "home" ||
+      (projectedWinnerSide === "even" &&
+        (homeWinPct > awayWinPct || (homeWinPct === awayWinPct && rawAvgHome >= rawAvgAway)));
+    if (favorHome) avgHomeScore += 1;
+    else avgAwayScore += 1;
+  }
+
   const maxSidePct = Math.max(awayWinPct, homeWinPct);
   const confidenceLabel: GameSimulationBundle["confidenceLabel"] =
     maxSidePct >= 66
@@ -1999,12 +2558,15 @@ export async function runTenGameSimulations(params: {
           scoreAnytimePct: Math.min(98, Math.max(15, Math.round((scoredRuns / 10) * 100))),
           healthStatus: injHit ? injHit.status : "Healthy",
           roleNote:
-            meta.usageRank === 1
-              ? "Primary Option"
-              : meta.usageRank === 2
-                ? "Secondary Playmaker"
-                : "Key Contributor",
-          usageBoosted: hasOutStar && meta.usageRank <= 2,
+            meta.depthOrder === 3
+              ? "Injury Replacement"
+              : meta.isStarter
+                ? meta.usageRank === 1
+                  ? "Starting #1 Option"
+                  : "Active Starter"
+                : "Key Bench Rotation",
+          isStarter: meta.isStarter,
+          usageBoosted: hasOutStar && meta.isStarter && meta.usageRank <= 2,
         };
       })
       .sort((a, b) => b.projectedPoints - a.projectedPoints)
@@ -2018,13 +2580,20 @@ export async function runTenGameSimulations(params: {
 
   const otProbabilityPct = Math.round((otCount / 10) * 100);
   const closeGameProbabilityPct = Math.round((closeGamesCount / 10) * 100);
-  const penaltyExtraMin = Math.round(
-    (avgAwayPen + avgHomePen - defaults.basePenaltiesPerTeam * 2) * 0.45
+  const penaltyExtraMin = Math.max(
+    -12,
+    Math.min(
+      18,
+      Math.round((avgAwayPen + avgHomePen - defaults.basePenaltiesPerTeam * 2) * 0.45)
+    )
   );
-  const otExtraMin = Math.round((otProbabilityPct / 100) * 22);
+  const otExtraMin = Math.round((otProbabilityPct / 100) * 20);
   const estimatedTotalMinutes = Math.max(
-    95,
-    defaults.baseDurationMin + penaltyExtraMin + otExtraMin
+    defaults.minDurationMin,
+    Math.min(
+      defaults.maxDurationMin,
+      defaults.baseDurationMin + penaltyExtraMin + otExtraMin
+    )
   );
   const fracDone =
     state === "final"
@@ -2050,7 +2619,7 @@ export async function runTenGameSimulations(params: {
   const analystSummary =
     state === "final"
       ? `Final score recorded (${teams.away.abbreviation} ${awayLiveScore} – ${teams.home.abbreviation} ${homeLiveScore}). Model recap weighted ${topFactor?.label || "team efficiency"} as the biggest pre-game factor.`
-      : `Across 10 mathematical simulations combining season offensive/defensive efficiency, home/away splits, rest/fatigue, ${injuries.length} injury report listings, and team news morale, ${projectedWinnerName} takes ${Math.max(awayWins, homeWins)} of 10 runs (avg ${teams.away.abbreviation} ${avgAwayScore} – ${teams.home.abbreviation} ${avgHomeScore}). Biggest driver: ${topFactor ? `${topFactor.label} (${topFactor.edgeSummary})` : "balanced matchup"}. Close-finish odds: ${closeGameProbabilityPct}%.`;
+      : `Across 10 simulations using active game-day lineups (${awayLineupData.lineupSnapshot.activeRotationSize}-man ${teams.away.abbreviation} vs ${homeLineupData.lineupSnapshot.activeRotationSize}-man ${teams.home.abbreviation} rotation), season splits, rest/fatigue, ${injuries.length} injury listings, and news morale, ${projectedWinnerName} wins ${Math.max(awayWins, homeWins)} of 10 runs (avg ${teams.away.abbreviation} ${avgAwayScore} – ${teams.home.abbreviation} ${avgHomeScore}). Biggest driver: ${topFactor ? `${topFactor.label} (${topFactor.edgeSummary})` : "balanced matchup"}.`;
 
   const bundle: GameSimulationBundle = {
     eventId: match.espnEventId || match.id,
@@ -2081,12 +2650,24 @@ export async function runTenGameSimulations(params: {
     confidenceLabel,
     awaySnapshot: teams.away,
     homeSnapshot: teams.home,
+    awayLineup: awayLineupData.lineupSnapshot,
+    homeLineup: homeLineupData.lineupSnapshot,
     factorLedger,
     marketContext,
     periodProjections,
     topProjectedScorers,
     projectedAwayPenalties: avgAwayPen,
     projectedHomePenalties: avgHomePen,
+    scoringUnit: defaults.scoringUnit,
+    penaltyUnit: defaults.penaltyUnit,
+    penaltyCardLabel:
+      defaults.penaltyUnit === "fouls"
+        ? "Avg Fouls"
+        : defaults.penaltyUnit === "flags"
+          ? "Avg Flags"
+          : defaults.penaltyUnit === "errors"
+            ? "Avg Errors"
+            : "Avg Penalties",
     overtimeProbabilityPct: otProbabilityPct,
     injuries,
     awayMorale,
