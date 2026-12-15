@@ -1,44 +1,37 @@
 // src/lib/sports-simulator.ts
 /**
  * ============================================================================
- * RABBiT TV — EXTENSIVE 10-RUN MONTE CARLO SPORTS SIMULATION & PROBABILITY ENGINE
+ * RABBiT TV — 3,500-RUN PRO MONTE CARLO SPORTS SIMULATION & PROBABILITY ENGINE
  * ============================================================================
  * Strictly separated from verified live scoreboard truth:
  *
- * 1. Deep Multi-Endpoint Live Data Ingestion (100% Free Public ESPN Endpoints):
- *    - Game Summary (`summary?event={id}`): live box scores, linescores, team
- *      efficiency, leaders, official injury reports, venue/altitude/dome,
- *      officials/referees, season series (H2H), ESPN predictor & winprobability,
- *      and market consensus lines (`pickcenter`, `againstTheSpread`).
- *    - Full Season Team Statistics (`/teams/{id}/statistics`): true season PPG,
- *      Points Against, Pace / Shots / Possessions, FG%, 3PT%, FT%, Rebounds,
- *      Assists, Turnovers, Power Play % / PK % (NHL), Yards/Play (NFL),
- *      ERA/OPS (MLB), and Penalties/Fouls per game.
- *    - Team Schedule & Rest/Fatigue Engine (`/teams/{id}/schedule`): exact days
- *      of rest since last game (detects Back-to-Back 0-day fatigue, 3-in-4
- *      road grind, or extra rest), road-trip stretch, and Last-5 / Last-10
- *      scoring margin & form!
- *    - Active Roster (`/teams/{id}/roster`) + Season Leaders: real players for
- *      pre-game & in-game scorer projections with injury usage redistribution.
- *    - Team News Sentiment (`/news?team={id}`): scans recent published sports
- *      news for family/personal leave, bereavement, suspensions, trade rumors,
- *      locker-room friction, fatigue, or star returns & hot-streak momentum.
+ * 1. 3,500 Mathematical Monte Carlo Simulations (<10ms on mobile):
+ *    - Eliminates small-sample coin-flip noise (std error drops to ~0.8%).
+ *    - Displays 10 representative sample runs (#1–#10) while headline Win %,
+ *      Projected Score, Period Averages, Scorers, Penalties & Finish Time are
+ *      computed across all 3,500 simulated games.
  *
- * 2. Sport-Calibrated 10-Run Mathematical Monte Carlo Simulation:
- *    - Basketball (NBA/NCAAB/WNBA): pace × offensive/defensive rating + 3PT
- *      variance + foul/free-throw bonus + blowout starter minutes adjustment.
- *    - Hockey (NHL): shot-volume × save-% + penalty-driven Power Play goals.
- *    - Football (NFL/CFB): discrete drive scoring clustering on 3s & 7s +
- *      turnover & penalty yardage impact.
- *    - Baseball (MLB): inning-by-inning Poisson runs + pitching/bullpen factor.
- *    - Soccer (EPL/UCL/MLS): half-by-half Poisson xG with realistic draw odds.
+ * 2. Full Multi-Factor Pro Analytics (100% Free Public ESPN Endpoints):
+ *    - Devigged Vegas Spread & Moneyline Market Anchor (`pickcenter`)
+ *    - Confirmed Starting Goalies (NHL SV%/GAA) & Starting Pitchers (MLB ERA/WHIP)
+ *    - Sport-Calibrated Pythagorean Win Expectation (NBA 13.91, NFL 2.37,
+ *      NHL 2.15, MLB 1.83, Soccer 1.70) + Point Differential
+ *    - Sport-Specific Efficiency: NBA Four Factors (eFG%, Rebounds, Turnovers),
+ *      NHL Special Teams (PP% vs PK%), Outdoor Weather (Wind/Temp/Rain/Snow)
+ *    - Active Game-Day Starting Lineup & Key Rotation (Depth Chart + Confirmed
+ *      Lineups) with low-probability (~3.5%) emergency injury substitution
+ *    - Schedule Rest / Back-to-Back (0-day fatigue) / Road Trip / H2H
+ *    - Official Injury Reports & Public Team News Morale Sentiment
+ *    - Built-In Self-Checking Accuracy & Calibration Ledger (`localStorage`)
  *
- * 3. Pre-Game Lock vs. Live Auto-Recalculation:
- *    - Pre-Game (`upcoming`): Simulates 10 times ONCE and locks the readout in
- *      sessionStorage (re-runs automatically only if injury report changes or
- *      user taps Re-Run) so numbers never jitter randomly on reopen.
- *    - In-Game (`live`): Anchors finished periods to real live scores and
- *      re-simulates the remaining clock 10 times on every score/clock/play update.
+ * 3. Pre-Game Lock vs. Live Event-Driven Recalculation:
+ *    - Pre-Game: Runs 3,500 simulations ONCE and locks in sessionStorage.
+ *    - Live: Re-runs 3,500 simulations automatically on every score change OR
+ *      major probability-shifting detail (penalty/power play, turnover, red
+ *      card, ejection, injury update, or ESPN live WP swing).
+ *    - Tracked Game Alerts: Exports `runTrackedGameMiniProbability()` so live
+ *      game tracker notifications include a clean mini note showing ONLY the
+ *      tracked team's Win / Lose probability percentage.
  */
 
 import {
@@ -52,6 +45,8 @@ import type {
   MatchLiveStatsDetail,
 } from "@/lib/sports-hub";
 
+export const SIMULATION_RUN_COUNT = 3500;
+
 export interface TeamSplitSnapshot {
   teamId?: string;
   teamName: string;
@@ -63,19 +58,37 @@ export interface TeamSplitSnapshot {
   lastTen: string;
   lastFiveRecord: string;
   recentAvgMargin: number;
-  restDays: number | null; // 0 = back-to-back, 1 = normal, 2+ = rested
+  pythagoreanWinPct: number;
+  restDays: number | null;
   isBackToBack: boolean;
   roadTripGames: number;
   ppg: number;
   pointsAgainst: number;
   fgPct: number;
-  threePtPct: number;
-  ftPct: number;
+  threePtPct: number; // NBA 3P% | NHL Power Play %
+  ftPct: number; // NBA FT% | NHL Penalty Kill %
   reboundsOrShots: number;
   turnoversPerGame: number;
   penaltiesPerGame: number;
-  paceIndex: number; // ~1.0 league avg
+  paceIndex: number;
   atsRecord?: string;
+}
+
+export interface ProbableStarterInfo {
+  teamSide: "away" | "home";
+  teamAbbr: string;
+  playerName: string;
+  roleLabel: string; // "Starting Goalie" | "Starting Pitcher"
+  primaryStatLabel: string; // e.g. ".918 SV% • 2.41 GAA" or "3.12 ERA • 1.09 WHIP"
+  impactDelta: number; // positive helps this team (reduces opponent scoring)
+}
+
+export interface WeatherImpactInfo {
+  displayLabel: string;
+  tempF?: number;
+  windMph?: number;
+  isPrecipitation: boolean;
+  scoringMultiplier: number; // e.g. 0.91 in heavy wind/snow, 1.0 indoors
 }
 
 export interface PlayerInjuryItem {
@@ -86,15 +99,15 @@ export interface PlayerInjuryItem {
   teamAbbr: string;
   status: string;
   detail: string;
-  impactWeight: number; // 0..1 severity
-  inGameRiskPct: number; // 0..95 probability of sitting or exiting early
+  impactWeight: number;
+  inGameRiskPct: number;
 }
 
 export interface TeamMoraleSignal {
   teamSide: "away" | "home";
   teamName: string;
   teamAbbr: string;
-  moraleScore: number; // -10 to +10
+  moraleScore: number;
   moodLabel: string;
   detectedFactors: Array<{
     category:
@@ -115,18 +128,25 @@ export interface SimulationFactorEdge {
   awayDetail: string;
   homeDetail: string;
   edgeSide: "away" | "home" | "even";
-  edgePoints: number; // positive magnitude in sport scoring units
+  edgePoints: number;
   edgeSummary: string;
 }
 
 export interface MarketContextSnapshot {
   spreadLabel?: string;
+  homeSpreadNum?: number; // negative means home favored (e.g. -2.5)
   overUnder?: number;
+  awayMoneyLine?: number;
+  homeMoneyLine?: number;
+  deviggedHomeProbPct?: number;
   espnPredictorHomePct?: number;
   liveWinProbHomePct?: number;
   venueName?: string;
   isHighAltitude?: boolean;
   isIndoor?: boolean;
+  weather?: WeatherImpactInfo;
+  awayProbableStarter?: ProbableStarterInfo;
+  homeProbableStarter?: ProbableStarterInfo;
   headToHeadSummary?: string;
   officialsCount?: number;
 }
@@ -178,19 +198,28 @@ export interface SingleSimulationRun {
   injuryEventNote?: string;
 }
 
+export interface SimulationAccuracySummary {
+  gradedGames: number;
+  winnerHits: number;
+  hitRatePct: number;
+  avgMarginError: number;
+  brierScore: number;
+  calibrationDamping: number; // 0.85..1.05 auto-calibration multiplier
+}
+
 export interface GameSimulationBundle {
   eventId: string;
   mode: "pregame_locked" | "live_updated" | "postgame_recap";
   simulatedAt: number;
   stateFingerprint: string;
-  simulationCount: 10;
+  simulationCount: number;
 
   awayAbbr: string;
   homeAbbr: string;
   awayName: string;
   homeName: string;
 
-  // Averaged 10-Simulation Core Outcome
+  // Averaged 3,500-Simulation Core Outcome
   awayWinPct: number;
   homeWinPct: number;
   tiePct: number;
@@ -201,7 +230,7 @@ export interface GameSimulationBundle {
   projectedHomeScore: number;
   projectedMargin: number;
   projectedTotalPoints: number;
-  closeGameProbabilityPct: number; // likelihood of a 1-possession / 1-goal / close finish
+  closeGameProbabilityPct: number;
   confidenceLabel: "High Consensus" | "Moderate Edge" | "Toss-Up / Volatile";
 
   // Deep Stat Snapshots, Active Game Lineups & Factor Ledger
@@ -211,6 +240,7 @@ export interface GameSimulationBundle {
   homeLineup: TeamLineupSnapshot;
   factorLedger: SimulationFactorEdge[];
   marketContext: MarketContextSnapshot;
+  accuracyLedger: SimulationAccuracySummary;
 
   // Granular Breakdown
   periodProjections: PeriodProjectionRow[];
@@ -232,9 +262,22 @@ export interface GameSimulationBundle {
   estimatedRemainingMinutes: number;
   estimatedFinishTimeLabel: string;
 
-  // All 10 Individual Runs + Analytical Readout
+  // 10 Sample Runs (sampled evenly from all 3,500 runs) + Analytical Readout
   runs: SingleSimulationRun[];
   analystSummary: string;
+}
+
+export interface TrackedMiniProbabilityResult {
+  awayWinPct: number;
+  homeWinPct: number;
+  tiePct: number;
+  trackedTeamName: string;
+  trackedTeamAbbr: string;
+  trackedWinPct: number;
+  trackedLosePct: number;
+  /** Ultra-clean single-line mini note showing ONLY the tracked team's win/lose % */
+  miniNote: string;
+  simulationCount: number;
 }
 
 interface RosterCandidate {
@@ -245,7 +288,7 @@ interface RosterCandidate {
   avgPoints: number;
   usageRank: number;
   isStarter: boolean;
-  depthOrder: number; // 1 = starter, 2 = key rotation, 3 = emergency injury replacement
+  depthOrder: number;
 }
 
 interface ScheduleFormInfo {
@@ -262,12 +305,30 @@ interface ScheduleFormInfo {
   h2hAvgMargin: number;
 }
 
-const SIM_CACHE_PREFIX = "rabtv_sim10_v2_";
+interface StoredPreGamePrediction {
+  eventId: string;
+  category: LiveSportCategoryId;
+  awayAbbr: string;
+  homeAbbr: string;
+  predAwayScore: number;
+  predHomeScore: number;
+  predHomeWinProb: number; // 0..1
+  savedAt: number;
+  graded?: boolean;
+  actualAwayScore?: number;
+  actualHomeScore?: number;
+  hit?: boolean;
+  marginError?: number;
+  brier?: number;
+}
+
+const SIM_CACHE_PREFIX = "rabtv_sim3500_v3_";
 const ROSTER_CACHE_PREFIX = "rabtv_sim_roster_v2_";
 const DEPTH_CACHE_PREFIX = "rabtv_sim_depth_v1_";
 const NEWS_CACHE_PREFIX = "rabtv_sim_news_v2_";
 const STATS_CACHE_PREFIX = "rabtv_sim_tstats_v2_";
 const SCHED_CACHE_PREFIX = "rabtv_sim_sched_v2_";
+const ACCURACY_LEDGER_KEY = "rabtv_sim_accuracy_ledger_v1";
 
 const simMemoryCache = new Map<string, GameSimulationBundle>();
 const rosterMemCache = new Map<string, { ts: number; players: RosterCandidate[] }>();
@@ -279,6 +340,9 @@ const scheduleMemCache = new Map<string, { ts: number; events: any[] }>();
 const HIGH_ALTITUDE_VENUES_RE =
   /\b(ball arena|empower field|coors field|delta center|vivint|denver|salt lake city|utah|mexico city|estadio azteca)\b/i;
 
+const MAJOR_EVENT_RE =
+  /\b(goal|touchdown|home run|penalty|power play|red card|ejection|flagrant|turnover|interception|fumble|injury|injured|foul out|pull goalie|empty net|grand slam|double play)\b/i;
+
 function setBounded<K, V>(map: Map<K, V>, k: K, v: V, max = 36): void {
   if (map.has(k)) map.delete(k);
   else if (map.size >= max) {
@@ -288,7 +352,7 @@ function setBounded<K, V>(map: Map<K, V>, k: K, v: V, max = 36): void {
   map.set(k, v);
 }
 
-/** Deterministic seeded PRNG (Mulberry32) so pre-game 10-run sims stay consistent */
+/** Deterministic seeded PRNG (Mulberry32) */
 function createSeededRng(seedStr: string): () => number {
   let h = 2166136261;
   for (let i = 0; i < seedStr.length; i++) {
@@ -312,7 +376,6 @@ function sampleNormal(rng: () => number, mean: number, stdDev: number): number {
   return mean + z * stdDev;
 }
 
-/** Knuth Poisson draw for realistic discrete low-scoring sports (NHL, MLB, Soccer) */
 function samplePoisson(rng: () => number, lambda: number): number {
   const lam = Math.max(0.05, Math.min(20, lambda));
   const L = Math.exp(-lam);
@@ -325,7 +388,6 @@ function samplePoisson(rng: () => number, lambda: number): number {
   return Math.max(0, k - 1);
 }
 
-/** Discrete football quarter scoring clustering naturally on 0, 3, 7, 10, 14 */
 function sampleFootballPeriodPoints(rng: () => number, expectedPts: number): number {
   const drives = Math.max(1, Math.round(sampleNormal(rng, 2.75, 0.7)));
   const ptsPerDrive = expectedPts / 2.75;
@@ -335,16 +397,175 @@ function sampleFootballPeriodPoints(rng: () => number, expectedPts: number): num
   for (let d = 0; d < drives; d++) {
     const roll = rng();
     if (roll < tdProb) {
-      // Touchdown + extra point (94% XP, 4% 2-pt, 2% miss)
       const xpRoll = rng();
       pts += xpRoll < 0.94 ? 7 : xpRoll < 0.98 ? 8 : 6;
     } else if (roll < tdProb + fgProb) {
       pts += 3;
     } else if (roll > 0.994) {
-      pts += 2; // rare safety
+      pts += 2;
     }
   }
   return pts;
+}
+
+/** Converts American moneyline odds (e.g. -155, +135) into raw implied probability */
+function americanOddsToImpliedProb(odds: number): number | null {
+  if (!Number.isFinite(odds) || odds === 0 || Math.abs(odds) < 100) return null;
+  if (odds < 0) return Math.abs(odds) / (Math.abs(odds) + 100);
+  return 100 / (odds + 100);
+}
+
+/** Devigs a 2-way moneyline pair into true vig-free home win probability */
+function devigMoneylineHomeProb(
+  homeMl?: number,
+  awayMl?: number
+): number | null {
+  if (homeMl === undefined || awayMl === undefined) return null;
+  const pHome = americanOddsToImpliedProb(homeMl);
+  const pAway = americanOddsToImpliedProb(awayMl);
+  if (pHome === null || pAway === null || pHome + pAway <= 0) return null;
+  return pHome / (pHome + pAway);
+}
+
+/** Sport-calibrated Pythagorean Win Expectation: PF^k / (PF^k + PA^k) */
+function computePythagoreanWinPct(
+  category: LiveSportCategoryId,
+  pf: number,
+  pa: number
+): number {
+  if (!Number.isFinite(pf) || !Number.isFinite(pa) || pf <= 0 || pa <= 0) return 0.5;
+  const exp =
+    category === "basketball"
+      ? 13.91
+      : category === "american-football"
+        ? 2.37
+        : category === "hockey"
+          ? 2.15
+          : category === "baseball"
+            ? 1.83
+            : 1.70;
+  const pfPow = Math.pow(pf, exp);
+  const paPow = Math.pow(pa, exp);
+  const denom = pfPow + paPow;
+  if (!Number.isFinite(denom) || denom <= 0) return 0.5;
+  return Math.max(0.12, Math.min(0.88, pfPow / denom));
+}
+
+// ============================================================================
+// SELF-CHECKING ACCURACY & CALIBRATION LEDGER
+// ============================================================================
+
+function readAccuracyStore(): Record<string, StoredPreGamePrediction> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(ACCURACY_LEDGER_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeAccuracyStore(store: Record<string, StoredPreGamePrediction>): void {
+  if (typeof window === "undefined") return;
+  try {
+    // Cap to most recent 120 games so storage stays tiny on streaming sticks
+    const entries = Object.entries(store)
+      .sort((a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0))
+      .slice(0, 120);
+    localStorage.setItem(ACCURACY_LEDGER_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function savePreGamePredictionToLedger(rec: StoredPreGamePrediction): void {
+  const store = readAccuracyStore();
+  // Lock the original pre-game pick (never overwrite after grading)
+  if (store[rec.eventId]?.graded) return;
+  store[rec.eventId] = rec;
+  writeAccuracyStore(store);
+}
+
+export function gradeCompletedGameInLedger(params: {
+  eventId: string;
+  actualAwayScore: number;
+  actualHomeScore: number;
+}): void {
+  if (!params.eventId) return;
+  const store = readAccuracyStore();
+  const rec = store[params.eventId];
+  if (!rec || rec.graded) return;
+
+  const actualHomeWon =
+    params.actualHomeScore > params.actualAwayScore
+      ? 1
+      : params.actualHomeScore < params.actualAwayScore
+        ? 0
+        : 0.5;
+  const predHomeFav = rec.predHomeWinProb >= 0.5;
+  const hit =
+    actualHomeWon === 0.5
+      ? true
+      : predHomeFav
+        ? actualHomeWon === 1
+        : actualHomeWon === 0;
+
+  const predMargin = rec.predHomeScore - rec.predAwayScore;
+  const actualMargin = params.actualHomeScore - params.actualAwayScore;
+  const marginError = Math.abs(predMargin - actualMargin);
+  const brier = Math.pow(rec.predHomeWinProb - actualHomeWon, 2);
+
+  store[params.eventId] = {
+    ...rec,
+    graded: true,
+    actualAwayScore: params.actualAwayScore,
+    actualHomeScore: params.actualHomeScore,
+    hit,
+    marginError: Number(marginError.toFixed(1)),
+    brier: Number(brier.toFixed(4)),
+  };
+  writeAccuracyStore(store);
+}
+
+export function getSimulationAccuracyLedger(): SimulationAccuracySummary {
+  const store = readAccuracyStore();
+  const graded = Object.values(store).filter((r) => r.graded);
+  if (graded.length === 0) {
+    return {
+      gradedGames: 0,
+      winnerHits: 0,
+      hitRatePct: 0,
+      avgMarginError: 0,
+      brierScore: 0,
+      calibrationDamping: 1.0,
+    };
+  }
+
+  const hits = graded.filter((r) => r.hit).length;
+  const avgErr =
+    graded.reduce((s, r) => s + (r.marginError || 0), 0) / graded.length;
+  const avgBrier =
+    graded.reduce((s, r) => s + (r.brier || 0.22), 0) / graded.length;
+
+  // Auto-calibration damping: if historical Brier > 0.23 after 6+ graded games,
+  // gently pull extreme probabilities slightly closer to 50% so odds stay honest!
+  let damping = 1.0;
+  if (graded.length >= 6) {
+    if (avgBrier > 0.245) damping = 0.88;
+    else if (avgBrier > 0.225) damping = 0.94;
+    else if (avgBrier < 0.185) damping = 1.03;
+  }
+
+  return {
+    gradedGames: graded.length,
+    winnerHits: hits,
+    hitRatePct: Math.round((hits / graded.length) * 100),
+    avgMarginError: Number(avgErr.toFixed(1)),
+    brierScore: Number(avgBrier.toFixed(3)),
+    calibrationDamping: damping,
+  };
 }
 
 async function fetchJsonSafe<T>(
@@ -528,12 +749,8 @@ function parseWinPctFromRecord(rec?: string): number {
   const l = parts[1];
   const ot = parts[2] || 0;
   const g = w + l + ot;
-  if (gamesOrZero(g) <= 0) return 0.5;
+  if (!Number.isFinite(g) || g <= 0) return 0.5;
   return (w + 0.5 * ot + 2.5) / (g + 5);
-}
-
-function gamesOrZero(g: number): number {
-  return Number.isFinite(g) && g > 0 ? g : 0;
 }
 
 function parseStreakBonus(streak?: string): number {
@@ -544,7 +761,6 @@ function parseStreakBonus(streak?: string): number {
   return m[1] === "W" ? n * 0.011 : -n * 0.011;
 }
 
-/** Fetches full season team statistics (`/teams/{id}/statistics`, cached 30 min) */
 async function fetchSeasonTeamStats(
   sport: string,
   league: string,
@@ -614,7 +830,6 @@ async function fetchSeasonTeamStats(
   return flat;
 }
 
-/** Fetches team season schedule to compute rest days, back-to-backs, road trips, recent margin & H2H */
 async function fetchTeamScheduleEvents(
   sport: string,
   league: string,
@@ -706,11 +921,9 @@ function analyzeScheduleForm(
   let restDays: number | null = null;
   if (lastGame) {
     const diffHours = (anchorMs - lastGame.dateMs) / (1000 * 60 * 60);
-    // Under ~30 hours between games = Back-to-Back (0 full rest days)
     restDays = diffHours < 30 ? 0 : Math.min(7, Math.max(1, Math.floor((diffHours - 6) / 24)));
   }
 
-  // Consecutive away games leading into tonight
   let roadTripGames = 0;
   for (let i = completed.length - 1; i >= 0; i--) {
     if (completed[i].isAway) roadTripGames++;
@@ -735,7 +948,6 @@ function analyzeScheduleForm(
       : 0;
   const recentAvgMargin = Number((recentAvgFor - recentAvgAgainst).toFixed(1));
 
-  // Head-to-head games vs tonight's opponent earlier this season
   const h2hGames = opponentTeamId
     ? completed.filter((g) => g.oppId === String(opponentTeamId))
     : [];
@@ -794,9 +1006,153 @@ function pickStat(
   return fallback;
 }
 
+/** Extracts confirmed Starting Goalie (NHL) or Starting Pitcher (MLB) from ESPN probables */
+function extractProbableStarter(
+  category: LiveSportCategoryId,
+  comp: any,
+  side: "away" | "home",
+  teamAbbr: string
+): ProbableStarterInfo | undefined {
+  if (category !== "hockey" && category !== "baseball") return undefined;
+  const probables: any[] = Array.isArray(comp?.probables) ? comp.probables : [];
+  if (probables.length === 0) return undefined;
+
+  const p = probables[0];
+  const ath = p?.athlete || {};
+  const name = String(ath.shortName || ath.displayName || "").trim();
+  if (!name) return undefined;
+
+  const stats: any[] = Array.isArray(p?.statistics) ? p.statistics : [];
+  const findStat = (keys: string[]): number | null => {
+    for (const k of keys) {
+      const hit = stats.find(
+        (s) =>
+          String(s?.name || "").toLowerCase() === k ||
+          String(s?.abbreviation || "").toLowerCase() === k
+      );
+      if (hit) {
+        const v = parseFloat(String(hit.displayValue ?? hit.value ?? "").replace(/[^0-9.-]/g, ""));
+        if (Number.isFinite(v)) return v;
+      }
+    }
+    return null;
+  };
+
+  if (category === "hockey") {
+    const svRaw = findStat(["savepct", "sv%", "savepercentage"]);
+    const gaa = findStat(["goalsagainstaverage", "gaa", "avggoalsagainst"]);
+    const svPct = svRaw !== null ? (svRaw > 1 ? svRaw / 100 : svRaw) : null;
+    // League avg NHL goalie ~ .904 SV% / 2.95 GAA
+    let delta = 0;
+    if (svPct !== null && svPct >= 0.84 && svPct <= 0.96) {
+      delta += (svPct - 0.904) * 14; // +0.015 SV% ≈ +0.21 goals saved
+    }
+    if (gaa !== null && gaa >= 1.2 && gaa <= 5.5) {
+      delta += (2.95 - gaa) * 0.18;
+    }
+    delta = Math.max(-0.48, Math.min(0.48, delta));
+    const statLabel = [
+      svPct !== null ? `${svPct.toFixed(3)} SV%` : "",
+      gaa !== null ? `${gaa.toFixed(2)} GAA` : "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
+
+    return {
+      teamSide: side,
+      teamAbbr,
+      playerName: name,
+      roleLabel: "Starting Goalie",
+      primaryStatLabel: statLabel || "Confirmed Starter",
+      impactDelta: Number(delta.toFixed(2)),
+    };
+  }
+
+  // MLB Starting Pitcher
+  const era = findStat(["era", "earnedrunaverage"]);
+  const whip = findStat(["whip"]);
+  // League avg MLB starter ~ 4.15 ERA / 1.28 WHIP
+  let delta = 0;
+  if (era !== null && era >= 1.0 && era <= 8.5) {
+    delta += (4.15 - era) * 0.28;
+  }
+  if (whip !== null && whip >= 0.7 && whip <= 2.1) {
+    delta += (1.28 - whip) * 0.55;
+  }
+  delta = Math.max(-0.90, Math.min(0.90, delta));
+  const statLabel = [
+    era !== null ? `${era.toFixed(2)} ERA` : "",
+    whip !== null ? `${whip.toFixed(2)} WHIP` : "",
+  ]
+    .filter(Boolean)
+    .join(" • ");
+
+  return {
+    teamSide: side,
+    teamAbbr,
+    playerName: name,
+    roleLabel: "Starting Pitcher",
+    primaryStatLabel: statLabel || "Probable Starter",
+    impactDelta: Number(delta.toFixed(2)),
+  };
+}
+
+/** Extracts outdoor stadium weather (temperature, wind, rain/snow) from summary.gameInfo.weather */
+function extractOutdoorWeather(
+  category: LiveSportCategoryId,
+  summaryJson: any
+): WeatherImpactInfo | undefined {
+  const venue = summaryJson?.gameInfo?.venue;
+  if (venue?.indoor === true || category === "basketball" || category === "hockey") {
+    return undefined;
+  }
+  const w = summaryJson?.gameInfo?.weather;
+  if (!w || typeof w !== "object") return undefined;
+
+  const tempF = Number.isFinite(Number(w.temperature)) ? Number(w.temperature) : undefined;
+  const windMph = Number.isFinite(Number(w.gust || w.windSpeed || w.wind))
+    ? Number(w.gust || w.windSpeed || w.wind)
+    : undefined;
+  const condStr = String(w.displayValue || w.conditionId || "").trim();
+  const isPrecip = /\b(rain|snow|sleet|storm|shower|thunder|wet|blizzard)\b/i.test(condStr);
+
+  let mult = 1.0;
+  if (windMph !== undefined && windMph >= 14) {
+    // Strong wind noticeably lowers NFL passing & MLB/Soccer scoring efficiency
+    mult -= Math.min(0.11, (windMph - 12) * 0.008);
+  }
+  if (isPrecip) {
+    mult -= 0.045;
+  }
+  if (tempF !== undefined && tempF <= 34) {
+    mult -= 0.035; // Freezing outdoor ball/turf
+  } else if (category === "baseball" && tempF !== undefined && tempF >= 84) {
+    mult += 0.04; // Hot summer air carries baseballs further
+  }
+
+  const bits: string[] = [];
+  if (tempF !== undefined) bits.push(`${Math.round(tempF)}°F`);
+  if (condStr) bits.push(condStr);
+  if (windMph !== undefined && windMph > 0) bits.push(`${Math.round(windMph)} mph wind`);
+  if (bits.length === 0) return undefined;
+
+  return {
+    displayLabel: bits.join(" • "),
+    tempF,
+    windMph,
+    isPrecipitation: isPrecip,
+    scoringMultiplier: Number(Math.max(0.84, Math.min(1.06, mult)).toFixed(3)),
+  };
+}
+
 function extractMarketContext(
   match: LiveSportMatch,
+  category: LiveSportCategoryId,
   summaryJson: any,
+  awayComp: any,
+  homeComp: any,
+  awayAbbr: string,
+  homeAbbr: string,
   awayForm: ScheduleFormInfo
 ): MarketContextSnapshot {
   const pc = Array.isArray(summaryJson?.pickcenter) ? summaryJson.pickcenter[0] : null;
@@ -804,6 +1160,33 @@ function extractMarketContext(
   const overUnderRaw = Number(pc?.overUnder);
   const overUnder =
     Number.isFinite(overUnderRaw) && overUnderRaw > 0 ? overUnderRaw : undefined;
+
+  // Extract numeric home spread (negative means Home is favored, positive means Away is favored)
+  let homeSpreadNum: number | undefined;
+  const rawSpread = Number(pc?.spread);
+  if (Number.isFinite(rawSpread) && rawSpread !== 0) {
+    homeSpreadNum = rawSpread;
+  } else if (spreadLabel) {
+    const m = spreadLabel.match(/([A-Z]{2,4})\s*([+-]?\d+(?:\.\d+)?)/i);
+    if (m) {
+      const favTeam = m[1].toUpperCase();
+      const val = parseFloat(m[2]);
+      if (Number.isFinite(val)) {
+        homeSpreadNum = favTeam === homeAbbr ? val : -val;
+      }
+    }
+  }
+
+  const homeMoneyLine = Number.isFinite(Number(pc?.homeTeamOdds?.moneyLine))
+    ? Number(pc.homeTeamOdds.moneyLine)
+    : undefined;
+  const awayMoneyLine = Number.isFinite(Number(pc?.awayTeamOdds?.moneyLine))
+    ? Number(pc.awayTeamOdds.moneyLine)
+    : undefined;
+
+  const devigHome = devigMoneylineHomeProb(homeMoneyLine, awayMoneyLine);
+  const deviggedHomeProbPct =
+    devigHome !== null ? Math.round(devigHome * 100) : undefined;
 
   const predHomeRaw = parseFloat(
     String(summaryJson?.predictor?.homeTeam?.gameProjection ?? "")
@@ -829,6 +1212,10 @@ function extractMarketContext(
   const isHighAltitude = Boolean(venueName && HIGH_ALTITUDE_VENUES_RE.test(venueName));
   const isIndoor =
     typeof venueObj?.indoor === "boolean" ? venueObj.indoor : undefined;
+  const weather = extractOutdoorWeather(category, summaryJson);
+
+  const awayProbableStarter = extractProbableStarter(category, awayComp, "away", awayAbbr);
+  const homeProbableStarter = extractProbableStarter(category, homeComp, "home", homeAbbr);
 
   const seasonSeries = Array.isArray(summaryJson?.seasonseries)
     ? summaryJson.seasonseries[0]
@@ -837,7 +1224,7 @@ function extractMarketContext(
     ? String(seasonSeries.summary).trim()
     : undefined;
   if (!headToHeadSummary && awayForm.h2hWins + awayForm.h2hLosses > 0) {
-    headToHeadSummary = `Season H2H: ${match.awayTeam?.abbreviation || "AWY"} ${awayForm.h2hWins}–${awayForm.h2hLosses}`;
+    headToHeadSummary = `Season H2H: ${awayAbbr} ${awayForm.h2hWins}–${awayForm.h2hLosses}`;
   }
 
   const officialsCount = Array.isArray(summaryJson?.gameInfo?.officials)
@@ -846,12 +1233,19 @@ function extractMarketContext(
 
   return {
     spreadLabel,
+    homeSpreadNum,
     overUnder,
+    awayMoneyLine,
+    homeMoneyLine,
+    deviggedHomeProbPct,
     espnPredictorHomePct,
     liveWinProbHomePct,
     venueName,
     isHighAltitude,
     isIndoor,
+    weather,
+    awayProbableStarter,
+    homeProbableStarter,
     headToHeadSummary,
     officialsCount,
   };
@@ -865,9 +1259,8 @@ function extractTeamSnapshots(
   awayForm: ScheduleFormInfo,
   homeForm: ScheduleFormInfo
 ): { away: TeamSplitSnapshot; home: TeamSplitSnapshot } {
-  const defaults = getSportDefaults(
-    (match.category as LiveSportCategoryId) || "basketball"
-  );
+  const cat = (match.category as LiveSportCategoryId) || "basketball";
+  const defaults = getSportDefaults(cat);
   const headerComp = summaryJson?.header?.competitions?.[0];
   const competitors: any[] = Array.isArray(headerComp?.competitors)
     ? headerComp.competitors
@@ -931,7 +1324,6 @@ function extractTeamSnapshots(
     seasonStats: Record<string, number>,
     boxStats: any[]
   ): TeamSplitSnapshot => {
-    const cat = (match.category as LiveSportCategoryId) || "basketball";
     const clampedRecentFor =
       form.recentAvgFor >= defaults.minScorePerTeam && form.recentAvgFor <= defaults.maxScorePerTeam
         ? form.recentAvgFor
@@ -997,16 +1389,18 @@ function extractTeamSnapshots(
     const threePtPct = pickStat(
       seasonStats,
       boxStats,
-      ["threepointfieldgoalpct", "3p%", "3pt%", "powerplaypct"],
-      35,
+      cat === "hockey"
+        ? ["powerplaypct", "pp%"]
+        : ["threepointfieldgoalpct", "3p%", "3pt%"],
+      cat === "hockey" ? 21 : 35,
       5,
       65
     );
     const ftPct = pickStat(
       seasonStats,
       boxStats,
-      ["freethrowpct", "ft%", "penaltykillpct"],
-      78,
+      cat === "hockey" ? ["penaltykillpct", "pk%"] : ["freethrowpct", "ft%"],
+      cat === "hockey" ? 80 : 78,
       40,
       98
     );
@@ -1026,7 +1420,7 @@ function extractTeamSnapshots(
       0.5,
       25
     );
-    // Strict per-game penalty bounds so season-total PIM (like 393!) can NEVER leak in!
+
     let penaltiesPerGame = pickStat(
       seasonStats,
       boxStats,
@@ -1036,8 +1430,14 @@ function extractTeamSnapshots(
       defaults.maxPenPerTeam
     );
     if (cat === "hockey" && penaltiesPerGame === defaults.basePenaltiesPerTeam) {
-      // Optional conversion from per-game PIM (typically 6–14 PIM/game -> divide by 2.2 mins per call)
-      const pimPerGame = pickStat(seasonStats, boxStats, ["avgpenaltyminutes", "pimpergame"], 0, 4, 16);
+      const pimPerGame = pickStat(
+        seasonStats,
+        boxStats,
+        ["avgpenaltyminutes", "pimpergame"],
+        0,
+        4,
+        16
+      );
       if (pimPerGame > 0) {
         penaltiesPerGame = Math.max(
           defaults.minPenPerTeam,
@@ -1046,9 +1446,9 @@ function extractTeamSnapshots(
       }
     }
 
-    // Derive normalized pace index around 1.0
     const paceRaw = (ppg + pointsAgainst) / Math.max(1, defaults.baseScorePerTeam * 2);
     const paceIndex = Math.max(0.86, Math.min(1.16, Number(paceRaw.toFixed(3))));
+    const pythagoreanWinPct = Number(computePythagoreanWinPct(cat, ppg, pointsAgainst).toFixed(3));
 
     return {
       teamId: teamId || undefined,
@@ -1061,6 +1461,7 @@ function extractTeamSnapshots(
       lastTen: recs.l10 || "5-5",
       lastFiveRecord: form.lastFiveRecord,
       recentAvgMargin: form.recentAvgMargin,
+      pythagoreanWinPct,
       restDays: form.restDays,
       isBackToBack: form.isBackToBack,
       roadTripGames: form.roadTripGames,
@@ -1256,7 +1657,6 @@ function analyzeTeamNewsMorale(
     },
   ];
 
-  // Add automatic schedule fatigue factor if team is on a true back-to-back or long road trip
   if (team.isBackToBack) {
     score -= 1.4;
     factors.push({
@@ -1316,51 +1716,36 @@ function analyzeTeamNewsMorale(
   };
 }
 
-/** Filters out non-scoring positions (goalies, kickers/linemen/defenders, pitchers) from scorer pools */
 function isScoringPositionForSport(category: LiveSportCategoryId, pos: string): boolean {
   const p = String(pos || "").toUpperCase().trim();
   if (!p) return true;
-  if (category === "hockey") {
-    return p !== "G" && p !== "GK";
-  }
-  if (category === "american-football") {
-    return /^(QB|RB|FB|WR|TE|PK|K)$/.test(p);
-  }
-  if (category === "baseball") {
-    return !/^(P|SP|RP|CP|LHP|RHP)$/.test(p);
-  }
-  if (category === "football") {
-    return p !== "G" && p !== "GK";
-  }
+  if (category === "hockey") return p !== "G" && p !== "GK";
+  if (category === "american-football") return /^(QB|RB|FB|WR|TE|PK|K)$/.test(p);
+  if (category === "baseball") return !/^(P|SP|RP|CP|LHP|RHP)$/.test(p);
+  if (category === "football") return p !== "G" && p !== "GK";
   return true;
 }
 
-/** Sport-realistic active game-day rotation limits (so we NEVER simulate the entire 15–53 man roster!) */
 function getSportLineupLimits(category: LiveSportCategoryId): {
   starterSlots: number;
   activeRotationMax: number;
 } {
   switch (category) {
     case "basketball":
-      return { starterSlots: 5, activeRotationMax: 8 }; // 5 starters + 3 key bench
+      return { starterSlots: 5, activeRotationMax: 8 };
     case "hockey":
-      return { starterSlots: 5, activeRotationMax: 9 }; // Top 2 lines + top D pair (skaters)
+      return { starterSlots: 5, activeRotationMax: 9 };
     case "american-football":
-      return { starterSlots: 5, activeRotationMax: 7 }; // QB1, RB1, WR1, WR2, TE1 + RB2/WR3
+      return { starterSlots: 5, activeRotationMax: 7 };
     case "baseball":
-      return { starterSlots: 9, activeRotationMax: 9 }; // Starting 9 batting order
+      return { starterSlots: 9, activeRotationMax: 9 };
     case "football":
-      return { starterSlots: 6, activeRotationMax: 8 }; // Attacking/midfield XI core + top subs
+      return { starterSlots: 6, activeRotationMax: 8 };
     default:
       return { starterSlots: 5, activeRotationMax: 8 };
   }
 }
 
-/**
- * Fetches official ESPN team Depth Chart (`/teams/{id}/depthcharts`, cached 6 hours)
- * so pre-game simulations use true Starters (depth 1) & Top Rotation (depth 2)
- * instead of arbitrary full-roster lists.
- */
 async function fetchTeamDepthChartCandidates(
   sport: string,
   league: string,
@@ -1406,7 +1791,6 @@ async function fetchTeamDepthChartCandidates(
 
   for (const chart of items) {
     const chartName = String(chart?.name || "").toLowerCase();
-    // For NFL/CFB, skip defensive & special-teams depth charts when picking scoring lineup
     if (
       category === "american-football" &&
       /(defense|defensive|special teams|nickel|dime)/i.test(chartName)
@@ -1534,18 +1918,45 @@ async function fetchTeamRosterCandidates(
   return players;
 }
 
+/** Extracts a fingerprint of the latest major probability-changing play (score, penalty, turnover, ejection, etc.) */
+function buildMajorEventSignature(liveDetail?: MatchLiveStatsDetail | null): string {
+  if (!liveDetail || !Array.isArray(liveDetail.plays) || liveDetail.plays.length === 0) {
+    return "0";
+  }
+  const plays = liveDetail.plays;
+  for (let i = plays.length - 1; i >= Math.max(0, plays.length - 15); i--) {
+    const p = plays[i];
+    if (
+      p.isScoringPlay ||
+      p.kind === "penalty" ||
+      MAJOR_EVENT_RE.test(`${p.typeLabel} ${p.description}`)
+    ) {
+      return `${p.id}:${p.kind}:${p.periodLabel}:${p.clock}`;
+    }
+  }
+  return String(plays.length);
+}
+
 /**
- * Runs 10 extensive, sport-calibrated Monte Carlo simulations and averages
- * all 10 outcomes into a transparent, well-structured projection bundle.
+ * Runs 3,500 extensive, sport-calibrated Monte Carlo simulations and aggregates
+ * all 3,500 outcomes into a high-precision, well-calibrated projection bundle.
  */
 export async function runTenGameSimulations(params: {
   match: LiveSportMatch;
   liveDetail?: MatchLiveStatsDetail | null;
+  preloadedSummaryJson?: any;
   forceResimulate?: boolean;
   rerunNonce?: number;
   signal?: AbortSignal;
 }): Promise<GameSimulationBundle> {
-  const { match, liveDetail, forceResimulate, rerunNonce = 0, signal } = params;
+  const {
+    match,
+    liveDetail,
+    preloadedSummaryJson,
+    forceResimulate,
+    rerunNonce = 0,
+    signal,
+  } = params;
   const category = (match.category as LiveSportCategoryId) || "basketball";
   const defaults = getSportDefaults(category);
   const isLowRam = getHardwareLimits().effectiveMode === "low";
@@ -1555,14 +1966,14 @@ export async function runTenGameSimulations(params: {
     Number(liveDetail?.awayTeam?.score ?? match.awayTeam?.score ?? 0) || 0;
   const homeLiveScore =
     Number(liveDetail?.homeTeam?.score ?? match.homeTeam?.score ?? 0) || 0;
-  const livePlayCount = liveDetail?.plays?.length || 0;
   const statusSig = liveDetail?.statusText || match.statusText || "pre";
+  const majorEventSig = buildMajorEventSignature(liveDetail);
 
-  // Pre-game locks per eventId (runs 10 sims ONCE); live games recalculate every score/clock/play update!
+  // Pre-game locks per eventId (runs 3,500 sims ONCE); live games recalculate on EVERY score or major event!
   const stateFingerprint =
     state === "upcoming"
-      ? `pre2:${match.id}`
-      : `${state}:${match.id}:${awayLiveScore}-${homeLiveScore}:${statusSig}:${livePlayCount}`;
+      ? `pre3500:${match.id}`
+      : `${state}:${match.id}:${awayLiveScore}-${homeLiveScore}:${statusSig}:${majorEventSig}`;
 
   if (!forceResimulate) {
     const memHit = simMemoryCache.get(stateFingerprint);
@@ -1584,9 +1995,9 @@ export async function runTenGameSimulations(params: {
     }
   }
 
-  // 1. Fetch ESPN Summary first so we have guaranteed Away & Home team IDs, injuries, leaders & odds
-  let summaryJson: any = null;
-  if (match.espnSport && match.espnLeague && match.espnEventId) {
+  // 1. Fetch ESPN Summary (or reuse preloadedSummaryJson from background tracker!)
+  let summaryJson: any = preloadedSummaryJson || null;
+  if (!summaryJson && match.espnSport && match.espnLeague && match.espnEventId) {
     summaryJson = await fetchJsonSafe<any>(
       `https://site.api.espn.com/apis/site/v2/sports/${match.espnSport}/${match.espnLeague}/summary?event=${encodeURIComponent(
         match.espnEventId
@@ -1604,7 +2015,7 @@ export async function runTenGameSimulations(params: {
   const awayId = String(awayComp?.id || awayComp?.team?.id || match.awayTeam?.id || "");
   const homeId = String(homeComp?.id || homeComp?.team?.id || match.homeTeam?.id || "");
 
-  // 2. Parallel deep data scrape: Season Stats + Team Schedules (Rest/B2B/H2H) + News Morale + Rosters
+  // 2. Parallel deep data scrape
   const canQueryTeamEndpoints = Boolean(match.espnSport && match.espnLeague);
   const [
     awaySeasonStats,
@@ -1673,12 +2084,31 @@ export async function runTenGameSimulations(params: {
     awayForm,
     homeForm
   );
-  const marketContext = extractMarketContext(match, summaryJson, awayForm);
+  const marketContext = extractMarketContext(
+    match,
+    category,
+    summaryJson,
+    awayComp,
+    homeComp,
+    teams.away.abbreviation,
+    teams.home.abbreviation,
+    awayForm
+  );
   const injuries = extractInjuryReport(summaryJson, teams.away, teams.home);
   const awayMorale = analyzeTeamNewsMorale("away", teams.away, awayNews);
   const homeMorale = analyzeTeamNewsMorale("home", teams.home, homeNews);
 
-  // 3. BUILD TRANSPARENT MULTI-FACTOR EDGE MODEL
+  // If game is Final, automatically grade any saved pre-game prediction in our calibration ledger!
+  if (state === "final") {
+    gradeCompletedGameInLedger({
+      eventId: match.espnEventId || match.id,
+      actualAwayScore: awayLiveScore,
+      actualHomeScore: homeLiveScore,
+    });
+  }
+  const accuracyLedger = getSimulationAccuracyLedger();
+
+  // 3. BUILD PRO MULTI-FACTOR EDGE MODEL (Pythagorean + Market Devig + Four Factors + Special Teams + Weather + Goalie/Pitcher)
   const awaySeasonWin = parseWinPctFromRecord(teams.away.overallRecord);
   const homeSeasonWin = parseWinPctFromRecord(teams.home.overallRecord);
   const awaySplitWin = parseWinPctFromRecord(teams.away.homeAwaySplitRecord);
@@ -1686,27 +2116,48 @@ export async function runTenGameSimulations(params: {
   const awayL10Win = parseWinPctFromRecord(teams.away.lastTen);
   const homeL10Win = parseWinPctFromRecord(teams.home.lastTen);
 
+  // Blend Pythagorean Expectation (40%) + Overall Record (22%) + Home/Road Split (16%) + L10 Form (22%)
   const awayStrength =
-    0.42 * awaySeasonWin +
-    0.26 * awaySplitWin +
-    0.32 * awayL10Win +
+    0.40 * teams.away.pythagoreanWinPct +
+    0.22 * awaySeasonWin +
+    0.16 * awaySplitWin +
+    0.22 * awayL10Win +
     parseStreakBonus(teams.away.streak);
   const homeStrength =
-    0.42 * homeSeasonWin +
-    0.26 * homeSplitWin +
-    0.32 * homeL10Win +
+    0.40 * teams.home.pythagoreanWinPct +
+    0.22 * homeSeasonWin +
+    0.16 * homeSplitWin +
+    0.22 * homeL10Win +
     parseStreakBonus(teams.home.streak);
 
-  // Base Offensive vs Opponent Defensive Expectation (NO pace double-counting: PPG/PA already include pace!)
   const baseAwayOff = (teams.away.ppg + teams.home.pointsAgainst) / 2;
   const baseHomeOff = (teams.home.ppg + teams.away.pointsAgainst) / 2;
 
-  // Individual Additive Edge Components (positive favors HOME, negative favors AWAY)
-  const efficiencyEdge = baseHomeOff - baseAwayOff;
+  // Sport-specific efficiency edge (NBA Four Factors / NHL Special Teams)
+  let specialEfficiencyEdge = 0;
+  if (category === "basketball") {
+    const efgDiff = (teams.home.fgPct - teams.away.fgPct) * 0.25 + (teams.home.threePtPct - teams.away.threePtPct) * 0.12;
+    const rebDiff = (teams.home.reboundsOrShots - teams.away.reboundsOrShots) * 0.16;
+    const tovDiff = (teams.away.turnoversPerGame - teams.home.turnoversPerGame) * 0.35;
+    specialEfficiencyEdge = Math.max(-4.5, Math.min(4.5, efgDiff + rebDiff + tovDiff));
+  } else if (category === "hockey") {
+    // Power Play % vs Opponent Penalty Kill %
+    const homePpEdge = (teams.home.threePtPct - (100 - teams.away.ftPct)) * 0.012;
+    const awayPpEdge = (teams.away.threePtPct - (100 - teams.home.ftPct)) * 0.012;
+    const shotEdge = (teams.home.reboundsOrShots - teams.away.reboundsOrShots) * 0.025;
+    specialEfficiencyEdge = Math.max(-0.55, Math.min(0.55, (homePpEdge - awayPpEdge) + shotEdge));
+  }
+
+  const efficiencyEdge = baseHomeOff - baseAwayOff + specialEfficiencyEdge;
   const venueHomeEdge =
     defaults.homeEdgePoints * (marketContext.isHighAltitude ? 1.32 : 1.0);
 
-  // Rest & Fatigue Edge (Back-to-Back costs ~2.0% margin, extra rest helps)
+  // Starting Goalie (NHL) / Starting Pitcher (MLB) Edge
+  const homeStarterDelta = marketContext.homeProbableStarter?.impactDelta || 0;
+  const awayStarterDelta = marketContext.awayProbableStarter?.impactDelta || 0;
+  const probableStarterEdgePts = homeStarterDelta - awayStarterDelta;
+
+  // Rest & Fatigue Edge
   const restDiff =
     teams.home.restDays !== null && teams.away.restDays !== null
       ? Math.max(-2, Math.min(2, teams.home.restDays - teams.away.restDays))
@@ -1715,7 +2166,7 @@ export async function runTenGameSimulations(params: {
   const restEdgePts =
     (b2bDelta * 0.020 + restDiff * 0.007) * defaults.baseScorePerTeam;
 
-  // Form, Streak & Head-to-Head Edge
+  // Pythagorean Form, Streak & Head-to-Head Edge
   const formDelta = homeStrength - awayStrength;
   const h2hNudge =
     awayForm.h2hWins + awayForm.h2hLosses > 0
@@ -1724,7 +2175,7 @@ export async function runTenGameSimulations(params: {
   const formAndH2hEdgePts =
     (formDelta * 0.18 + h2hNudge * 0.014) * defaults.baseScorePerTeam;
 
-  // Realistic Injury Impact (Replacement players still fill minutes: max team net drop ~5.5%, NOT 18%!)
+  // Realistic Injury Impact
   const awayInjSev = injuries
     .filter((i) => i.teamSide === "away")
     .reduce((s, i) => s + i.impactWeight, 0);
@@ -1740,14 +2191,21 @@ export async function runTenGameSimulations(params: {
     (homeMorale.moraleScore - awayMorale.moraleScore) * 0.0035 * defaults.baseScorePerTeam;
 
   // Combine into expected full-game scores
-  let expectedAwayFull =
-    baseAwayOff * (1 - awayInjPct) * (1 + awayMorale.moraleScore * 0.003) -
-    (venueHomeEdge + restEdgePts + formAndH2hEdgePts) * 0.45;
-  let expectedHomeFull =
-    baseHomeOff * (1 - homeInjPct) * (1 + homeMorale.moraleScore * 0.003) +
-    (venueHomeEdge + restEdgePts + formAndH2hEdgePts) * 0.55;
+  const weatherMult = marketContext.weather?.scoringMultiplier ?? 1.0;
 
-  // Market Over/Under Total Calibration (50% blend with official O/U so NBA/NHL/NFL totals stay dead-on realistic!)
+  let expectedAwayFull =
+    (baseAwayOff * (1 - awayInjPct) * (1 + awayMorale.moraleScore * 0.003) -
+      (venueHomeEdge + restEdgePts + formAndH2hEdgePts + specialEfficiencyEdge) * 0.45 -
+      homeStarterDelta) *
+    weatherMult;
+
+  let expectedHomeFull =
+    (baseHomeOff * (1 - homeInjPct) * (1 + homeMorale.moraleScore * 0.003) +
+      (venueHomeEdge + restEdgePts + formAndH2hEdgePts + specialEfficiencyEdge) * 0.55 -
+      awayStarterDelta) *
+    weatherMult;
+
+  // Market Over/Under Total Calibration (50% blend with official O/U)
   if (
     marketContext.overUnder &&
     marketContext.overUnder >= defaults.minScorePerTeam * 1.4 &&
@@ -1760,6 +2218,19 @@ export async function runTenGameSimulations(params: {
     expectedHomeFull *= scale;
   }
 
+  // Market Spread Margin Anchor (40% blend with Vegas Spread if available!)
+  if (
+    marketContext.homeSpreadNum !== undefined &&
+    Math.abs(marketContext.homeSpreadNum) <= defaults.baseScorePerTeam * 0.35
+  ) {
+    const marketHomeMargin = -marketContext.homeSpreadNum; // -2.5 spread -> home expected +2.5
+    const modelHomeMargin = expectedHomeFull - expectedAwayFull;
+    const blendedMargin = 0.60 * modelHomeMargin + 0.40 * marketHomeMargin;
+    const avgPair = (expectedHomeFull + expectedAwayFull) / 2;
+    expectedHomeFull = avgPair + blendedMargin / 2;
+    expectedAwayFull = avgPair - blendedMargin / 2;
+  }
+
   expectedAwayFull = Math.max(
     defaults.minScorePerTeam * 0.88,
     Math.min(defaults.maxScorePerTeam * 1.06, expectedAwayFull)
@@ -1769,7 +2240,7 @@ export async function runTenGameSimulations(params: {
     Math.min(defaults.maxScorePerTeam * 1.06, expectedHomeFull)
   );
 
-  // Build Human-Readable Factor Ledger (Every variable shown transparently!)
+  // Build Human-Readable Factor Ledger
   const makeEdgeRow = (
     id: string,
     label: string,
@@ -1779,7 +2250,7 @@ export async function runTenGameSimulations(params: {
     homeAdvPts: number
   ): SimulationFactorEdge => {
     const absPts = Math.abs(homeAdvPts);
-    const threshold = defaults.baseScorePerTeam > 50 ? 0.45 : 0.08;
+    const threshold = defaults.baseScorePerTeam > 50 ? 0.45 : 0.07;
     const edgeSide: "away" | "home" | "even" =
       absPts < threshold ? "even" : homeAdvPts > 0 ? "home" : "away";
     const winnerAbbr =
@@ -1807,12 +2278,52 @@ export async function runTenGameSimulations(params: {
   const factorLedger: SimulationFactorEdge[] = [
     makeEdgeRow(
       "efficiency",
-      "Offense vs. Defense",
+      category === "basketball"
+        ? "Offense, Defense & Four Factors"
+        : category === "hockey"
+          ? "Goals, Shots & Special Teams"
+          : "Offense vs. Defense",
       "⚡",
-      `${teams.away.ppg} PF / ${teams.away.pointsAgainst} PA`,
-      `${teams.home.ppg} PF / ${teams.home.pointsAgainst} PA`,
+      category === "hockey"
+        ? `${teams.away.ppg} GF • ${teams.away.threePtPct}% PP / ${teams.away.ftPct}% PK`
+        : `${teams.away.ppg} PF / ${teams.away.pointsAgainst} PA (Pyth ${Math.round(teams.away.pythagoreanWinPct * 100)}%)`,
+      category === "hockey"
+        ? `${teams.home.ppg} GF • ${teams.home.threePtPct}% PP / ${teams.home.ftPct}% PK`
+        : `${teams.home.ppg} PF / ${teams.home.pointsAgainst} PA (Pyth ${Math.round(teams.home.pythagoreanWinPct * 100)}%)`,
       efficiencyEdge
     ),
+    ...(marketContext.awayProbableStarter || marketContext.homeProbableStarter
+      ? [
+          makeEdgeRow(
+            "probable_starters",
+            category === "hockey" ? "Starting Goalies" : "Starting Pitchers",
+            category === "hockey" ? "🥅" : "⚾",
+            marketContext.awayProbableStarter
+              ? `${marketContext.awayProbableStarter.playerName} (${marketContext.awayProbableStarter.primaryStatLabel})`
+              : "TBD",
+            marketContext.homeProbableStarter
+              ? `${marketContext.homeProbableStarter.playerName} (${marketContext.homeProbableStarter.primaryStatLabel})`
+              : "TBD",
+            probableStarterEdgePts
+          ),
+        ]
+      : []),
+    ...(marketContext.deviggedHomeProbPct !== undefined || marketContext.spreadLabel
+      ? [
+          makeEdgeRow(
+            "market",
+            "Devigged Market & Spread",
+            "💹",
+            marketContext.awayMoneyLine
+              ? `ML ${marketContext.awayMoneyLine > 0 ? `+${marketContext.awayMoneyLine}` : marketContext.awayMoneyLine} (${100 - (marketContext.deviggedHomeProbPct ?? 50)}%)`
+              : marketContext.spreadLabel || "Even",
+            marketContext.homeMoneyLine
+              ? `ML ${marketContext.homeMoneyLine > 0 ? `+${marketContext.homeMoneyLine}` : marketContext.homeMoneyLine} (${marketContext.deviggedHomeProbPct ?? 50}%)`
+              : marketContext.spreadLabel || "Even",
+            marketContext.homeSpreadNum !== undefined ? -marketContext.homeSpreadNum : 0
+          ),
+        ]
+      : []),
     makeEdgeRow(
       "venue",
       marketContext.isHighAltitude ? "Home & Altitude" : "Home Venue Edge",
@@ -1821,6 +2332,18 @@ export async function runTenGameSimulations(params: {
       `Home ${teams.home.homeAwaySplitRecord}`,
       venueHomeEdge
     ),
+    ...(marketContext.weather
+      ? [
+          makeEdgeRow(
+            "weather",
+            "Outdoor Weather Impact",
+            "🌦️",
+            marketContext.weather.displayLabel,
+            `${Math.round((marketContext.weather.scoringMultiplier - 1) * 100)}% total scoring pace`,
+            0
+          ),
+        ]
+      : []),
     makeEdgeRow(
       "rest",
       "Rest & Fatigue",
@@ -1839,7 +2362,7 @@ export async function runTenGameSimulations(params: {
     ),
     makeEdgeRow(
       "form",
-      "L10 Form, Streak & H2H",
+      "Pythagorean Form, L10 & H2H",
       "📈",
       `L10 ${teams.away.lastTen} • ${teams.away.streak}`,
       `L10 ${teams.home.lastTen} • ${teams.home.streak}`,
@@ -1863,7 +2386,7 @@ export async function runTenGameSimulations(params: {
     ),
   ];
 
-  // 4. EXTRACT SEASON LEADERS & REAL SCORER POOLS (With Injury Usage Redistribution!)
+  // 4. ACTIVE GAME-DAY STARTING LINEUP & ROTATION POOL
   const outNames = new Set(
     injuries
       .filter((i) => {
@@ -1914,7 +2437,6 @@ export async function runTenGameSimulations(params: {
     return map;
   };
 
-  /** Extracts official confirmed game-day lineup from summaryJson.rosters or active boxscore starters */
   const extractConfirmedGameLineup = (
     side: "away" | "home",
     teamId: string,
@@ -1923,7 +2445,6 @@ export async function runTenGameSimulations(params: {
     const out: RosterCandidate[] = [];
     const seen = new Set<string>();
 
-    // Source A: Official `summaryJson.rosters` (pre-game & live confirmed lineups)
     const rawRosters: any[] = Array.isArray(summaryJson?.rosters) ? summaryJson.rosters : [];
     const teamRosterBlock = rawRosters.find(
       (r) =>
@@ -1940,7 +2461,7 @@ export async function runTenGameSimulations(params: {
         const aS = a?.starter ? 0 : 1;
         const bS = b?.starter ? 0 : 1;
         if (aS !== bS) return aS - bS;
-        return (Number(a?.batOrder || a?.formationPlace || 99) - Number(b?.batOrder || b?.formationPlace || 99));
+        return Number(a?.batOrder || a?.formationPlace || 99) - Number(b?.batOrder || b?.formationPlace || 99);
       });
       for (const entry of sorted) {
         if (entry?.active === false || entry?.didNotPlay) continue;
@@ -1966,7 +2487,6 @@ export async function runTenGameSimulations(params: {
       if (out.length >= 4) return out;
     }
 
-    // Source B: Active live boxscore starters + players who actually checked into the game (excludes DNP!)
     const liveGroups =
       side === "away"
         ? liveDetail?.awayTeam?.groups || []
@@ -2001,18 +2521,12 @@ export async function runTenGameSimulations(params: {
       }
     }
 
-    const boxCombined = [...starterList, ...benchList].map((p, idx) => ({
+    return [...starterList, ...benchList].map((p, idx) => ({
       ...p,
       usageRank: idx + 1,
     }));
-    return boxCombined;
   };
 
-  /**
-   * Builds the strict game-day active lineup (Starters + Key Rotation ONLY)
-   * plus a single emergency injury replacement kept OFF the floor unless a
-   * low-probability injury event triggers in a simulation run.
-   */
   const buildGameLineupPool = (
     side: "away" | "home",
     teamId: string,
@@ -2044,11 +2558,9 @@ export async function runTenGameSimulations(params: {
       ];
     }
 
-    // Deduplicate and enrich with known season leader scoring averages (puts real stars at top usage)
     const deduped: RosterCandidate[] = [];
     const seen = new Set<string>();
 
-    // Ensure healthy team leaders are always included in the active starting core
     for (const ldr of leaderMap.values()) {
       const low = ldr.name.toLowerCase();
       if (outNames.has(low) || seen.has(low)) continue;
@@ -2069,7 +2581,6 @@ export async function runTenGameSimulations(params: {
       deduped.push(cand);
     }
 
-    // Strict game-day active rotation cap (e.g. 8-man NBA rotation, 9-man MLB lineup, NOT the whole team!)
     const activeLineup = deduped
       .slice(0, lineupLimits.activeRotationMax)
       .map((p, idx) => ({
@@ -2079,10 +2590,14 @@ export async function runTenGameSimulations(params: {
         depthOrder: idx < lineupLimits.starterSlots ? 1 : 2,
       }));
 
-    // Next man up on the bench — ONLY enters a simulation run on rare injury replacement!
     const nextManUp = deduped[lineupLimits.activeRotationMax] || null;
     const injuryReplacement = nextManUp
-      ? { ...nextManUp, isStarter: false, depthOrder: 3, usageRank: lineupLimits.activeRotationMax + 1 }
+      ? {
+          ...nextManUp,
+          isStarter: false,
+          depthOrder: 3,
+          usageRank: lineupLimits.activeRotationMax + 1,
+        }
       : null;
 
     if (activeLineup.length === 0) {
@@ -2143,14 +2658,9 @@ export async function runTenGameSimulations(params: {
   );
   const awayPool = awayLineupData.activeLineup;
   const homePool = homeLineupData.activeLineup;
-  const awayHasOutStar = injuries.some(
-    (i) => i.teamSide === "away" && i.inGameRiskPct >= 80
-  );
-  const homeHasOutStar = injuries.some(
-    (i) => i.teamSide === "home" && i.inGameRiskPct >= 80
-  );
+  const awayHasOutStar = injuries.some((i) => i.teamSide === "away" && i.inGameRiskPct >= 80);
+  const homeHasOutStar = injuries.some((i) => i.teamSide === "home" && i.inGameRiskPct >= 80);
 
-  // Determine already-completed vs remaining periods
   const actualAwayPeriods = (liveDetail?.awayTeam?.linescores || []).map(
     (v) => parseFloat(v) || 0
   );
@@ -2164,13 +2674,18 @@ export async function runTenGameSimulations(params: {
         ? Math.max(0, Math.min(defaults.periods, actualAwayPeriods.length - 1))
         : 0;
 
-  // 5. RUN 10 SPORT-CALIBRATED MONTE CARLO SIMULATIONS
+  // 5. RUN 3,500 SPORT-CALIBRATED MONTE CARLO SIMULATIONS (Ultra-Fast Loop)
+  const N = SIMULATION_RUN_COUNT;
   const effectiveSeed =
     forceResimulate || rerunNonce > 0
       ? `${stateFingerprint}:rerun:${rerunNonce}:${Date.now()}`
       : stateFingerprint;
   const rng = createSeededRng(effectiveSeed);
-  const runs: SingleSimulationRun[] = [];
+
+  // Sample 10 evenly-spaced runs out of 3,500 for the "Sample 10 Runs" tab
+  const sampleStride = Math.floor(N / 10);
+  const sampleRuns: SingleSimulationRun[] = [];
+
   const periodAwaySums = Array.from({ length: defaults.periods }, () => 0);
   const periodHomeSums = Array.from({ length: defaults.periods }, () => 0);
 
@@ -2192,40 +2707,44 @@ export async function runTenGameSimulations(params: {
     string,
     { meta: RosterCandidate; ptsSum: number; scoredRuns: number }
   >();
+  let playerDistRuns = 0;
 
   const questionablePool = injuries.filter(
     (i) => !outNames.has(i.playerName.toLowerCase())
   );
 
+  // Pre-compute NHL power-play / penalty-kill scoring multiplier per penalty
+  const penBoostFactor =
+    category === "hockey"
+      ? 0.048 + ((teams.home.threePtPct + teams.away.threePtPct) / 2 - 20) * 0.001
+      : category === "basketball"
+        ? 0.004
+        : 0.008;
+
   const simulateOnePeriod = (expectedPeriodScore: number, scale = 1): number => {
     const exp = Math.max(0.05, expectedPeriodScore * scale);
-    if (category === "american-football") {
-      return sampleFootballPeriodPoints(rng, exp);
-    }
+    if (category === "american-football") return sampleFootballPeriodPoints(rng, exp);
     if (category === "hockey" || category === "baseball" || category === "football") {
       return samplePoisson(rng, exp);
     }
     return Math.max(0, Math.round(sampleNormal(rng, exp, defaults.periodSigma * Math.sqrt(scale))));
   };
 
-  for (let r = 1; r <= 10; r++) {
+  for (let r = 1; r <= N; r++) {
     let runAway = 0;
     let runHome = 0;
 
-    // Shared game-pace factor (fast up-tempo shootout vs tighter half-court/defensive grind)
     const gamePaceShift =
       category === "basketball"
         ? Math.max(0.92, Math.min(1.09, sampleNormal(rng, 1.0, 0.042)))
         : 1.0;
 
-    // Simulate active game-day lineup ONLY; rare low-probability in-game injury brings in next backup!
     let injuryEventNote: string | undefined;
     let runAwayMult = gamePaceShift;
     let runHomeMult = gamePaceShift;
     let runAwayPool = awayPool;
     let runHomePool = homePool;
 
-    // 1) Questionable / Day-to-Day active players carry a modest aggravation risk (~18–25% per game)
     for (const q of questionablePool) {
       if (rng() * 100 < q.inGameRiskPct * 0.36) {
         if (q.teamSide === "away") {
@@ -2258,7 +2777,6 @@ export async function runTenGameSimulations(params: {
       }
     }
 
-    // 2) Very low (~3.5%) baseline probability of an unexpected mid-game injury to a healthy starter
     if (!injuryEventNote && rng() < 0.035) {
       const hitHome = rng() < 0.5;
       const targetPool = hitHome ? homePool : awayPool;
@@ -2279,7 +2797,6 @@ export async function runTenGameSimulations(params: {
       }
     }
 
-    // Simulate team penalties/fouls first (in hockey/NFL/NBA, high penalties feed scoring!)
     const runAwayPen = Math.max(
       0,
       Math.round(
@@ -2301,12 +2818,10 @@ export async function runTenGameSimulations(params: {
       )
     );
 
-    // Penalty-driven scoring boost (e.g., NHL power plays, NBA bonus free throws, NFL penalty yards)
     const penDiffForHome = runAwayPen - runHomePen;
-    const penBoostFactor =
-      category === "hockey" ? 0.055 : category === "basketball" ? 0.004 : 0.008;
-    runHomeMult *= 1 + Math.max(-0.08, Math.min(0.08, penDiffForHome * penBoostFactor));
-    runAwayMult *= 1 - Math.max(-0.08, Math.min(0.08, penDiffForHome * penBoostFactor));
+    const clampedPenShift = Math.max(-0.08, Math.min(0.08, penDiffForHome * penBoostFactor));
+    runHomeMult *= 1 + clampedPenShift;
+    runAwayMult *= 1 - clampedPenShift;
 
     for (let p = 0; p < defaults.periods; p++) {
       if (state === "final" && p < actualAwayPeriods.length) {
@@ -2388,105 +2903,131 @@ export async function runTenGameSimulations(params: {
     totalAwayPenSum += runAwayPen;
     totalHomePenSum += runHomePen;
 
-    // Blowout factor: in a big blowout, starters share slightly less late-game usage
-    const isBlowout = Math.abs(runAway - runHome) >= defaults.closeMarginThreshold * 3;
-    const starterShare = isBlowout ? 0.70 : 0.79;
+    // Run player scoring distribution across 350 evenly spaced iterations (10% of 3,500) + all 10 sample runs -> ultra fast & rock-solid averages!
+    const isSampleRun = r % sampleStride === 0 && sampleRuns.length < 10;
+    const shouldDistributePlayers = r % 10 === 0 || isSampleRun;
 
-    const distributePlayers = (
-      pool: RosterCandidate[],
-      teamTotal: number,
-      teamAbbr: string,
-      hasOutStar: boolean,
-      store: Map<string, { meta: RosterCandidate; ptsSum: number; scoredRuns: number }>
-    ) => {
-      // Realistic night-to-night hot-hand variance so stars & co-stars genuinely rotate leading runs
-      const weights = pool.map((pl, idx) => {
-        const starterMult = pl.isStarter ? 1.28 : pl.depthOrder === 3 ? 0.55 : 0.72;
-        const base = pl.avgPoints > 0 ? pl.avgPoints : Math.pow(0.84, idx) * 17;
-        const boost = hasOutStar && pl.isStarter && idx < 2 ? 1.12 : 1.0;
-        const hotHand = 0.68 + rng() * 0.68;
-        return base * starterMult * boost * hotHand;
-      });
-      const wSum = weights.reduce((a, b) => a + b, 0) || 1;
-      let bestLabel = `${pool[0]?.name || "Star"} (${teamAbbr})`;
-      let bestPts = -1;
+    if (shouldDistributePlayers) {
+      playerDistRuns++;
+      const isBlowout = Math.abs(runAway - runHome) >= defaults.closeMarginThreshold * 3;
+      const starterShare = isBlowout ? 0.70 : 0.79;
 
-      pool.forEach((pl, idx) => {
-        const share = (weights[idx] / wSum) * teamTotal * starterShare;
-        const pts =
-          category === "basketball" || category === "american-football"
-            ? Math.max(state === "live" ? pl.avgPoints : 0, Math.round(share))
-            : Math.max(
-                state === "live" ? pl.avgPoints : 0,
-                rng() < Math.min(0.82, share) ? Math.max(1, Math.round(share)) : 0
-              );
-        const cur = store.get(pl.id) || { meta: pl, ptsSum: 0, scoredRuns: 0 };
-        cur.ptsSum += pts;
-        if (pts > 0) cur.scoredRuns += 1;
-        store.set(pl.id, cur);
+      const distributePlayers = (
+        pool: RosterCandidate[],
+        teamTotal: number,
+        teamAbbr: string,
+        hasOutStar: boolean,
+        store: Map<string, { meta: RosterCandidate; ptsSum: number; scoredRuns: number }>
+      ) => {
+        const weights = pool.map((pl, idx) => {
+          const starterMult = pl.isStarter ? 1.28 : pl.depthOrder === 3 ? 0.55 : 0.72;
+          const base = pl.avgPoints > 0 ? pl.avgPoints : Math.pow(0.84, idx) * 17;
+          const boost = hasOutStar && pl.isStarter && idx < 2 ? 1.12 : 1.0;
+          const hotHand = 0.68 + rng() * 0.68;
+          return base * starterMult * boost * hotHand;
+        });
+        const wSum = weights.reduce((a, b) => a + b, 0) || 1;
+        let bestLabel = `${pool[0]?.name || "Star"} (${teamAbbr})`;
+        let bestPts = -1;
 
-        if (pts > bestPts) {
-          bestPts = pts;
-          bestLabel = `${pl.name} (${teamAbbr}, ${pts})`;
-        }
-      });
-      return { label: bestLabel, pts: bestPts };
-    };
+        pool.forEach((pl, idx) => {
+          const share = (weights[idx] / wSum) * teamTotal * starterShare;
+          const pts =
+            category === "basketball" || category === "american-football"
+              ? Math.max(state === "live" ? pl.avgPoints : 0, Math.round(share))
+              : Math.max(
+                  state === "live" ? pl.avgPoints : 0,
+                  rng() < Math.min(0.82, share) ? Math.max(1, Math.round(share)) : 0
+                );
+          const cur = store.get(pl.id) || { meta: pl, ptsSum: 0, scoredRuns: 0 };
+          cur.ptsSum += pts;
+          if (pts > 0) cur.scoredRuns += 1;
+          store.set(pl.id, cur);
 
-    const topAway = distributePlayers(runAwayPool, runAway, teams.away.abbreviation, awayHasOutStar, awayPlayerTotals);
-    const topHome = distributePlayers(runHomePool, runHome, teams.home.abbreviation, homeHasOutStar, homePlayerTotals);
-    const gameHighLabel = topAway.pts >= topHome.pts ? topAway.label : topHome.label;
+          if (pts > bestPts) {
+            bestPts = pts;
+            bestLabel = `${pl.name} (${teamAbbr}, ${pts})`;
+          }
+        });
+        return { label: bestLabel, pts: bestPts };
+      };
 
-    runs.push({
-      runNumber: r,
-      awayScore: runAway,
-      homeScore: runHome,
-      winnerSide: runAway > runHome ? "away" : runHome > runAway ? "home" : "tie",
-      winnerAbbr:
-        runAway > runHome
-          ? teams.away.abbreviation
-          : runHome > runAway
-            ? teams.home.abbreviation
-            : "TIE",
-      overtime,
-      totalPenalties: runAwayPen + runHomePen,
-      topScorerLabel: gameHighLabel,
-      injuryEventNote,
-    });
+      const topAway = distributePlayers(
+        runAwayPool,
+        runAway,
+        teams.away.abbreviation,
+        awayHasOutStar,
+        awayPlayerTotals
+      );
+      const topHome = distributePlayers(
+        runHomePool,
+        runHome,
+        teams.home.abbreviation,
+        homeHasOutStar,
+        homePlayerTotals
+      );
+
+      if (isSampleRun) {
+        const gameHighLabel = topAway.pts >= topHome.pts ? topAway.label : topHome.label;
+        sampleRuns.push({
+          runNumber: sampleRuns.length + 1,
+          awayScore: runAway,
+          homeScore: runHome,
+          winnerSide: runAway > runHome ? "away" : runHome > runAway ? "home" : "tie",
+          winnerAbbr:
+            runAway > runHome
+              ? teams.away.abbreviation
+              : runHome > runAway
+                ? teams.home.abbreviation
+                : "TIE",
+          overtime,
+          totalPenalties: runAwayPen + runHomePen,
+          topScorerLabel: gameHighLabel,
+          injuryEventNote,
+        });
+      }
+    }
   }
 
-  // 6. AVERAGE ALL 10 SIMULATIONS + CALIBRATE WIN PROBABILITY
-  const rawAvgAway = totalAwayScoreSum / 10;
-  const rawAvgHome = totalHomeScoreSum / 10;
+  // 6. AGGREGATE ALL 3,500 SIMULATIONS + DEVIGGED MARKET + AUTO-CALIBRATION
+  const rawAvgAway = totalAwayScoreSum / N;
+  const rawAvgHome = totalHomeScoreSum / N;
   let avgAwayScore = Math.round(rawAvgAway);
   let avgHomeScore = Math.round(rawAvgHome);
-  const avgAwayPen = Number((totalAwayPenSum / 10).toFixed(1));
-  const avgHomePen = Number((totalHomePenSum / 10).toFixed(1));
+  const avgAwayPen = Number((totalAwayPenSum / N).toFixed(1));
+  const avgHomePen = Number((totalHomePenSum / N).toFixed(1));
 
-  const empiricalHomeProb = (homeWins + 0.5 * ties) / 10;
-  const analyticalHomeProb =
-    expectedHomeFull / Math.max(1, expectedAwayFull + expectedHomeFull);
+  // Empirical 3,500-run win probability
+  const empiricalHomeProb = (homeWins + 0.5 * ties) / N;
+  let blendedHome = empiricalHomeProb;
 
-  let blendedHome = 0.65 * empiricalHomeProb + 0.35 * analyticalHomeProb;
   if (state === "live" && marketContext.liveWinProbHomePct !== undefined) {
-    blendedHome = 0.55 * blendedHome + 0.45 * (marketContext.liveWinProbHomePct / 100);
-  } else if (state === "upcoming" && marketContext.espnPredictorHomePct !== undefined) {
-    blendedHome = 0.70 * blendedHome + 0.30 * (marketContext.espnPredictorHomePct / 100);
+    blendedHome = 0.55 * empiricalHomeProb + 0.45 * (marketContext.liveWinProbHomePct / 100);
+  } else if (state === "upcoming") {
+    if (marketContext.deviggedHomeProbPct !== undefined) {
+      // Blend 58% 3,500-sim engine + 42% devigged Vegas moneyline!
+      blendedHome = 0.58 * empiricalHomeProb + 0.42 * (marketContext.deviggedHomeProbPct / 100);
+    } else if (marketContext.espnPredictorHomePct !== undefined) {
+      blendedHome = 0.72 * empiricalHomeProb + 0.28 * (marketContext.espnPredictorHomePct / 100);
+    }
   }
 
-  const tiePct = defaults.allowTie ? Math.round((ties / 10) * 100) : 0;
+  // Apply automatic self-calibration damping from our accuracy ledger
+  blendedHome = 0.5 + (blendedHome - 0.5) * accuracyLedger.calibrationDamping;
+
+  const tiePct = defaults.allowTie ? Math.round((ties / N) * 100) : 0;
   const homeWinPct =
     state === "final"
       ? homeLiveScore > awayLiveScore
         ? 100
         : 0
-      : Math.max(3, Math.min(97 - tiePct, Math.round(blendedHome * (100 - tiePct))));
+      : Math.max(2, Math.min(98 - tiePct, Math.round(blendedHome * (100 - tiePct))));
   const awayWinPct =
     state === "final"
       ? awayLiveScore > homeLiveScore
         ? 100
         : 0
-      : Math.max(3, 100 - homeWinPct - tiePct);
+      : Math.max(2, 100 - homeWinPct - tiePct);
 
   const projectedWinnerSide: "away" | "home" | "even" =
     Math.abs(homeWinPct - awayWinPct) <= 2
@@ -2507,7 +3048,6 @@ export async function runTenGameSimulations(params: {
         ? teams.away.abbreviation
         : "EVEN";
 
-  // In non-tie sports (NBA, NHL, NFL, MLB), never display an impossible tied average like 99 - 99!
   if (!defaults.allowTie && state !== "final" && avgAwayScore === avgHomeScore) {
     const favorHome =
       projectedWinnerSide === "home" ||
@@ -2515,6 +3055,20 @@ export async function runTenGameSimulations(params: {
         (homeWinPct > awayWinPct || (homeWinPct === awayWinPct && rawAvgHome >= rawAvgAway)));
     if (favorHome) avgHomeScore += 1;
     else avgAwayScore += 1;
+  }
+
+  // Save locked pre-game prediction to our self-checking Accuracy & Calibration Ledger!
+  if (state === "upcoming") {
+    savePreGamePredictionToLedger({
+      eventId: match.espnEventId || match.id,
+      category,
+      awayAbbr: teams.away.abbreviation,
+      homeAbbr: teams.home.abbreviation,
+      predAwayScore: avgAwayScore,
+      predHomeScore: avgHomeScore,
+      predHomeWinProb: homeWinPct / 100,
+      savedAt: Date.now(),
+    });
   }
 
   const maxSidePct = Math.max(awayWinPct, homeWinPct);
@@ -2529,13 +3083,14 @@ export async function runTenGameSimulations(params: {
     { length: defaults.periods },
     (_, idx) => ({
       periodLabel: `${defaults.periodPrefix}${idx + 1}`,
-      awayAvg: Number((periodAwaySums[idx] / 10).toFixed(1)),
-      homeAvg: Number((periodHomeSums[idx] / 10).toFixed(1)),
+      awayAvg: Number((periodAwaySums[idx] / N).toFixed(1)),
+      homeAvg: Number((periodHomeSums[idx] / N).toFixed(1)),
       isActualLiveOrFinal:
         state === "final" || (state === "live" && idx < completedPeriodsCount),
     })
   );
 
+  const denomPlayerRuns = Math.max(1, playerDistRuns);
   const buildTopScorers = (
     store: Map<string, { meta: RosterCandidate; ptsSum: number; scoredRuns: number }>,
     side: "away" | "home",
@@ -2545,7 +3100,7 @@ export async function runTenGameSimulations(params: {
     const teamInjuries = injuries.filter((i) => i.teamSide === side);
     return Array.from(store.values())
       .map(({ meta, ptsSum, scoredRuns }) => {
-        const avgPts = Number((ptsSum / 10).toFixed(1));
+        const avgPts = Number((ptsSum / denomPlayerRuns).toFixed(1));
         const injHit = teamInjuries.find(
           (i) => i.playerName.toLowerCase() === meta.name.toLowerCase()
         );
@@ -2555,7 +3110,10 @@ export async function runTenGameSimulations(params: {
           teamAbbr,
           position: meta.position,
           projectedPoints: avgPts,
-          scoreAnytimePct: Math.min(98, Math.max(15, Math.round((scoredRuns / 10) * 100))),
+          scoreAnytimePct: Math.min(
+            98,
+            Math.max(12, Math.round((scoredRuns / denomPlayerRuns) * 100))
+          ),
           healthStatus: injHit ? injHit.status : "Healthy",
           roleNote:
             meta.depthOrder === 3
@@ -2578,8 +3136,8 @@ export async function runTenGameSimulations(params: {
     ...buildTopScorers(homePlayerTotals, "home", teams.home.abbreviation, homeHasOutStar),
   ].sort((a, b) => b.projectedPoints - a.projectedPoints);
 
-  const otProbabilityPct = Math.round((otCount / 10) * 100);
-  const closeGameProbabilityPct = Math.round((closeGamesCount / 10) * 100);
+  const otProbabilityPct = Math.round((otCount / N) * 100);
+  const closeGameProbabilityPct = Math.round((closeGamesCount / N) * 100);
   const penaltyExtraMin = Math.max(
     -12,
     Math.min(
@@ -2616,10 +3174,11 @@ export async function runTenGameSimulations(params: {
         );
 
   const topFactor = [...factorLedger].sort((a, b) => b.edgePoints - a.edgePoints)[0];
+  const winnerSimCount = Math.max(awayWins, homeWins);
   const analystSummary =
     state === "final"
-      ? `Final score recorded (${teams.away.abbreviation} ${awayLiveScore} – ${teams.home.abbreviation} ${homeLiveScore}). Model recap weighted ${topFactor?.label || "team efficiency"} as the biggest pre-game factor.`
-      : `Across 10 simulations using active game-day lineups (${awayLineupData.lineupSnapshot.activeRotationSize}-man ${teams.away.abbreviation} vs ${homeLineupData.lineupSnapshot.activeRotationSize}-man ${teams.home.abbreviation} rotation), season splits, rest/fatigue, ${injuries.length} injury listings, and news morale, ${projectedWinnerName} wins ${Math.max(awayWins, homeWins)} of 10 runs (avg ${teams.away.abbreviation} ${avgAwayScore} – ${teams.home.abbreviation} ${avgHomeScore}). Biggest driver: ${topFactor ? `${topFactor.label} (${topFactor.edgeSummary})` : "balanced matchup"}.`;
+      ? `Final score recorded (${teams.away.abbreviation} ${awayLiveScore} – ${teams.home.abbreviation} ${homeLiveScore}). Model ledger updated with final outcome.`
+      : `Across ${N.toLocaleString()} mathematical simulations using active game-day lineups (${awayLineupData.lineupSnapshot.activeRotationSize}-man ${teams.away.abbreviation} vs ${homeLineupData.lineupSnapshot.activeRotationSize}-man ${teams.home.abbreviation}), Pythagorean form, devigged market odds, rest/fatigue, ${injuries.length} injury listings, and news morale, ${projectedWinnerName} takes ${winnerSimCount.toLocaleString()} of ${N.toLocaleString()} runs (avg ${teams.away.abbreviation} ${avgAwayScore} – ${teams.home.abbreviation} ${avgHomeScore}). Top driver: ${topFactor ? `${topFactor.label} (${topFactor.edgeSummary})` : "balanced matchup"}.`;
 
   const bundle: GameSimulationBundle = {
     eventId: match.espnEventId || match.id,
@@ -2631,7 +3190,7 @@ export async function runTenGameSimulations(params: {
           : "pregame_locked",
     simulatedAt: Date.now(),
     stateFingerprint,
-    simulationCount: 10,
+    simulationCount: N,
     awayAbbr: teams.away.abbreviation,
     homeAbbr: teams.home.abbreviation,
     awayName: teams.away.teamName,
@@ -2654,6 +3213,7 @@ export async function runTenGameSimulations(params: {
     homeLineup: homeLineupData.lineupSnapshot,
     factorLedger,
     marketContext,
+    accuracyLedger,
     periodProjections,
     topProjectedScorers,
     projectedAwayPenalties: avgAwayPen,
@@ -2675,7 +3235,7 @@ export async function runTenGameSimulations(params: {
     estimatedTotalMinutes,
     estimatedRemainingMinutes,
     estimatedFinishTimeLabel,
-    runs,
+    runs: sampleRuns,
     analystSummary,
   };
 
@@ -2692,4 +3252,103 @@ export async function runTenGameSimulations(params: {
   }
 
   return bundle;
+}
+
+/**
+ * Dedicated fast bridge for Tracked Game Notifications:
+ * Runs the 3,500-simulation engine using the live ESPN summary already fetched
+ * by `sports-tracker-engine.ts` and returns a clean mini note containing ONLY
+ * the tracked team's win / lose percentage (e.g. "Maple Leafs: 68% Win • 32% Lose").
+ */
+export async function runTrackedGameMiniProbability(params: {
+  category: LiveSportCategoryId;
+  espnSport: string;
+  espnLeague: string;
+  espnEventId: string;
+  leagueLabel: string;
+  state: "live" | "upcoming" | "final";
+  statusText: string;
+  awayId: string;
+  awayName: string;
+  awayAbbr: string;
+  awayScore: number;
+  awayRecord?: string;
+  homeId: string;
+  homeName: string;
+  homeAbbr: string;
+  homeScore: number;
+  homeRecord?: string;
+  trackedTeamSide: "away" | "home" | "auto";
+  summaryJson?: any;
+}): Promise<TrackedMiniProbabilityResult> {
+  const synthMatch: LiveSportMatch = {
+    id: `espn-${params.espnLeague}-${params.espnEventId}`,
+    title: `${params.awayName} @ ${params.homeName}`,
+    category: params.category,
+    leagueLabel: params.leagueLabel,
+    dateMs: Date.now(),
+    isLive: params.state === "live",
+    state: params.state,
+    statusText: params.statusText,
+    popular: true,
+    espnSport: params.espnSport,
+    espnLeague: params.espnLeague,
+    espnEventId: params.espnEventId,
+    awayTeam: {
+      id: params.awayId,
+      name: params.awayName,
+      abbreviation: params.awayAbbr,
+      score: String(params.awayScore),
+      record: params.awayRecord,
+    },
+    homeTeam: {
+      id: params.homeId,
+      name: params.homeName,
+      abbreviation: params.homeAbbr,
+      score: String(params.homeScore),
+      record: params.homeRecord,
+    },
+    sources: [],
+    providerOrigin: "espn",
+  };
+
+  const bundle = await runTenGameSimulations({
+    match: synthMatch,
+    preloadedSummaryJson: params.summaryJson,
+    forceResimulate: params.state === "live",
+  });
+
+  const resolvedSide: "away" | "home" =
+    params.trackedTeamSide === "away"
+      ? "away"
+      : params.trackedTeamSide === "home"
+        ? "home"
+        : bundle.homeWinPct >= bundle.awayWinPct
+          ? "home"
+          : "away";
+
+  const trackedTeamName =
+    resolvedSide === "home" ? params.homeName : params.awayName;
+  const trackedTeamAbbr =
+    resolvedSide === "home" ? params.homeAbbr : params.awayAbbr;
+  const trackedWinPct =
+    resolvedSide === "home" ? bundle.homeWinPct : bundle.awayWinPct;
+  const trackedLosePct = Math.max(0, 100 - trackedWinPct - bundle.tiePct);
+
+  const miniNote =
+    bundle.tiePct > 0
+      ? `🎲 ${trackedTeamName}: ${trackedWinPct}% Win • ${trackedLosePct}% Lose • ${bundle.tiePct}% Draw`
+      : `🎲 ${trackedTeamName}: ${trackedWinPct}% Win • ${trackedLosePct}% Lose`;
+
+  return {
+    awayWinPct: bundle.awayWinPct,
+    homeWinPct: bundle.homeWinPct,
+    tiePct: bundle.tiePct,
+    trackedTeamName,
+    trackedTeamAbbr,
+    trackedWinPct,
+    trackedLosePct,
+    miniNote,
+    simulationCount: bundle.simulationCount,
+  };
 }
