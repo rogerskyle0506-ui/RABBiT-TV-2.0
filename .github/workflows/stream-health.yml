@@ -131,20 +131,51 @@ jobs:
               print("Skipping provider health check: VITE_GIST_ID or GH_PAT secret is missing.")
               raise SystemExit(0)
 
-          gist_url = f"https://api.github.com/gists/{gist_id}"
           headers = {
               "Authorization": f"Bearer {gh_pat}",
               "Accept": "application/vnd.github+json",
-              "User-Agent": "RabbitTV-HealthMonitor/2.0",
+              "User-Agent": "RabbitTV-HealthMonitor/2.1",
           }
 
-          req = urllib.request.Request(gist_url, headers=headers)
-          with urllib.request.urlopen(req, timeout=20) as resp:
-              gist_data = json.loads(resp.read().decode("utf-8"))
+          def fetch_gist(target_id):
+              req = urllib.request.Request(f"https://api.github.com/gists/{target_id}", headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
 
-          raw_manifest = gist_data.get("files", {}).get("sources_manifest.json", {}).get("content")
+          def read_file_text(gdata, fname):
+              fobj = (gdata.get("files") or {}).get(fname)
+              if not fobj:
+                  return None
+              if (fobj.get("truncated") or not isinstance(fobj.get("content"), str)) and fobj.get("raw_url"):
+                  rreq = urllib.request.Request(fobj["raw_url"], headers={"User-Agent": "RabbitTV-HealthMonitor/2.1"})
+                  with urllib.request.urlopen(rreq, timeout=20) as rresp:
+                      return rresp.read().decode("utf-8")
+              return fobj.get("content")
+
+          root_data = fetch_gist(gist_id)
+          target_gist_id = gist_id
+          target_data = root_data
+
+          # Multi-Gist registry awareness: route sources_manifest.json to the ops bucket Gist if migrated!
+          raw_reg = read_file_text(root_data, "gist_registry.json")
+          if raw_reg:
+              try:
+                  reg = json.loads(raw_reg)
+                  bucket_name = (reg.get("fileToBucket") or {}).get("sources_manifest.json", "ops")
+                  ops_id = ((reg.get("buckets") or {}).get(bucket_name) or {}).get("gistId", "").strip()
+                  if ops_id and ops_id != gist_id:
+                      ops_data = fetch_gist(ops_id)
+                      if read_file_text(ops_data, "sources_manifest.json"):
+                          target_gist_id = ops_id
+                          target_data = ops_data
+                          print(f"Resolved sources_manifest.json in '{bucket_name}' Gist ({ops_id[:6]}...).")
+              except Exception as reg_err:
+                  print(f"Registry parse warning (falling back to Root Gist): {reg_err}")
+
+          gist_url = f"https://api.github.com/gists/{target_gist_id}"
+          raw_manifest = read_file_text(target_data, "sources_manifest.json")
           if not raw_manifest:
-              print("No sources_manifest.json found in Gist yet. Open /admin -> Streams once to initialize.")
+              print("No sources_manifest.json found in Root or ops Gist yet. Open /admin -> Streams once to initialize.")
               raise SystemExit(0)
 
           manifest = json.loads(raw_manifest)
@@ -197,7 +228,7 @@ jobs:
           patch_body = json.dumps({
               "files": {
                   "sources_manifest.json": {
-                      "content": json.dumps(manifest, indent=2)
+                      "content": json.dumps(manifest, separators=(",", ":"))
                   }
               }
           }).encode("utf-8")
