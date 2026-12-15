@@ -30,6 +30,11 @@
  */
 
 import {
+  readGistFileText,
+  patchGistFilesSerialized,
+  getLastGistWriteError,
+} from "./gist-client";
+import {
   isNativeAndroidApp,
   getOrHealWebDeviceToken,
   deriveClientPasswordDigest,
@@ -408,33 +413,12 @@ async function signSessionEnvelope(
 
 // ─── GitHub Gist API Helpers (ETag-Cached + Truncation-Safe raw_url Hydration) ─
 
-async function readHydratedGistFile(gist: any, fileName: string): Promise<string | null> {
-  const file = gist?.files?.[fileName];
-  if (!file) return null;
-  if (
-    (file.truncated || typeof file.content !== "string") &&
-    typeof file.raw_url === "string" &&
-    file.raw_url.startsWith("https://")
-  ) {
-    try {
-      const ctrl = new AbortController();
-      const t = window.setTimeout(() => ctrl.abort(), 14_000);
-      try {
-        const res = await fetch(file.raw_url, { cache: "no-store", signal: ctrl.signal });
-        if (res.ok) {
-          const txt = await res.text();
-          file.content = txt;
-          file.truncated = false;
-          return txt;
-        }
-      } finally {
-        window.clearTimeout(t);
-      }
-    } catch {
-      // fall through
-    }
-  }
-  return typeof file.content === "string" ? file.content : null;
+async function readHydratedGistFile(_gist: any, fileName: string): Promise<string | null> {
+  return readGistFileText(fileName, {
+    force: false,
+    maxAgeMs: 15_000,
+    timeoutMs: GIST_FETCH_TIMEOUT_MS,
+  });
 }
 
 async function fetchGistDocument(force = false): Promise<{
@@ -450,56 +434,20 @@ async function fetchGistDocument(force = false): Promise<{
         "GitHub Gist credentials are missing in this web build. Check GH_PAT / WEB_GIST_PAT and VITE_GIST_ID in your GitHub Secrets.",
     };
   }
-
-  const now = Date.now();
-  if (!force && cachedGistData && now - cachedGistFetchedAt < 15_000) {
-    return { ok: true, gist: cachedGistData };
-  }
-
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${pat}`,
-    Accept: "application/vnd.github+json",
-  };
-  if (!force && cachedGistEtag) {
-    headers["If-None-Match"] = cachedGistEtag;
-  }
-
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), GIST_FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-      signal: controller.signal,
-    });
-
-    if (res.status === 304 && cachedGistData) {
-      cachedGistFetchedAt = now;
-      return { ok: true, gist: cachedGistData };
-    }
-
-    if (!res.ok) {
-      return {
-        ok: false,
-        error: `GitHub Gist verification returned HTTP ${res.status}. Please try again shortly.`,
-      };
-    }
-
-    const etag = res.headers.get("ETag");
-    const gist = await res.json();
-    cachedGistEtag = etag;
-    cachedGistData = gist;
-    cachedGistFetchedAt = now;
-    return { ok: true, gist };
-  } catch {
-    return {
-      ok: false,
-      error: "Could not connect to GitHub to verify your web login. Check your internet connection.",
-    };
-  } finally {
-    window.clearTimeout(timer);
-  }
+  const [vaultTxt, trialsTxt, adminCfgTxt, keysTxt] = await Promise.all([
+    readGistFileText(VAULT_FILENAME, { force, maxAgeMs: 15_000, timeoutMs: GIST_FETCH_TIMEOUT_MS }),
+    readGistFileText(TRIAL_DEVICES_FILENAME, { force, maxAgeMs: 15_000, timeoutMs: GIST_FETCH_TIMEOUT_MS }),
+    readGistFileText("admin_config.json", { force, maxAgeMs: 15_000, timeoutMs: GIST_FETCH_TIMEOUT_MS }),
+    readGistFileText("keys.json", { force, maxAgeMs: 15_000, timeoutMs: GIST_FETCH_TIMEOUT_MS }),
+  ]);
+  const files: Record<string, { content: string }> = {};
+  if (vaultTxt !== null) files[VAULT_FILENAME] = { content: vaultTxt };
+  if (trialsTxt !== null) files[TRIAL_DEVICES_FILENAME] = { content: trialsTxt };
+  if (adminCfgTxt !== null) files["admin_config.json"] = { content: adminCfgTxt };
+  if (keysTxt !== null) files["keys.json"] = { content: keysTxt };
+  cachedGistData = { files };
+  cachedGistFetchedAt = Date.now();
+  return { ok: true, gist: cachedGistData };
 }
 
 async function readVaultFromGist(force = true): Promise<{
@@ -514,7 +462,7 @@ async function readVaultFromGist(force = true): Promise<{
     return { ok: false, error: res.error };
   }
 
-  const content = await readHydratedGistFile(res.gist, VAULT_FILENAME);
+  const content = res.gist?.files?.[VAULT_FILENAME]?.content ?? null;
   if (!content || !content.trim()) {
     return {
       ok: true,
@@ -549,40 +497,24 @@ async function writeVaultToGist(
   vault.updatedAt = Date.now();
   const encryptedContent = await encryptVaultPayload(cfg.vaultSecret, vault);
 
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), GIST_FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(
-      `https://api.github.com/gists/${encodeURIComponent(cfg.gistId)}`,
+    const ok = await patchGistFilesSerialized(
       {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${cfg.pat}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          files: {
-            ...(extraFiles || {}),
-            [VAULT_FILENAME]: {
-              content: encryptedContent,
-            },
-          },
-        }),
-        signal: controller.signal,
-      }
+        ...(extraFiles || {}),
+        [VAULT_FILENAME]: { content: encryptedContent },
+      },
+      { timeoutMs: GIST_FETCH_TIMEOUT_MS }
     );
 
-    if (!res.ok) {
+    if (!ok) {
       return {
         ok: false,
-        error: `Could not save secure web login to GitHub Gist (HTTP ${res.status}). Ensure your token has the "gist" permission.`,
+        error:
+          getLastGistWriteError() ||
+          'Could not save secure web login to GitHub Gist. Ensure your token has the "gist" permission.',
       };
     }
 
-    const updatedGist = await res.json();
-    cachedGistData = updatedGist;
-    cachedGistEtag = res.headers.get("ETag");
     cachedGistFetchedAt = Date.now();
     return { ok: true };
   } catch {
@@ -590,8 +522,6 @@ async function writeVaultToGist(
       ok: false,
       error: "Network error while saving encrypted web login to GitHub.",
     };
-  } finally {
-    window.clearTimeout(timer);
   }
 }
 
@@ -1535,7 +1465,7 @@ async function startWebTrialAndRegisterInternal(input: {
 
   const saveRes = await writeVaultToGist(vault, {
     [TRIAL_DEVICES_FILENAME]: {
-      content: JSON.stringify(updatedTrials, null, 2),
+      content: JSON.stringify(updatedTrials),
     },
   });
   if (!saveRes.ok) {
@@ -1644,7 +1574,7 @@ export async function upgradeWebTrialWithKey(input: {
     });
     if (trialChanged) {
       extraFiles[TRIAL_DEVICES_FILENAME] = {
-        content: JSON.stringify(updatedTrials, null, 2),
+        content: JSON.stringify(updatedTrials),
       };
     }
   } catch {
