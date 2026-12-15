@@ -393,7 +393,7 @@ export async function reportStreamDown(params: {
       const pruned = pruneStatusMap(map);
 
       const saved = await patchGistFilesSerialized({
-        [GIST_STATUS_FILENAME]: { content: JSON.stringify(pruned, null, 2) },
+        [GIST_STATUS_FILENAME]: { content: JSON.stringify(pruned) },
       });
 
       saveLocalStatusMap(pruned);
@@ -493,7 +493,7 @@ export async function reportStreamWorking(params: {
       const pruned = pruneStatusMap(map);
 
       const saved = await patchGistFilesSerialized({
-        [GIST_STATUS_FILENAME]: { content: JSON.stringify(pruned, null, 2) },
+        [GIST_STATUS_FILENAME]: { content: JSON.stringify(pruned) },
       });
 
       saveLocalStatusMap(pruned);
