@@ -495,14 +495,12 @@ const GistCommunityAdapter: CommunityStorageAdapter = {
   async writeFile(fileName: string, data: unknown): Promise<boolean> {
     if (!COMMUNITY_GIST_ID || !GITHUB_TOKEN) return false;
     const content = JSON.stringify(data);
-    if (content.length > 720 * 1024) return false;
     return patchGistFilesSerialized(
       { [fileName]: { content } },
       {
         gistId: EXPLICIT_COMMUNITY_GIST_ID || undefined,
         bucket: "community",
         timeoutMs: NETWORK_TIMEOUT_MS,
-        maxPayloadBytes: 750 * 1024,
       }
     );
   },
