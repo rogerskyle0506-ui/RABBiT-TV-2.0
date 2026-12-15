@@ -45,6 +45,11 @@
  */
 
 import { getOrCreateDeviceId, applyAllSettingsToDocument } from "./settings";
+import {
+  readGistFileText,
+  patchGistFilesSerialized,
+  getLastGistWriteError,
+} from "./gist-client";
 import { getCurrentWebSession } from "./web-auth-client";
 import { isNativeAndroidApp, detectWebPlatformLabel } from "./web-device-crypto";
 import { MASCOT_UPDATED_EVENT } from "./mascots";
@@ -756,52 +761,15 @@ async function readCloudSyncVault(force = false): Promise<{
     return { ok: true, vault: cachedVault };
   }
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${cfg.pat}`,
-    Accept: "application/vnd.github+json",
-  };
-  if (!force && cachedEtag) {
-    headers["If-None-Match"] = cachedEtag;
-  }
-
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 12_000);
   try {
-    const res = await fetch(
-      `https://api.github.com/gists/${encodeURIComponent(cfg.gistId)}`,
-      {
-        method: "GET",
-        headers,
-        cache: "no-store",
-        signal: controller.signal,
-      }
-    );
+    const raw = await readGistFileText(SYNC_GIST_FILE, {
+      bucket: "cloud_sync",
+      force,
+      maxAgeMs: 18_000,
+      timeoutMs: 12_000,
+    });
 
-    if (res.status === 304 && cachedVault) {
-      cachedFetchedAt = now;
-      return { ok: true, vault: cachedVault };
-    }
-    if (!res.ok) {
-      return {
-        ok: false,
-        vault: cachedVault || empty,
-        error: `Cloud Sync read HTTP ${res.status}`,
-      };
-    }
-
-    const gist = await res.json();
-    const fileEntry = gist?.files?.[SYNC_GIST_FILE];
-    let raw = fileEntry?.content || "";
-    if (fileEntry?.truncated && fileEntry?.raw_url) {
-      const rawRes = await fetch(fileEntry.raw_url, {
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (rawRes.ok) raw = await rawRes.text();
-    }
-
-    if (!raw || !raw.trim()) {
-      cachedEtag = res.headers.get("ETag");
+    if (raw === null || !raw.trim()) {
       cachedVault = empty;
       cachedFetchedAt = now;
       return { ok: true, vault: empty };
@@ -816,7 +784,6 @@ async function readCloudSyncVault(force = false): Promise<{
       };
     }
 
-    cachedEtag = res.headers.get("ETag");
     cachedVault = decoded;
     cachedFetchedAt = now;
     return { ok: true, vault: decoded };
@@ -826,8 +793,6 @@ async function readCloudSyncVault(force = false): Promise<{
       vault: cachedVault || empty,
       error: "Network error during cloud sync read.",
     };
-  } finally {
-    window.clearTimeout(timer);
   }
 }
 
@@ -841,41 +806,28 @@ async function writeCloudSyncVault(
   vault.v = 2;
   vault.updatedAt = Date.now();
   const encrypted = await encryptSyncVault(cfg.secret, vault);
-  const bodyStr = JSON.stringify({
-    files: {
-      [SYNC_GIST_FILE]: { content: encrypted },
-    },
-  });
 
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 14_000);
   try {
-    const res = await fetch(
-      `https://api.github.com/gists/${encodeURIComponent(cfg.gistId)}`,
+    const ok = await patchGistFilesSerialized(
+      { [SYNC_GIST_FILE]: { content: encrypted } },
       {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${cfg.pat}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-        },
-        body: bodyStr,
-        keepalive: Boolean(options?.keepalive) && bodyStr.length < 60_000,
-        signal: controller.signal,
+        bucket: "cloud_sync",
+        timeoutMs: 14_000,
+        keepalive: Boolean(options?.keepalive) && encrypted.length < 60_000,
       }
     );
 
-    if (!res.ok) {
-      return { ok: false, error: `Cloud Sync save HTTP ${res.status}` };
+    if (!ok) {
+      return {
+        ok: false,
+        error: getLastGistWriteError() || "Cloud Sync save failed.",
+      };
     }
-    cachedEtag = res.headers.get("ETag");
     cachedVault = vault;
     cachedFetchedAt = Date.now();
     return { ok: true };
   } catch {
     return { ok: false, error: "Network error saving cloud sync." };
-  } finally {
-    window.clearTimeout(timer);
   }
 }
 
