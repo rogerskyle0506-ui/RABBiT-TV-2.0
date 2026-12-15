@@ -232,13 +232,13 @@ async function syncGistFiles(
   strikes?: StrikeRecord[]
 ): Promise<boolean> {
   const filesPayload: Record<string, { content: string }> = {
-    "bug-reports.json": { content: JSON.stringify(reports, null, 2) },
-    "bug-bans.json": { content: JSON.stringify(bannedUsers, null, 2) },
+    "bug-reports.json": { content: JSON.stringify(reports) },
+    "bug-bans.json": { content: JSON.stringify(bannedUsers) },
   };
 
   if (Array.isArray(strikes)) {
     filesPayload["bug-strikes.json"] = {
-      content: JSON.stringify(strikes, null, 2),
+      content: JSON.stringify(strikes),
     };
   }
 
