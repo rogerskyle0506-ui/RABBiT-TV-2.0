@@ -65,7 +65,6 @@ import {
   removeTrackedSport,
   triggerOpenSportsTrackerModal,
 } from "@/lib/sports-tracker-engine";
-import { SportsSimulationPanel } from "@/components/SportsSimulationPanel";
 
 const IMG_TOP_TRAY =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-top-tray-bg.jpg";
@@ -458,7 +457,7 @@ export interface LiveSportsArenaProps {
 }
 
 type ScheduleFilter = "all" | "live" | "upcoming" | "final" | "streams";
-type GameCenterTab = "stats" | "predictions" | "plays" | "watch";
+type GameCenterTab = "stats" | "plays" | "watch";
 type PlayFilterMode = "all" | "score" | "shot" | "penalty";
 
 function formatMatchTime(match: LiveSportMatch, clockFmt: "12h" | "24h"): string {
@@ -602,7 +601,7 @@ export function LiveSportsArena({
     if (!autoRefresh || mode !== "games") return;
     const ms = isLowRam ? 60000 : 30000;
     const id = window.setInterval(() => {
-      void loadMatches(true, true);
+      if (!document.hidden) void loadMatches(true, true);
     }, ms);
     return () => window.clearInterval(id);
   }, [autoRefresh, mode, isLowRam, loadMatches]);
@@ -676,6 +675,7 @@ export function LiveSportsArena({
     if (!activeMatch || !autoRefresh || activeMatch.state === "final") return;
     const ms = isLowRam ? 55000 : 25000;
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       void fetchMatchLiveStats(activeMatch, { force: true }).then((d) => {
         if (d) setStatsDetail(d);
       });
@@ -1289,33 +1289,12 @@ export function LiveSportsArena({
                       )}
                     </div>
 
-                    {/* Action Bar: Track + Box Score + 10-Sim Predictions + Watch (Clean Uncrowded 2x2 Grid on Mobile) */}
+                    {/* Action Bar: Track Alert + Live Box Score / Play-by-Play + Watch */}
                     <div
-                      className="relative z-10 grid grid-cols-2 gap-2 pt-2.5"
+                      className="relative z-10 flex flex-wrap items-center justify-between gap-2 pt-2"
                       style={{ borderTop: "1px solid var(--rtv-border-subtle)" }}
                     >
-                      <button
-                        type="button"
-                        onClick={() => handleOpenMatch(m, "predictions")}
-                        className={`lsa-pill lsa-pill--active rounded-xl px-2.5 ${
-                          largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
-                        } font-black cursor-pointer text-center whitespace-nowrap`}
-                        title="Open 10-Simulation Win Probability, Projected Score, Scorers & Injury Risk"
-                      >
-                        🎲 Predictions
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleOpenMatch(m, "stats")}
-                        className={`lsa-pill rounded-xl px-2.5 ${
-                          largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
-                        } font-black cursor-pointer text-center whitespace-nowrap`}
-                      >
-                        📊 Box Score
-                      </button>
-
-                      {m.espnEventId ? (() => {
+                      {m.espnEventId && (() => {
                         void trackerTick;
                         const tracked = isGameOrTeamTracked(m);
                         const gameUid = `game:${m.espnLeague}:${m.espnEventId}`;
@@ -1337,31 +1316,30 @@ export function LiveSportsArena({
                             }
                             className={`lsa-pill ${
                               tracked ? "lsa-pill--active" : ""
-                            } rounded-xl px-2.5 ${
+                            } rounded-xl px-3 ${
                               largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
-                            } font-black cursor-pointer text-center whitespace-nowrap`}
+                            } font-black cursor-pointer shrink-0`}
                           >
                             {tracked ? "🔔 Tracked" : "🔔 Track"}
                           </button>
                         );
-                      })() : (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenMatch(m, "plays")}
-                          className={`lsa-pill rounded-xl px-2.5 ${
-                            largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
-                          } font-black cursor-pointer text-center whitespace-nowrap`}
-                        >
-                          ⏱️ Plays
-                        </button>
-                      )}
+                      })()}
+                      <button
+                        type="button"
+                        onClick={() => handleOpenMatch(m, "stats")}
+                        className={`lsa-pill rounded-xl px-3 ${
+                          largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
+                        } font-black cursor-pointer flex-1`}
+                      >
+                        📊 Box Score & Plays
+                      </button>
 
                       <button
                         type="button"
                         onClick={() => handleOpenMatch(m, "watch")}
-                        className={`lsa-img-btn rounded-xl px-2.5 ${
+                        className={`lsa-img-btn rounded-xl px-3.5 ${
                           largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
-                        } font-black cursor-pointer text-center`}
+                        } font-black cursor-pointer flex-1`}
                         style={{ color: "var(--rtv-text-on-accent)" }}
                       >
                         <span
@@ -1376,8 +1354,8 @@ export function LiveSportsArena({
                         <span className="lsa-img-btn-scrim" aria-hidden="true" />
                         <span className="relative z-10 whitespace-nowrap">
                           {streamBadgeCount > 0
-                            ? `▶ Watch (${streamBadgeCount})`
-                            : "🔍 Find Streams"}
+                            ? `▶ Watch (${streamBadgeCount} Hub${streamBadgeCount === 1 ? "" : "s"})`
+                            : "🔍 Find Live Streams"}
                         </span>
                       </button>
                     </div>
@@ -1646,12 +1624,11 @@ export function LiveSportsArena({
                   </div>
                 </div>
 
-                {/* 4 Unclipped Game Center Tabs (2x2 on Portrait Phones, 4-Column on Tablets/Desktop/TV) */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
+                {/* 3 Primary Game Center Tabs */}
+                <div className="grid grid-cols-3 gap-1.5 shrink-0">
                   {(
                     [
-                      { id: "stats" as GameCenterTab, label: "📊 Box Score" },
-                      { id: "predictions" as GameCenterTab, label: "🎲 Predictions" },
+                      { id: "stats" as GameCenterTab, label: "📊 Box Score & Stats" },
                       {
                         id: "plays" as GameCenterTab,
                         label: `⏱️ Play-by-Play (${statsDetail?.plays.length || 0})`,
@@ -1668,7 +1645,7 @@ export function LiveSportsArena({
                       onClick={() => setCenterTab(t.id)}
                       className={`lsa-pill ${
                         centerTab === t.id ? "lsa-pill--active" : ""
-                      } rounded-xl py-2.5 px-2.5 text-[11px] sm:text-xs font-black cursor-pointer text-center whitespace-nowrap`}
+                      } rounded-xl py-2 px-2 text-[10.5px] sm:text-xs font-black cursor-pointer truncate`}
                     >
                       {t.label}
                     </button>
@@ -1922,24 +1899,6 @@ export function LiveSportsArena({
                         </div>
                       </>
                     )}
-
-                    {/* Strictly Separated 10-Simulation Probability & Projection Box Below Live Stats */}
-                    <SportsSimulationPanel
-                      match={activeMatch}
-                      liveDetail={statsDetail}
-                      appTheme={appTheme}
-                    />
-                  </div>
-                )}
-
-                {/* DEDICATED FULL-VIEW 10-SIMULATION PREDICTIONS TAB */}
-                {centerTab === "predictions" && (
-                  <div className="flex-1 min-h-0 overflow-y-auto pr-1">
-                    <SportsSimulationPanel
-                      match={activeMatch}
-                      liveDetail={statsDetail}
-                      appTheme={appTheme}
-                    />
                   </div>
                 )}
 
