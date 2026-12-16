@@ -66,12 +66,14 @@ import {
   isValidAgeLockPin,
   applyAllSettingsToDocument,
   getOrCreateDeviceId,
+  getSavedUserAge,
 } from "@/lib/settings";
 import {
   triggerOpenTrialUpgradeChat,
   sendUserActivationChatMessage,
 } from "@/lib/activation-chat";
 import { resolveRepoAsset } from "@/lib/assets";
+import { isAppUserIdle } from "@/lib/gist-client";
 import { bgAudio } from "@/lib/background-audio";
 import { getDefaultHeartbeatStationUrl } from "@/components/sidebar";
 import { RegistrationProfileSetup } from "@/components/RegistrationProfileSetup";
@@ -481,6 +483,7 @@ export function WebAuthGate({
       document.removeEventListener("webkitfullscreenchange", syncFs);
       window.removeEventListener("rabtv_settings_updated", syncTheme);
       if (dockToastTimerRef.current) window.clearTimeout(dockToastTimerRef.current);
+      if (logoTapResetTimerRef.current) window.clearTimeout(logoTapResetTimerRef.current);
       if (wakeLockSentinelRef.current) {
         try {
           void wakeLockSentinelRef.current.release();
@@ -527,12 +530,16 @@ export function WebAuthGate({
 
     void runLiveCheck(false);
 
+    let lastVisVerifyAt = Date.now();
     const heartbeat = window.setInterval(() => {
-      void runLiveCheck(false);
-    }, 10 * 60 * 1000);
+      if (!document.hidden && !isAppUserIdle()) {
+        void runLiveCheck(false);
+      }
+    }, 15 * 60 * 1000);
 
     const onVis = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && Date.now() - lastVisVerifyAt >= 60_000) {
+        lastVisVerifyAt = Date.now();
         void runLiveCheck(false);
       }
     };
@@ -1765,7 +1772,7 @@ export function WebAuthGate({
                               const devId = getOrCreateDeviceId();
                               const sent = await sendUserActivationChatMessage({
                                 name: uname,
-                                age: 18,
+                                age: getSavedUserAge() || 18,
                                 messageText: `[VERIFY RE-BIND] ${verifyChatInput.trim()}`,
                                 deviceId: devId,
                                 source: "activation",
