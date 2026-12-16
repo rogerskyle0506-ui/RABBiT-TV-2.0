@@ -594,7 +594,9 @@ function normalizeRawTrialEntry(
   if (!upgradedKey && Array.isArray(keysList)) {
     const normName = normalizeNameForCompare(name);
     const matchedKeyObj = keysList.find((k: any) => {
-      if (!k || typeof k !== "object" || k.active !== false) return false;
+      if (!k || typeof k !== "object" || k.revoked === true) return false;
+      const isClaimed = Boolean(k.webClaimed || k.apkClaimed || k.active === false);
+      if (!isClaimed) return false;
       if (deviceId && k.deviceId && String(k.deviceId) === deviceId) return true;
       if (normName && normName !== "unknownuser" && normName !== "legacytrialuser") {
         const usedInfo = parseNameAndAgeFromLabel(String(k.usedBy || k.owner || ""));
@@ -938,12 +940,14 @@ export async function fetchTrialMonitorReport(
       ? parsedKeysRaw.keys
       : [];
 
-  const activeKeysCount = rawKeys.filter(
-    (k) => k && typeof k === "object" && k.active !== false
-  ).length;
-  const usedKeysCount = rawKeys.filter(
-    (k) => k && typeof k === "object" && k.active === false
-  ).length;
+  const activeKeysCount = rawKeys.filter((k) => {
+    if (!k || typeof k !== "object" || k.revoked === true) return false;
+    return !(k.webClaimed || k.apkClaimed || k.active === false);
+  }).length;
+  const usedKeysCount = rawKeys.filter((k) => {
+    if (!k || typeof k !== "object" || k.revoked === true) return false;
+    return Boolean(k.webClaimed || k.apkClaimed || k.active === false);
+  }).length;
 
   const chats = await fetchActivationThreads({ force: false, maxAgeMs: 12000 }).catch(
     () => []
@@ -1083,7 +1087,8 @@ export async function syncActiveTrialTelemetry(): Promise<{
   return runSerializedGistTransaction(async () => {
     try {
       const raw = await readGistJsonFile<any[]>("trial_devices.json", [], {
-        force: true,
+        force: false,
+        maxAgeMs: 45_000,
       });
       const list = Array.isArray(raw) ? [...raw] : [];
       const nowIso = new Date().toISOString();
@@ -1176,6 +1181,8 @@ export async function syncActiveTrialTelemetry(): Promise<{
         // Trial was activated on an older build before Gist logging — backfill it now!
         list.unshift({
           recordId: generateSecureId("trl", 5),
+          scope: "android",
+          accountId: localStorage.getItem("rabtv_account_id_v1") || undefined,
           name: profileName,
           age,
           deviceId,
