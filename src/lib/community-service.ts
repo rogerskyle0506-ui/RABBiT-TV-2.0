@@ -458,7 +458,7 @@ interface CommunityBundle {
 }
 
 interface CommunityStorageAdapter {
-  readFile<T>(fileName: string, fallback: T): Promise<T>;
+  readFile<T>(fileName: string, fallback: T, force?: boolean): Promise<T>;
   writeFile(fileName: string, data: unknown): Promise<boolean>;
 }
 
@@ -482,12 +482,13 @@ async function fetchWithTimeout(
 
 /** GitHub Gist Adapter powered by enterprise gist-client (ETag + single-flight + serialized write queue) */
 const GistCommunityAdapter: CommunityStorageAdapter = {
-  async readFile<T>(fileName: string, fallback: T): Promise<T> {
+  async readFile<T>(fileName: string, fallback: T, force = false): Promise<T> {
     if (!COMMUNITY_GIST_ID || !GITHUB_TOKEN) return fallback;
     return readGistJsonFile<T>(fileName, fallback, {
       gistId: EXPLICIT_COMMUNITY_GIST_ID || undefined,
       bucket: "community",
-      maxAgeMs: CACHE_TTL_MS,
+      force,
+      maxAgeMs: force ? 0 : CACHE_TTL_MS,
       timeoutMs: NETWORK_TIMEOUT_MS,
     });
   },
@@ -839,7 +840,7 @@ export async function fetchPublicProfiles(
   if (!force && Date.now() - cacheMem.profilesAt < CACHE_TTL_MS && cacheMem.bundle.profiles.length > 0) {
     return filterVisibleProfiles(cacheMem.bundle.profiles);
   }
-  const rawList = await getAdapter().readFile<unknown[]>(PROFILES_FILE, []);
+  const rawList = await getAdapter().readFile<unknown[]>(PROFILES_FILE, [], force);
   const clean = Array.isArray(rawList)
     ? rawList
         .map(sanitizeRemoteProfile)
@@ -917,6 +918,7 @@ export async function syncUnifiedProfileToMovieClub(updates: {
   displayName?: string;
   bio?: string;
   showWatchActivity?: boolean;
+  skipMemberProfileMirror?: boolean;
 }): Promise<void> {
   try {
     const cur = getLocalCommunityIdentity();
@@ -942,6 +944,7 @@ export async function syncUnifiedProfileToMovieClub(updates: {
         bio: next.bio,
         isPublic: true,
         showWatchedList: next.showWatchedList,
+        skipMemberProfileMirror: updates.skipMemberProfileMirror !== false,
       });
     }
   } catch {
@@ -974,6 +977,7 @@ export async function saveAndPublishMyProfile(input: {
   bio: string;
   isPublic: boolean;
   showWatchedList: boolean;
+  skipMemberProfileMirror?: boolean;
 }): Promise<{ ok: boolean; error?: string; profile?: CommunityProfile }> {
   if (isCommunityAccessLocked()) {
     return {
@@ -1016,8 +1020,9 @@ export async function saveAndPublishMyProfile(input: {
     };
   }
 
-  // Fresh read-merge-write to avoid overwriting other users
-  const rawList = await getAdapter().readFile<unknown[]>(PROFILES_FILE, []);
+  // Serialized fresh read-merge-write to prevent concurrent overwrites
+  return runSerializedGistTransaction(async () => {
+  const rawList = await getAdapter().readFile<unknown[]>(PROFILES_FILE, [], true);
   const existing = Array.isArray(rawList)
     ? rawList
         .map(sanitizeRemoteProfile)
@@ -1092,22 +1097,24 @@ export async function saveAndPublishMyProfile(input: {
     preferShared: true,
   });
 
-  // Unify with the Facebook-style public profile (`member_profiles_v2.json`)!
-  try {
-    const chatMe = getMyChatIdentity();
-    void saveMyMemberPublicProfile(
-      {
-        userId: chatMe.userId,
-        displayName: updatedIdentity.publicHandle || chatMe.displayName,
-        mascot: getActiveMascotBadge(),
-      },
-      {
-        bio: updatedIdentity.bio,
-        showWatchActivity: updatedIdentity.showWatchedList,
-      }
-    );
-  } catch {
-    // non-fatal
+  // Unify with the Facebook-style public profile (`member_profiles_v2.json`) unless caller already saves it!
+  if (!input.skipMemberProfileMirror) {
+    try {
+      const chatMe = getMyChatIdentity();
+      void saveMyMemberPublicProfile(
+        {
+          userId: chatMe.userId,
+          displayName: updatedIdentity.publicHandle || chatMe.displayName,
+          mascot: getActiveMascotBadge(),
+        },
+        {
+          bio: updatedIdentity.bio,
+          showWatchActivity: updatedIdentity.showWatchedList,
+        }
+      );
+    } catch {
+      // non-fatal
+    }
   }
 
   commitActionRateLimit("profile_save");
@@ -1115,6 +1122,7 @@ export async function saveAndPublishMyProfile(input: {
     window.dispatchEvent(new Event(COMMUNITY_UPDATED_EVENT));
   }
   return { ok: true, profile: myProfile };
+  }, EXPLICIT_COMMUNITY_GIST_ID || undefined);
 }
 
 // ============================================================
@@ -1125,7 +1133,7 @@ async function loadAllReviews(force = false): Promise<CommunityReview[]> {
   if (!force && Date.now() - cacheMem.reviewsAt < CACHE_TTL_MS && cacheMem.bundle.reviews.length > 0) {
     return cacheMem.bundle.reviews;
   }
-  const rawList = await getAdapter().readFile<unknown[]>(REVIEWS_FILE, []);
+  const rawList = await getAdapter().readFile<unknown[]>(REVIEWS_FILE, [], force);
   const clean = Array.isArray(rawList)
     ? rawList
         .map(sanitizeRemoteReview)
@@ -1236,6 +1244,7 @@ export async function submitTitleReview(input: {
   const mediaKey = `${input.mediaType}-${cleanId}`;
   const safeRating = Math.max(1, Math.min(5, Math.round(Number(input.rating) || 5)));
 
+  return runSerializedGistTransaction(async () => {
   const freshList = await loadAllReviews(true);
   const existingOwn = freshList.find(
     (r) => r.mediaKey === mediaKey && r.authorId === identity.publicId
@@ -1278,6 +1287,7 @@ export async function submitTitleReview(input: {
     window.dispatchEvent(new Event(COMMUNITY_UPDATED_EVENT));
   }
   return { ok: true, review };
+  }, EXPLICIT_COMMUNITY_GIST_ID || undefined);
 }
 
 export async function deleteMyTitleReview(reviewId: string): Promise<boolean> {
@@ -1355,7 +1365,7 @@ async function loadAllBuddyThreads(force = false): Promise<WatchBuddyThread[]> {
   if (!force && Date.now() - cacheMem.buddiesAt < CACHE_TTL_MS && cacheMem.bundle.buddies.length > 0) {
     return cacheMem.bundle.buddies;
   }
-  const rawList = await getAdapter().readFile<unknown[]>(BUDDIES_FILE, []);
+  const rawList = await getAdapter().readFile<unknown[]>(BUDDIES_FILE, [], force);
   const clean = Array.isArray(rawList)
     ? rawList
         .map(sanitizeRemoteBuddyThread)
