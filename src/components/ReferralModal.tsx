@@ -1,5 +1,6 @@
 // src/components/ReferralModal.tsx
-import React, { useEffect, useState, useMemo, useCallback, memo } from "react";
+import React, { useEffect, useState, useMemo, useCallback, useRef, memo } from "react";
+import { resolveRepoAsset } from "@/lib/assets";
 import {
   LIFETIME_PRICE_CAD,
   MIN_CONFIRMED_REFERRALS,
@@ -33,26 +34,46 @@ import {
 // =============================================================================
 // COMMITTED REFERRAL MODAL GRAPHIC UI ASSETS (9 NEW + 1 SHARED 9-SLICE INPUT)
 // =============================================================================
-const IMG_REF_MODAL_FRAME =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg";
-const IMG_REF_HEADER_BANNER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-header-banner.jpg";
-const IMG_REF_CODE_CARD =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-code-card-bg.jpg";
-const IMG_REF_SECTION_CARD =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-section-card.jpg";
-const IMG_REF_TAB_ACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-active.jpg";
-const IMG_REF_TAB_IDLE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-idle.jpg";
-const IMG_REF_BTN_PRIMARY =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-primary.jpg";
-const IMG_REF_BTN_EMERALD =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-emerald.jpg";
-const IMG_REF_PROGRESS_TRACK =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-progress-track.jpg";
-const IMG_REF_INPUT_BAR =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-input-bar-background.jpg";
+const IMG_REF_MODAL_FRAME = resolveRepoAsset(
+  "rabbit-tv-referral-modal-frame.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg"
+);
+const IMG_REF_HEADER_BANNER = resolveRepoAsset(
+  "rabbit-tv-referral-header-banner.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-header-banner.jpg"
+);
+const IMG_REF_CODE_CARD = resolveRepoAsset(
+  "rabbit-tv-referral-code-card-bg.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-code-card-bg.jpg"
+);
+const IMG_REF_SECTION_CARD = resolveRepoAsset(
+  "rabbit-tv-referral-section-card.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-section-card.jpg"
+);
+const IMG_REF_TAB_ACTIVE = resolveRepoAsset(
+  "rabbit-tv-referral-tab-active.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-active.jpg"
+);
+const IMG_REF_TAB_IDLE = resolveRepoAsset(
+  "rabbit-tv-referral-tab-idle.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-idle.jpg"
+);
+const IMG_REF_BTN_PRIMARY = resolveRepoAsset(
+  "rabbit-tv-referral-btn-primary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-primary.jpg"
+);
+const IMG_REF_BTN_EMERALD = resolveRepoAsset(
+  "rabbit-tv-referral-btn-emerald.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-emerald.jpg"
+);
+const IMG_REF_PROGRESS_TRACK = resolveRepoAsset(
+  "rabbit-tv-referral-progress-track.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-progress-track.jpg"
+);
+const IMG_REF_INPUT_BAR = resolveRepoAsset(
+  "rabbit-tv-search-input-bar-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-input-bar-background.jpg"
+);
 
 const REFERRAL_MODAL_STYLES = `
   /* 6-Theme Hue-Shift Sync Matching All Overhauled RABBiT TV Screens */
@@ -469,9 +490,23 @@ export function ReferralModal({ isOpen, onClose }: ReferralModalProps) {
   );
   const [clockFormat, setClockFormat] = useState(() => getClockFormat());
 
+  const feedbackTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const showMessage = useCallback((type: "ok" | "err", text: string) => {
     setFeedback({ type, text });
-    window.setTimeout(() => setFeedback(null), 4500);
+    if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setFeedback(null);
+      feedbackTimerRef.current = null;
+    }, 4500);
   }, []);
 
   const loadAll = useCallback(async (force = false) => {
@@ -491,7 +526,7 @@ export function ReferralModal({ isOpen, onClose }: ReferralModalProps) {
       // Cloud-authoritative permanent identity resolution (recovers original code & merges duplicates!)
       const resolved = await resolveAndBindMyReferrerProfile({
         name: savedName,
-        forceCloud: true,
+        forceCloud: force,
       });
 
       const canonicalCode = resolved.code || getOrCreateMyReferralCode(savedName);
@@ -578,7 +613,8 @@ export function ReferralModal({ isOpen, onClose }: ReferralModalProps) {
       await navigator.clipboard.writeText(myCode);
       setCopiedCode(true);
       showMessage("ok", `Copied code ${myCode}!`);
-      window.setTimeout(() => setCopiedCode(false), 2000);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => { setCopiedCode(false); copyTimerRef.current = null; }, 2000);
     } catch {
       showMessage("err", `Your code is ${myCode} — share it with friends!`);
     }
