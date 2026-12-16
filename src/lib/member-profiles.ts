@@ -20,7 +20,9 @@ import {
 } from "./gist-client";
 import { fetchPublicWebDirectoryUsers } from "./web-auth-client";
 import { getRawWatchHistory } from "./watch-history";
-import { getSavedUserAge } from "./settings";
+import { getSavedUserAge, getOrCreateDeviceId } from "./settings";
+import { getCurrentWebSession } from "./web-auth-client";
+import { getActiveMascotBadge } from "./mascots";
 import type {
   UserChatNetworkDoc,
   UserChatThread,
@@ -1004,7 +1006,7 @@ export async function fetchCompleteServerDirectory(options?: {
     });
   }
 
-  // 5. Claimed & Assigned Lifetime Keys (`keys.json`) — best source of true join dates!
+  // 5. Claimed Lifetime Keys ONLY (`keys.json`) — NEVER turn unclaimed Admin-generated keys into phantom logins!
   const keysList = Array.isArray(keysRaw)
     ? keysRaw
     : keysRaw && typeof keysRaw === "object" && Array.isArray(keysRaw.keys)
@@ -1012,14 +1014,23 @@ export async function fetchCompleteServerDirectory(options?: {
       : [];
   for (const k of keysList as any[]) {
     if (!k || typeof k !== "object") continue;
-    const rawOwner = k.usedBy || k.owner;
+    const isActuallyClaimed = Boolean(
+      k.webClaimed ||
+        k.apkClaimed ||
+        (k.active === false && (k.usedBy || k.claimedAt || k.deviceId))
+    );
+    if (!isActuallyClaimed) continue;
+    const rawOwner = k.webUsedBy || k.apkUsedBy || k.usedBy || k.owner;
     if (!rawOwner) continue;
-    const ts = parseTimestampSafe(k.claimedAt || k.createdAt);
+    const joinedTs = parseTimestampSafe(k.claimedAt || k.apkClaimedAt || k.webClaimedAt);
+    const activeTs = parseTimestampSafe(
+      k.lastLoginAt || k.webLastLoginAt || k.apkLastLoginAt || k.claimedAt
+    );
     upsertMember({
       userId: k.deviceId ? `dev_${String(k.deviceId).slice(0, 18)}` : undefined,
       displayName: String(rawOwner),
-      joinedAt: ts,
-      lastActiveAt: ts,
+      joinedAt: joinedTs,
+      lastActiveAt: activeTs,
       source: "member",
     });
   }
@@ -1393,4 +1404,191 @@ export async function respondToMessageRequest(
     );
     return { ok, doc };
   });
+}
+
+
+// ─── Automatic Watched-History & Mascot Cloud Sync (Gist-API-Friendly) ───────
+
+const LAST_SYNCED_WATCH_COUNTS_KEY = "rabtv_last_synced_watch_counts_v1";
+const WATCH_SYNC_DEBOUNCE_MS = 20_000;
+let watchSyncDebounceTimer: number | null = null;
+let watchSyncInFlight = false;
+
+function resolveCurrentMemberCloudIdentity(): {
+  userId: string;
+  displayName: string;
+  mascot: string;
+} | null {
+  if (typeof window === "undefined") return null;
+  const webSess = getCurrentWebSession();
+  const displayName = (
+    webSess?.username ||
+    localStorage.getItem("rabtv_profile_name") ||
+    ""
+  ).trim();
+  if (!displayName || displayName.length < 2) return null;
+
+  const userId = webSess?.username
+    ? `web_${webSess.username.toLowerCase().replace(/[^a-z0-9._-]/g, "")}`
+    : `dev_${getOrCreateDeviceId().slice(0, 18)}`;
+
+  const mascot = getActiveMascotBadge() || "";
+  return { userId, displayName, mascot };
+}
+
+/**
+ * Automatically pushes the user's real completed Movies & TV counts + recent watches
+ * to `member_profiles_v2.json` ONLY when the watched count actually changed.
+ * Never fires on mid-movie progress ticks — treats Gist API like gold!
+ */
+export async function syncWatchedCountsToCloudProfile(force = false): Promise<boolean> {
+  if (typeof window === "undefined" || !isGistConfigured() || watchSyncInFlight) {
+    return false;
+  }
+  const identity = resolveCurrentMemberCloudIdentity();
+  if (!identity) return false;
+
+  const snap = buildLocalWatchActivitySnapshot();
+  const totalNow = snap.moviesWatchedCount + snap.showsWatchedCount;
+  if (!force && totalNow === 0) return false;
+
+  const sig = `${identity.userId}:${snap.moviesWatchedCount}:${snap.showsWatchedCount}`;
+  try {
+    const prevSig = localStorage.getItem(LAST_SYNCED_WATCH_COUNTS_KEY);
+    if (!force && prevSig === sig) return false;
+  } catch {
+    // ignore storage errors
+  }
+
+  watchSyncInFlight = true;
+  try {
+    const ok = await runSerializedGistTransaction(async () => {
+      const doc = await fetchMemberProfilesDoc(true);
+      const prev = doc.profiles[identity.userId];
+      const now = Date.now();
+      const nextMovies = Math.max(prev?.moviesWatchedCount || 0, snap.moviesWatchedCount);
+      const nextShows = Math.max(prev?.showsWatchedCount || 0, snap.showsWatchedCount);
+
+      if (
+        !force &&
+        prev &&
+        prev.moviesWatchedCount === nextMovies &&
+        prev.showsWatchedCount === nextShows
+      ) {
+        return true;
+      }
+
+      const showWatch = prev?.showWatchActivity ?? true;
+      doc.profiles[identity.userId] = {
+        ...(prev || {}),
+        userId: identity.userId,
+        displayName: identity.displayName,
+        username: identity.displayName,
+        mascot:
+          identity.mascot && identity.mascot !== "🐰"
+            ? identity.mascot
+            : prev?.mascot || identity.mascot || "🐰",
+        joinedAt: prev?.joinedAt || now,
+        lastActiveAt: now,
+        showWatchActivity: showWatch,
+        moviesWatchedCount: nextMovies,
+        showsWatchedCount: nextShows,
+        recentWatches: showWatch ? snap.recentWatches : prev?.recentWatches || [],
+        updatedAt: now,
+      };
+      doc.updatedAt = now;
+
+      return await patchGistFilesSerialized(
+        { [MEMBER_PROFILES_FILE]: { content: JSON.stringify(doc) } },
+        { bucket: "community" }
+      );
+    });
+
+    if (ok) {
+      try {
+        localStorage.setItem(LAST_SYNCED_WATCH_COUNTS_KEY, sig);
+      } catch {
+        // ignore
+      }
+      window.dispatchEvent(new Event(MEMBER_PROFILES_UPDATED_EVENT));
+    }
+    return ok;
+  } catch {
+    return false;
+  } finally {
+    watchSyncInFlight = false;
+  }
+}
+
+/**
+ * Debounced trigger (20s) hooked into `rabtv_watch_history_updated`:
+ * If a user finishes or marks 3 episodes watched back-to-back, it batches into 1 single Gist write!
+ */
+export function scheduleWatchedHistoryCloudSync(): void {
+  if (typeof window === "undefined" || !isGistConfigured()) return;
+  const identity = resolveCurrentMemberCloudIdentity();
+  if (!identity) return;
+
+  const snap = buildLocalWatchActivitySnapshot();
+  const sig = `${identity.userId}:${snap.moviesWatchedCount}:${snap.showsWatchedCount}`;
+  try {
+    if (localStorage.getItem(LAST_SYNCED_WATCH_COUNTS_KEY) === sig) return;
+  } catch {
+    // ignore
+  }
+
+  if (watchSyncDebounceTimer !== null) {
+    window.clearTimeout(watchSyncDebounceTimer);
+  }
+  watchSyncDebounceTimer = window.setTimeout(() => {
+    watchSyncDebounceTimer = null;
+    void syncWatchedCountsToCloudProfile(false);
+  }, WATCH_SYNC_DEBOUNCE_MS);
+}
+
+/**
+ * Immediately syncs a newly selected profile mascot to `member_profiles_v2.json`
+ * so the user's new avatar appears everywhere across chat, directory, and Admin views.
+ */
+export async function syncChosenMascotToCloudProfile(mascotId: string): Promise<boolean> {
+  if (typeof window === "undefined" || !isGistConfigured() || !mascotId) return false;
+  const identity = resolveCurrentMemberCloudIdentity();
+  if (!identity) return false;
+
+  try {
+    return await runSerializedGistTransaction(async () => {
+      const doc = await fetchMemberProfilesDoc(true);
+      const prev = doc.profiles[identity.userId];
+      const now = Date.now();
+      const watchSnap = buildLocalWatchActivitySnapshot();
+      doc.profiles[identity.userId] = {
+        ...(prev || {}),
+        userId: identity.userId,
+        displayName: identity.displayName,
+        username: identity.displayName,
+        mascot: mascotId,
+        joinedAt: prev?.joinedAt || now,
+        lastActiveAt: now,
+        moviesWatchedCount: Math.max(prev?.moviesWatchedCount || 0, watchSnap.moviesWatchedCount),
+        showsWatchedCount: Math.max(prev?.showsWatchedCount || 0, watchSnap.showsWatchedCount),
+        recentWatches:
+          (prev?.showWatchActivity ?? true) && watchSnap.recentWatches.length > 0
+            ? watchSnap.recentWatches
+            : prev?.recentWatches || [],
+        updatedAt: now,
+      };
+      doc.updatedAt = now;
+
+      const ok = await patchGistFilesSerialized(
+        { [MEMBER_PROFILES_FILE]: { content: JSON.stringify(doc) } },
+        { bucket: "community" }
+      );
+      if (ok) {
+        window.dispatchEvent(new Event(MEMBER_PROFILES_UPDATED_EVENT));
+      }
+      return ok;
+    });
+  } catch {
+    return false;
+  }
 }
