@@ -46,6 +46,56 @@ import {
 } from "./settings";
 import { readGistJsonFile, isGistConfigured } from "./gist-client";
 import { isNativeAndroidApp } from "./web-device-crypto";
+import { resolveRepoAsset } from "./assets";
+
+// ─── 8K Punk-Neon Updater UI Assets (`assets/Updater/`) ──────────────────────
+const UPDATER_RAW_BASE =
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/Updater";
+
+const IMG_UPDATER_BG = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-bg.jpg",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-bg.jpg`
+);
+const IMG_UPDATER_HEADER = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-header.png",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-header.png`
+);
+const IMG_UPDATER_BADGE_NIGHTLY = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-badge-nightly.png",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-badge-nightly.png`
+);
+const IMG_UPDATER_BADGE_STABLE = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-badge-stable.png",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-badge-stable.png`
+);
+const IMG_UPDATER_SERVER_PLATE = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-server-plate.png",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-server-plate.png`
+);
+const IMG_UPDATER_PANEL_FRAME = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-panel-frame.png",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-panel-frame.png`
+);
+const IMG_UPDATER_BAR_FRAME = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-bar-frame.png",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-bar-frame.png`
+);
+const IMG_UPDATER_BAR_FILL = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-bar-fill.jpg",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-bar-fill.jpg`
+);
+const IMG_UPDATER_BAR_RABBIT = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-bar-rabbit.png",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-bar-rabbit.png`
+);
+const IMG_UPDATER_BTN_DOWNLOAD = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-btn-download.png",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-btn-download.png`
+);
+const IMG_UPDATER_BTN_CHANGELOG = resolveRepoAsset(
+  "Updater/rabbit-tv-updater-btn-changelog.png",
+  `${UPDATER_RAW_BASE}/rabbit-tv-updater-btn-changelog.png`
+);
 
 const GITHUB_REPO =
   ((import.meta as any).env?.VITE_GH_REPO as string) ||
@@ -1248,55 +1298,151 @@ export async function downloadAndInstallApk(
 }
 
 // ──────────────────────────────────────────────────────────────
-// Anti-Tamper Brickwall & Crystal Neon Glass Modal Renderer (XSS-Safe)
+// Anti-Tamper Brickwall & 8K Punk-Neon Interactive Updater UI (XSS-Safe)
 // ──────────────────────────────────────────────────────────────
+
+const UPDATER_STYLE_ID = "rabtv-updater-punk-styles-v4";
 
 function getThemeColors(theme: AppTheme) {
   switch (theme) {
     case "red":
       return {
-        border: "rgba(239, 68, 68, 0.60)",
-        glow: "rgba(239, 68, 68, 0.34)",
+        border: "rgba(239, 68, 68, 0.65)",
+        glow: "rgba(239, 68, 68, 0.36)",
         accent: "#f87171",
         gradient: "linear-gradient(90deg, #dc2626, #e11d48, #ea580c)",
       };
     case "midnight":
       return {
-        border: "rgba(56, 189, 248, 0.60)",
-        glow: "rgba(56, 189, 248, 0.34)",
+        border: "rgba(56, 189, 248, 0.65)",
+        glow: "rgba(56, 189, 248, 0.36)",
         accent: "#7dd3fc",
         gradient: "linear-gradient(90deg, #2563eb, #0284c7, #06b6d4)",
       };
     case "emerald":
       return {
-        border: "rgba(16, 185, 129, 0.60)",
-        glow: "rgba(16, 185, 129, 0.34)",
+        border: "rgba(16, 185, 129, 0.65)",
+        glow: "rgba(16, 185, 129, 0.36)",
         accent: "#6ee7b7",
         gradient: "linear-gradient(90deg, #059669, #0d9488, #10b981)",
       };
     case "amber":
       return {
-        border: "rgba(245, 158, 11, 0.60)",
-        glow: "rgba(245, 158, 11, 0.34)",
+        border: "rgba(245, 158, 11, 0.65)",
+        glow: "rgba(245, 158, 11, 0.36)",
         accent: "#fcd34d",
         gradient: "linear-gradient(90deg, #d97706, #f59e0b, #ea580c)",
       };
     case "cyan":
       return {
-        border: "rgba(34, 211, 238, 0.60)",
-        glow: "rgba(34, 211, 238, 0.34)",
+        border: "rgba(34, 211, 238, 0.65)",
+        glow: "rgba(34, 211, 238, 0.36)",
         accent: "#67e8f9",
         gradient: "linear-gradient(90deg, #0891b2, #06b6d4, #2563eb)",
       };
     case "violet":
     default:
       return {
-        border: "rgba(168, 85, 247, 0.60)",
-        glow: "rgba(168, 85, 247, 0.34)",
+        border: "rgba(168, 85, 247, 0.65)",
+        glow: "rgba(168, 85, 247, 0.36)",
         accent: "#c4b5fd",
         gradient: "linear-gradient(90deg, #7c3aed, #9333ea, #4f46e5)",
       };
   }
+}
+
+function ensureUpdaterKeyframeStyles(): void {
+  if (typeof document === "undefined") return;
+  if (document.getElementById(UPDATER_STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = UPDATER_STYLE_ID;
+  style.textContent = `
+    @keyframes rabtvUpdFadeIn {
+      from { opacity: 0; transform: scale(0.96) translateY(8px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    @keyframes rabtvUpdEnergyFlow {
+      0% { background-position: 0% 50%; filter: brightness(1.0) saturate(1.1); }
+      50% { background-position: 100% 50%; filter: brightness(1.25) saturate(1.35); }
+      100% { background-position: 0% 50%; filter: brightness(1.0) saturate(1.1); }
+    }
+    @keyframes rabtvUpdCyberScan {
+      0% { transform: translateX(-120%); }
+      100% { transform: translateX(320%); }
+    }
+    @keyframes rabtvUpdRabbitChomp {
+      0%, 100% { transform: translate(-54%, -52%) rotate(-2deg) scale(1); }
+      50% { transform: translate(-54%, -56%) rotate(3deg) scale(1.06); }
+    }
+    @keyframes rabtvUpdPulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+    .rabtv-upd-card {
+      animation: rabtvUpdFadeIn 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .rabtv-upd-img-btn {
+      position: relative;
+      display: block;
+      width: 100%;
+      padding: 0;
+      margin: 0;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      transition: transform 150ms ease, filter 150ms ease;
+    }
+    .rabtv-upd-img-btn:hover:not(:disabled) {
+      transform: scale(1.022);
+      filter: brightness(1.12) drop-shadow(0 0 14px rgba(56, 189, 248, 0.42));
+    }
+    .rabtv-upd-img-btn:active:not(:disabled) {
+      transform: scale(0.975);
+    }
+    .rabtv-upd-img-btn:focus-visible {
+      outline: 2.5px solid #38bdf8;
+      outline-offset: 3px;
+      border-radius: 16px;
+      transform: scale(1.025);
+    }
+    .rabtv-upd-img-btn:disabled {
+      cursor: wait;
+      filter: saturate(0.85) brightness(0.9);
+    }
+    .rabtv-upd-bar-fill-active {
+      background-size: 220% 100% !important;
+      animation: rabtvUpdEnergyFlow 2.2s linear infinite;
+    }
+    .rabtv-upd-rabbit-active {
+      animation: rabtvUpdRabbitChomp 420ms ease-in-out infinite;
+    }
+    .rabtv-upd-scan-glint {
+      position: absolute;
+      inset: 0;
+      width: 35%;
+      background: linear-gradient(90deg, transparent, rgba(255,255,255,0.48), transparent);
+      animation: rabtvUpdCyberScan 1.45s linear infinite;
+      pointer-events: none;
+    }
+    .rabtv-upd-subtle-btn {
+      transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+    }
+    .rabtv-upd-subtle-btn:hover:not(:disabled),
+    .rabtv-upd-subtle-btn:focus-visible {
+      transform: translateY(-1px);
+      outline: 2px solid #38bdf8;
+      outline-offset: 1px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .rabtv-upd-card,
+      .rabtv-upd-bar-fill-active,
+      .rabtv-upd-rabbit-active,
+      .rabtv-upd-scan-glint { animation: none !important; }
+    }
+  `;
+  document.head.appendChild(style);
 }
 
 function releaseBrickwallGuards() {
@@ -1341,6 +1487,21 @@ function pauseAllBackgroundMediaForBrickwall() {
   }
 }
 
+function formatReleaseDateShort(rawIso?: string): string {
+  if (!rawIso) return "";
+  const ms = Date.parse(rawIso);
+  if (Number.isNaN(ms)) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toLocaleDateString();
+  }
+}
+
 function showCrystalUpdateModal(result: UpdateCheckResult): void {
   if (typeof document === "undefined" || typeof window === "undefined") return;
 
@@ -1353,6 +1514,8 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   if (activeBrickwallResult && !isBrickwall) return;
 
   dismissExistingUpdaterModal(true);
+  ensureUpdaterKeyframeStyles();
+
   if (isBrickwall) {
     activeBrickwallResult = result;
     pauseAllBackgroundMediaForBrickwall();
@@ -1369,126 +1532,87 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     result.status === "update_available" ||
     result.status === "mandatory_update";
   const isError = result.status === "error";
+  const isServerOnlineInitial =
+    !isError && (typeof navigator === "undefined" || navigator.onLine !== false);
   const releaseAssetsPage = getSafeReleasesPageUrl(result.releasePageUrl);
 
+  // ── Fullscreen Overlay Backdrop ──────────────────────────────────────────
   const overlay = document.createElement("div");
   overlay.id = UPDATE_MODAL_DOM_ID;
   overlay.className = "rabtv-vidsrc-protected";
   overlay.setAttribute("role", "dialog");
   overlay.setAttribute("aria-modal", "true");
-  Object.assign(overlay.style, {
+  overlay.setAttribute("aria-label", "RABBiT TV System Update Manager");
+  Object.assign(overlay.style as Record<string, string>, {
     position: "fixed",
     inset: "0",
     zIndex: "2147483647",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    padding: "16px",
-    backgroundColor: isBrickwall ? "rgba(4, 2, 8, 0.96)" : "rgba(2, 6, 18, 0.86)",
-    backdropFilter: isLowRam ? "none" : "blur(16px)",
-    WebkitBackdropFilter: isLowRam ? "none" : "blur(16px)",
+    padding: "10px",
+    backgroundColor: isBrickwall ? "rgba(3, 3, 7, 0.96)" : "rgba(3, 6, 14, 0.88)",
+    backdropFilter: isLowRam ? "none" : "blur(12px)",
+    WebkitBackdropFilter: isLowRam ? "none" : "blur(12px)",
     fontFamily:
       'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    overflow: "hidden",
   });
 
+  // ── Main Armored Workshop Console Shell ──────────────────────────────────
   const card = document.createElement("div");
-  Object.assign(card.style, {
+  card.className = "rabtv-upd-card";
+  Object.assign(card.style as Record<string, string>, {
     position: "relative",
     width: "100%",
-    maxWidth: "480px",
-    maxHeight: "92dvh",
+    maxWidth: "560px",
+    maxHeight: "94dvh",
     overflowY: "auto",
-    borderRadius: "26px",
+    overflowX: "hidden",
+    borderRadius: "24px",
     border: `2px solid ${
       isBrickwall
-        ? "rgba(239, 68, 68, 0.90)"
+        ? "rgba(239, 68, 68, 0.92)"
         : isWarningNag
           ? "rgba(245, 158, 11, 0.85)"
           : colors.border
     }`,
-    background: isBrickwall
-      ? "linear-gradient(160deg, rgba(34, 8, 14, 0.98) 0%, rgba(8, 6, 12, 0.99) 100%)"
-      : "linear-gradient(160deg, rgba(15, 23, 42, 0.97) 0%, rgba(5, 11, 22, 0.99) 100%)",
+    backgroundColor: "#090b10",
+    backgroundImage: `linear-gradient(180deg, rgba(7, 9, 15, 0.62) 0%, rgba(8, 10, 16, 0.84) 38%, rgba(6, 7, 12, 0.94) 100%), url("${IMG_UPDATER_BG}")`,
+    backgroundSize: "cover",
+    backgroundPosition: "center top",
     color: "#ffffff",
-    padding: largeButtons ? "24px" : "20px",
+    padding: largeButtons ? "16px 16px 18px" : "12px 14px 16px",
     boxShadow: glowOff
       ? "0 20px 55px rgba(0,0,0,0.95)"
-      : `0 25px 75px rgba(0,0,0,0.96), 0 0 42px ${
+      : `0 26px 80px rgba(0,0,0,0.96), 0 0 44px ${
           isBrickwall
             ? "rgba(239, 68, 68, 0.55)"
             : isWarningNag
-              ? "rgba(245, 158, 11, 0.40)"
+              ? "rgba(245, 158, 11, 0.38)"
               : colors.glow
         }`,
     boxSizing: "border-box",
-    transition: reducedMotion ? "none" : "transform 0.2s ease",
-  });
-
-  // Top Neon Laser Strip
-  const topLaser = document.createElement("div");
-  Object.assign(topLaser.style, {
-    position: "absolute",
-    top: "0",
-    left: "28px",
-    right: "28px",
-    height: "3px",
-    background: isBrickwall
-      ? "linear-gradient(90deg, #ef4444, #f59e0b, #ef4444)"
-      : isWarningNag
-        ? "linear-gradient(90deg, #f59e0b, #fbbf24, #ef4444)"
-        : colors.gradient,
-  });
-  card.appendChild(topLaser);
-
-  // Header
-  const header = document.createElement("div");
-  Object.assign(header.style, {
     display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "12px",
-    marginBottom: "12px",
+    flexDirection: "column",
+    gap: "10px",
   });
 
-  const titleWrap = document.createElement("div");
-  const titleEl = document.createElement("h3");
-  titleEl.textContent = isBrickwall
-    ? "🚨 Mandatory Update Required"
-    : isWarningNag
-      ? "⚠️ Urgent Update Recommended"
-      : isUpdate
-        ? `🚀 New ${result.channel.toUpperCase()} Update`
-        : isError
-          ? "⚠️ Update Check Failed"
-          : "✅ RABBiT TV is Up to Date";
-  Object.assign(titleEl.style, {
-    margin: "0",
-    fontSize: largeButtons ? "20px" : "17px",
-    fontWeight: "900",
-    color: isBrickwall ? "#fca5a5" : isWarningNag ? "#fcd34d" : "#ffffff",
-  });
-
-  const subEl = document.createElement("p");
-  const behindLabel =
-    result.releasesBehind && result.releasesBehind > 0
-      ? ` • ${result.releasesBehind} release${result.releasesBehind === 1 ? "" : "s"} behind`
-      : "";
-  subEl.textContent = `Track: ${result.channel.toUpperCase()} • Installed v${result.currentVersion}${behindLabel}`;
-  Object.assign(subEl.style, {
-    margin: "4px 0 0 0",
-    fontSize: "11.5px",
-    fontWeight: "700",
-    color: "#94a3b8",
-  });
-
-  titleWrap.appendChild(titleEl);
-  titleWrap.appendChild(subEl);
-  header.appendChild(titleWrap);
-
+  // Cleanup & Event Teardown
   const previousFocusEl = document.activeElement as HTMLElement | null;
+  let isDownloading = false;
+  let isSwitchingTrack = false;
+
+  const onNetworkChange = () => {
+    const onlineNow = typeof navigator === "undefined" || navigator.onLine !== false;
+    updateServerPlateState(onlineNow && !isError ? "online" : "offline");
+  };
+
   const cleanupModal = () => {
-    if (isBrickwall) return; // Hard Brickwall cannot be dismissed
+    if (isBrickwall) return;
     window.removeEventListener("keydown", handleKeyDown, true);
+    window.removeEventListener("online", onNetworkChange);
+    window.removeEventListener("offline", onNetworkChange);
     overlay.remove();
     try {
       previousFocusEl?.focus?.();
@@ -1497,430 +1621,1108 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     }
   };
 
+  // ── 1. HEADER BANNER (`rabbit-tv-updater-header.png`) + Close X ──────────
+  const headerWrap = document.createElement("div");
+  Object.assign(headerWrap.style as Record<string, string>, {
+    position: "relative",
+    width: "100%",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+  });
+
+  const headerImg = document.createElement("img");
+  headerImg.src = IMG_UPDATER_HEADER;
+  headerImg.alt = "RABBiT TV System Update Manager";
+  headerImg.draggable = false;
+  Object.assign(headerImg.style as Record<string, string>, {
+    width: "100%",
+    maxHeight: "122px",
+    height: "auto",
+    objectFit: "contain",
+    display: "block",
+    filter: "drop-shadow(0 6px 18px rgba(0,0,0,0.85))",
+  });
+  headerWrap.appendChild(headerImg);
+
   if (!isBrickwall) {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.textContent = "✕";
-    closeBtn.setAttribute("aria-label", "Close update dialog");
-    Object.assign(closeBtn.style, {
-      width: largeButtons ? "40px" : "32px",
-      height: largeButtons ? "40px" : "32px",
-      borderRadius: "12px",
-      border: "1px solid rgba(255,255,255,0.18)",
-      background: "rgba(255,255,255,0.08)",
-      color: "#e2e8f0",
-      fontWeight: "800",
+    closeBtn.setAttribute("aria-label", "Close System Update Manager");
+    closeBtn.className = "rabtv-upd-subtle-btn";
+    Object.assign(closeBtn.style as Record<string, string>, {
+      position: "absolute",
+      top: "2px",
+      right: "2px",
+      width: largeButtons ? "38px" : "32px",
+      height: largeButtons ? "38px" : "32px",
+      borderRadius: "11px",
+      border: "1.5px solid rgba(248, 113, 113, 0.70)",
+      background: "rgba(15, 6, 10, 0.90)",
+      color: "#fecaca",
+      fontSize: "14px",
+      fontWeight: "900",
       cursor: "pointer",
-      flexShrink: "0",
+      zIndex: "5",
+      boxShadow: "0 4px 14px rgba(0,0,0,0.8)",
     });
     closeBtn.onclick = cleanupModal;
-    header.appendChild(closeBtn);
+    headerWrap.appendChild(closeBtn);
   }
+  card.appendChild(headerWrap);
 
-  card.appendChild(header);
+  // ── 2. ACTIVE BUILD BADGE (Nightly / Stable) + LIVE SERVER RADAR PLATE ───
+  const statusHeroRow = document.createElement("div");
+  Object.assign(statusHeroRow.style as Record<string, string>, {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    width: "100%",
+  });
 
-  // Urgent / Brickwall Explanation Banner
+  // Left: Dynamic Nightly or Stable Mascot Badge (Interactive track toggle when allowed)
+  const badgeCol = document.createElement("div");
+  Object.assign(badgeCol.style as Record<string, string>, {
+    flex: "0 0 auto",
+    width: "clamp(84px, 24%, 116px)",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: "4px",
+  });
+
+  const badgeImg = document.createElement("img");
+  badgeImg.src =
+    result.channel === "stable"
+      ? IMG_UPDATER_BADGE_STABLE
+      : IMG_UPDATER_BADGE_NIGHTLY;
+  badgeImg.alt =
+    result.channel === "stable"
+      ? "RABBiT TV Stable Build"
+      : "RABBiT TV Nightly Build";
+  badgeImg.draggable = false;
+  Object.assign(badgeImg.style as Record<string, string>, {
+    width: "100%",
+    height: "auto",
+    aspectRatio: "1 / 1",
+    objectFit: "contain",
+    display: "block",
+    filter:
+      result.channel === "stable"
+        ? "drop-shadow(0 4px 14px rgba(245,158,11,0.42))"
+        : "drop-shadow(0 4px 14px rgba(192,132,252,0.45))",
+  });
+  badgeCol.appendChild(badgeImg);
+
+  // Interactive Channel Switch Pill (Stable <-> Nightly) right under the badge
+  if (!isBrickwall) {
+    const switchTrackBtn = document.createElement("button");
+    switchTrackBtn.type = "button";
+    switchTrackBtn.className = "rabtv-upd-subtle-btn";
+    const otherTrack: UpdateChannel =
+      result.channel === "nightly" ? "stable" : "nightly";
+    switchTrackBtn.textContent =
+      otherTrack === "stable" ? "⇄ Stable" : "⇄ Nightly";
+    switchTrackBtn.title = `Switch update channel to ${otherTrack.toUpperCase()}`;
+    Object.assign(switchTrackBtn.style as Record<string, string>, {
+      padding: "3px 8px",
+      borderRadius: "999px",
+      border: "1px solid rgba(56, 189, 248, 0.45)",
+      background: "rgba(8, 15, 28, 0.88)",
+      color: "#7dd3fc",
+      fontSize: "10px",
+      fontWeight: "800",
+      cursor: "pointer",
+      whiteSpace: "nowrap",
+    });
+    switchTrackBtn.onclick = () => {
+      if (isDownloading || isSwitchingTrack) return;
+      isSwitchingTrack = true;
+      switchTrackBtn.disabled = true;
+      switchTrackBtn.textContent = "Scanning...";
+      updateServerPlateState("checking");
+      setUpdateChannel(otherTrack);
+      void checkForAppUpdates(false, { bypassCooldown: true }).finally(() => {
+        isSwitchingTrack = false;
+      });
+    };
+    badgeCol.appendChild(switchTrackBtn);
+  }
+  statusHeroRow.appendChild(badgeCol);
+
+  // Right: Blank Armored Server Status Radar Plate (`rabbit-tv-updater-server-plate.png`)
+  // with 100% LIVE JS-injected ONLINE / OFFLINE / SCANNING status!
+  const serverPlateWrap = document.createElement("div");
+  Object.assign(serverPlateWrap.style as Record<string, string>, {
+    position: "relative",
+    flex: "1 1 0%",
+    minWidth: "0",
+    aspectRatio: "3061 / 1312",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+  });
+
+  const serverPlateImg = document.createElement("img");
+  serverPlateImg.src = IMG_UPDATER_SERVER_PLATE;
+  serverPlateImg.alt = "";
+  serverPlateImg.draggable = false;
+  Object.assign(serverPlateImg.style as Record<string, string>, {
+    width: "100%",
+    height: "100%",
+    objectFit: "contain",
+    display: "block",
+    transition: "filter 220ms ease",
+  });
+  serverPlateWrap.appendChild(serverPlateImg);
+
+  // Exact measured empty bay inside server-plate.png: left 37%, right 13%, top 22%, bottom 21%
+  const serverTextBay = document.createElement("div");
+  Object.assign(serverTextBay.style as Record<string, string>, {
+    position: "absolute",
+    left: "37.5%",
+    right: "13%",
+    top: "22%",
+    bottom: "21%",
+    display: "flex",
+    flexDirection: "column",
+    justifyContent: "center",
+    gap: "2px",
+    overflow: "hidden",
+    pointerEvents: "none",
+  });
+
+  const serverLabelLine = document.createElement("div");
+  serverLabelLine.textContent = "UPDATE SERVER:";
+  Object.assign(serverLabelLine.style as Record<string, string>, {
+    fontSize: "clamp(8px, 2.2vw, 10px)",
+    fontWeight: "800",
+    letterSpacing: "0.09em",
+    color: "#cbd5e1",
+    paddingRight: "22%", // Clear top-right satellite icon
+    lineHeight: "1.1",
+  });
+
+  const serverStatusLine = document.createElement("div");
+  Object.assign(serverStatusLine.style as Record<string, string>, {
+    display: "flex",
+    alignItems: "center",
+    gap: "5px",
+    fontSize: "clamp(13px, 3.8vw, 19px)",
+    fontWeight: "950",
+    letterSpacing: "0.04em",
+    lineHeight: "1.1",
+    textShadow: "0 0 12px rgba(74, 222, 128, 0.5)",
+  });
+
+  const serverPulseDot = document.createElement("span");
+  Object.assign(serverPulseDot.style as Record<string, string>, {
+    width: "8px",
+    height: "8px",
+    borderRadius: "999px",
+    flexShrink: "0",
+    animation: reducedMotion ? "none" : "rabtvUpdPulseDot 1.6s ease-in-out infinite",
+  });
+
+  const serverStatusWord = document.createElement("span");
+  serverStatusLine.appendChild(serverPulseDot);
+  serverStatusLine.appendChild(serverStatusWord);
+
+  const serverSubLine = document.createElement("div");
+  Object.assign(serverSubLine.style as Record<string, string>, {
+    fontSize: "clamp(7.5px, 1.95vw, 9.5px)",
+    fontWeight: "700",
+    color: "#94a3b8",
+    letterSpacing: "0.03em",
+    lineHeight: "1.2",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  });
+
+  serverTextBay.appendChild(serverLabelLine);
+  serverTextBay.appendChild(serverStatusLine);
+  serverTextBay.appendChild(serverSubLine);
+  serverPlateWrap.appendChild(serverTextBay);
+  statusHeroRow.appendChild(serverPlateWrap);
+  card.appendChild(statusHeroRow);
+
+  const updateServerPlateState = (state: "online" | "offline" | "checking") => {
+    if (state === "online") {
+      serverPlateImg.style.filter = "drop-shadow(0 4px 12px rgba(0,0,0,0.75))";
+      serverStatusWord.textContent = "ONLINE";
+      serverStatusLine.style.color = "#4ade80";
+      serverStatusLine.style.textShadow = "0 0 12px rgba(74, 222, 128, 0.55)";
+      serverPulseDot.style.backgroundColor = "#4ade80";
+      serverSubLine.textContent = result.sha256
+        ? `GITHUB HTTPS • SHA-256 VERIFIED`
+        : `GITHUB RELEASES • ${result.channel.toUpperCase()} LINK`;
+    } else if (state === "checking") {
+      serverPlateImg.style.filter =
+        "hue-rotate(25deg) brightness(1.08) drop-shadow(0 4px 12px rgba(0,0,0,0.75))";
+      serverStatusWord.textContent = "SCANNING";
+      serverStatusLine.style.color = "#38bdf8";
+      serverStatusLine.style.textShadow = "0 0 12px rgba(56, 189, 248, 0.55)";
+      serverPulseDot.style.backgroundColor = "#38bdf8";
+      serverSubLine.textContent = "QUERYING GITHUB RELEASE FEED...";
+    } else {
+      serverPlateImg.style.filter =
+        "hue-rotate(-145deg) saturate(1.75) drop-shadow(0 4px 14px rgba(239,68,68,0.45))";
+      serverStatusWord.textContent = "OFFLINE";
+      serverStatusLine.style.color = "#f87171";
+      serverStatusLine.style.textShadow = "0 0 12px rgba(248, 113, 113, 0.65)";
+      serverPulseDot.style.backgroundColor = "#ef4444";
+      serverSubLine.textContent = "SERVER UNREACHABLE • CHECK WI-FI";
+    }
+  };
+  updateServerPlateState(isServerOnlineInitial ? "online" : "offline");
+
+  // ── 3. ARMORED INFO & TELEMETRY PANEL (`rabbit-tv-updater-panel-frame.png`) ─
+  const infoPanel = document.createElement("div");
+  Object.assign(infoPanel.style as Record<string, string>, {
+    position: "relative",
+    width: "100%",
+    borderRadius: "16px",
+    backgroundColor: "rgba(7, 10, 18, 0.92)",
+    backgroundImage: `linear-gradient(180deg, rgba(6, 9, 16, 0.45), rgba(6, 9, 16, 0.62)), url("${IMG_UPDATER_PANEL_FRAME}")`,
+    backgroundSize: "108.5% 124.5%",
+    backgroundPosition: "center",
+    backgroundRepeat: "no-repeat",
+    padding: "16px 20px",
+    boxSizing: "border-box",
+    boxShadow: "0 10px 28px rgba(0,0,0,0.78)",
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px",
+  });
+
+  // Brickwall or Warning Zone Alert Strip inside the armored panel
   if (isBrickwall || isWarningNag) {
     const alertBanner = document.createElement("div");
-    Object.assign(alertBanner.style, {
-      borderRadius: "14px",
+    Object.assign(alertBanner.style as Record<string, string>, {
+      borderRadius: "10px",
       border: isBrickwall
-        ? "1.5px solid rgba(248, 113, 113, 0.75)"
-        : "1.5px solid rgba(251, 191, 36, 0.65)",
+        ? "1.5px solid rgba(248, 113, 113, 0.85)"
+        : "1.5px solid rgba(251, 191, 36, 0.72)",
       background: isBrickwall
-        ? "rgba(127, 29, 29, 0.55)"
-        : "rgba(120, 53, 15, 0.45)",
-      padding: "10px 12px",
-      marginBottom: "12px",
-      fontSize: largeButtons ? "13px" : "11.5px",
+        ? "rgba(127, 29, 29, 0.72)"
+        : "rgba(120, 53, 15, 0.58)",
+      padding: "8px 10px",
+      fontSize: largeButtons ? "12.5px" : "11px",
       fontWeight: "800",
-      lineHeight: "1.45",
+      lineHeight: "1.4",
       color: isBrickwall ? "#fee2e2" : "#fef3c7",
     });
-
     if (isBrickwall) {
       const reason =
         result.minAppVersion &&
         compareVersions(result.minAppVersion, result.currentVersion) > 0
-          ? `Your version (v${result.currentVersion}) is below the minimum required build (v${result.minAppVersion}).`
-          : `Your copy of RABBiT TV is ${result.releasesBehind || HARD_BRICKWALL_RELEASES_BEHIND}+ releases out of date.`;
-      alertBanner.textContent = `🔒 ${reason} You must download and install v${result.latestVersion} to continue using RABBiT TV.`;
+          ? `Installed v${result.currentVersion} is below minimum required build v${result.minAppVersion}.`
+          : `Installed build is ${result.releasesBehind || HARD_BRICKWALL_RELEASES_BEHIND}+ releases behind.`;
+      alertBanner.textContent = `🚨 MANDATORY UPDATE LOCKOUT: ${reason} Install v${result.latestVersion} to unlock RABBiT TV.`;
     } else {
       const left = Math.max(
         1,
         result.releasesUntilBrickwall ??
           HARD_BRICKWALL_RELEASES_BEHIND - (result.releasesBehind || 0)
       );
-      alertBanner.textContent = `⏳ You are ${result.releasesBehind} releases behind (${left} release${left === 1 ? "" : "s"} away from mandatory update lockout). Please update now for the latest streams & security fixes!`;
+      alertBanner.textContent = `⚠️ URGENT: ${result.releasesBehind} releases behind (${left} away from mandatory lockout). Update now for latest streams & security!`;
     }
-    card.appendChild(alertBanner);
+    infoPanel.appendChild(alertBanner);
   }
 
-  // Version & Metadata Card
-  const metaBox = document.createElement("div");
-  Object.assign(metaBox.style, {
-    borderRadius: "16px",
-    border: "1px solid rgba(255,255,255,0.12)",
-    background: "rgba(0,0,0,0.58)",
-    padding: "12px 14px",
-    marginBottom: "14px",
-    fontSize: largeButtons ? "14px" : "12px",
-    lineHeight: "1.55",
+  // Dynamic Version & Build Metadata Grid (ZERO hardcoded numbers!)
+  const verHeaderRow = document.createElement("div");
+  Object.assign(verHeaderRow.style as Record<string, string>, {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: "6px",
   });
 
+  const versionTitle = document.createElement("div");
   if (isError) {
-    const errP = document.createElement("p");
-    errP.textContent =
-      result.errorMessage ||
-      "Could not reach GitHub releases. Check your Wi-Fi connection and try again.";
-    errP.style.margin = "0";
-    errP.style.color = "#fca5a5";
-    errP.style.fontWeight = "700";
-    metaBox.appendChild(errP);
+    versionTitle.textContent = `⚠️ Could Not Reach Update Server`;
+    versionTitle.style.color = "#fca5a5";
+  } else if (isUpdate) {
+    versionTitle.textContent = `v${result.currentVersion}  ➔  v${result.latestVersion}`;
+    versionTitle.style.color = "#4ade80";
   } else {
-    const verRow = document.createElement("div");
-    Object.assign(verRow.style, {
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "space-between",
-      flexWrap: "wrap",
-      gap: "8px",
+    versionTitle.textContent = `✅ Up to Date • v${result.currentVersion}`;
+    versionTitle.style.color = "#38bdf8";
+  }
+  Object.assign(versionTitle.style as Record<string, string>, {
+    fontSize: largeButtons ? "16px" : "14px",
+    fontWeight: "900",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+    textShadow: "0 1px 6px rgba(0,0,0,0.9)",
+  });
+  verHeaderRow.appendChild(versionTitle);
+
+  const pillsRow = document.createElement("div");
+  Object.assign(pillsRow.style as Record<string, string>, {
+    display: "flex",
+    alignItems: "center",
+    gap: "5px",
+    flexWrap: "wrap",
+  });
+
+  const makePill = (text: string, borderCol: string, bgCol: string, txtCol: string) => {
+    const p = document.createElement("span");
+    p.textContent = text;
+    Object.assign(p.style as Record<string, string>, {
+      fontSize: "10px",
       fontWeight: "800",
+      padding: "2px 7px",
+      borderRadius: "999px",
+      border: `1px solid ${borderCol}`,
+      background: bgCol,
+      color: txtCol,
+      whiteSpace: "nowrap",
     });
+    return p;
+  };
 
-    const vText = document.createElement("span");
-    vText.textContent = isUpdate
-      ? `v${result.currentVersion}  →  v${result.latestVersion}`
-      : `Latest Build: v${result.latestVersion}`;
-    vText.style.color = isUpdate ? "#34d399" : colors.accent;
-    verRow.appendChild(vText);
+  pillsRow.appendChild(
+    makePill(
+      result.channel === "stable" ? "★ STABLE" : "⚡ NIGHTLY",
+      result.channel === "stable"
+        ? "rgba(245,158,11,0.55)"
+        : "rgba(192,132,252,0.55)",
+      result.channel === "stable"
+        ? "rgba(120,53,15,0.45)"
+        : "rgba(88,28,135,0.45)",
+      result.channel === "stable" ? "#fde68a" : "#e9d5ff"
+    )
+  );
 
-    const pillsWrap = document.createElement("div");
-    Object.assign(pillsWrap.style, {
-      display: "flex",
-      alignItems: "center",
-      gap: "6px",
-      flexWrap: "wrap",
-    });
-
-    const sizeText = formatBytesToMb(result.fileSizeBytes);
-    if (sizeText) {
-      const sizePill = document.createElement("span");
-      sizePill.textContent = `📦 ${sizeText}`;
-      Object.assign(sizePill.style, {
-        fontSize: "10.5px",
-        padding: "2px 8px",
-        borderRadius: "999px",
-        background: "rgba(255,255,255,0.08)",
-        border: "1px solid rgba(255,255,255,0.14)",
-        color: "#cbd5e1",
-      });
-      pillsWrap.appendChild(sizePill);
-    }
-
-    if (result.sha256) {
-      const secPill = document.createElement("span");
-      secPill.textContent = "🛡️ SHA-256 Verified";
-      Object.assign(secPill.style, {
-        fontSize: "10px",
-        padding: "2px 8px",
-        borderRadius: "999px",
-        background: "rgba(16, 185, 129, 0.16)",
-        border: "1px solid rgba(52, 211, 153, 0.4)",
-        color: "#6ee7b7",
-        fontWeight: "800",
-      });
-      pillsWrap.appendChild(secPill);
-    }
-
-    if (pillsWrap.childElementCount > 0) verRow.appendChild(pillsWrap);
-    metaBox.appendChild(verRow);
-
-    if (result.releaseNotes) {
-      const notesLabel = document.createElement("div");
-      notesLabel.textContent = "What's New:";
-      Object.assign(notesLabel.style, {
-        marginTop: "10px",
-        fontSize: "10.5px",
-        fontWeight: "800",
-        textTransform: "uppercase",
-        letterSpacing: "0.08em",
-        color: "#94a3b8",
-      });
-      const notesBody = document.createElement("p");
-      notesBody.textContent = result.releaseNotes;
-      Object.assign(notesBody.style, {
-        margin: "4px 0 0 0",
-        whiteSpace: "pre-line",
-        color: "#e2e8f0",
-        maxHeight: "110px",
-        overflowY: "auto",
-      });
-      metaBox.appendChild(notesLabel);
-      metaBox.appendChild(notesBody);
-    }
+  const sizeLabel = formatBytesToMb(result.fileSizeBytes);
+  if (sizeLabel) {
+    pillsRow.appendChild(
+      makePill(
+        `📦 ${sizeLabel}`,
+        "rgba(148,163,184,0.35)",
+        "rgba(15,23,42,0.75)",
+        "#e2e8f0"
+      )
+    );
+  }
+  if (result.sha256) {
+    pillsRow.appendChild(
+      makePill(
+        "🛡️ SHA-256",
+        "rgba(52,211,153,0.5)",
+        "rgba(6,78,59,0.55)",
+        "#6ee7b7"
+      )
+    );
+  }
+  if (result.releasesBehind && result.releasesBehind > 0) {
+    pillsRow.appendChild(
+      makePill(
+        `${result.releasesBehind} Behind`,
+        "rgba(248,113,113,0.5)",
+        "rgba(127,29,29,0.5)",
+        "#fecaca"
+      )
+    );
   }
 
-  card.appendChild(metaBox);
+  verHeaderRow.appendChild(pillsRow);
+  infoPanel.appendChild(verHeaderRow);
 
-  // Live In-App Download Progress Container (Hidden until user clicks Update)
-  const progressBox = document.createElement("div");
-  Object.assign(progressBox.style, {
+  // Dynamic Detail Subline (Error message or asset filename + release date)
+  const detailSub = document.createElement("div");
+  Object.assign(detailSub.style as Record<string, string>, {
+    fontSize: "11px",
+    fontWeight: "600",
+    color: isError ? "#fecaca" : "#cbd5e1",
+    lineHeight: "1.4",
+    wordBreak: "break-word",
+  });
+  if (isError) {
+    detailSub.textContent =
+      result.errorMessage ||
+      "Cannot reach GitHub Releases right now. Check Wi-Fi or tap Retry below.";
+  } else {
+    const pubDate = formatReleaseDateShort(result.publishedAt);
+    const parts = [
+      result.assetName || "",
+      pubDate ? `Released ${pubDate}` : "",
+      !isUpdate ? "You are running the newest build on this track." : "",
+    ].filter(Boolean);
+    detailSub.textContent = parts.join(" • ") || `Build v${result.latestVersion || result.currentVersion}`;
+  }
+  infoPanel.appendChild(detailSub);
+
+  // Collapsible Changelog Drawer inside the Armored Panel (toggled by Changelog button!)
+  const changelogDrawer = document.createElement("div");
+  const hasNotes = Boolean(result.releaseNotes && result.releaseNotes.trim());
+  let changelogOpen = false;
+  Object.assign(changelogDrawer.style as Record<string, string>, {
     display: "none",
-    borderRadius: "14px",
-    border: "1px solid rgba(56, 189, 248, 0.4)",
-    background: "rgba(2, 12, 28, 0.85)",
-    padding: "10px 12px",
-    marginBottom: "12px",
-  });
-
-  const progressText = document.createElement("div");
-  Object.assign(progressText.style, {
+    marginTop: "4px",
+    padding: "9px 11px",
+    borderRadius: "10px",
+    border: "1px solid rgba(56, 189, 248, 0.35)",
+    background: "rgba(3, 8, 18, 0.85)",
     fontSize: "11.5px",
-    fontWeight: "800",
-    color: "#7dd3fc",
-    marginBottom: "6px",
+    lineHeight: "1.45",
+    color: "#e2e8f0",
+    maxHeight: "130px",
+    overflowY: "auto",
+    whiteSpace: "pre-line",
   });
-  progressText.textContent = "Preparing secure download...";
+  changelogDrawer.textContent = hasNotes
+    ? result.releaseNotes!
+    : `• Build v${result.latestVersion || result.currentVersion} (${result.channel.toUpperCase()} channel)\n• Latest stability, streaming & security patches included.`;
+  infoPanel.appendChild(changelogDrawer);
 
-  const progressTrack = document.createElement("div");
-  Object.assign(progressTrack.style, {
+  card.appendChild(infoPanel);
+
+  // ── 4. SCRIPT-INJECTABLE 3-LAYER CYBER HACKING PROGRESS BAR ──────────────
+  // Layer A: Empty metal track (`rabbit-tv-updater-bar-frame.png`, 4096x1024)
+  // Layer B: Animated neon cyber energy fill (`rabbit-tv-updater-bar-fill.jpg`) -> dynamic width 0..100%
+  // Layer C: Moving punk rabbit + plasma carrot sprite (`rabbit-tv-updater-bar-rabbit.png`) -> dynamic left 0..100%
+  // Layer D: Live injected text bays (stage, %, MB / MB, MB/s, status)
+  const progressSection = document.createElement("div");
+  Object.assign(progressSection.style as Record<string, string>, {
     width: "100%",
-    height: "8px",
-    borderRadius: "999px",
-    background: "rgba(255,255,255,0.12)",
+    display: "flex",
+    flexDirection: "column",
+    gap: "4px",
+  });
+
+  const barStageWrap = document.createElement("div");
+  Object.assign(barStageWrap.style as Record<string, string>, {
+    position: "relative",
+    width: "100%",
+    aspectRatio: "4096 / 1024",
+    margin: "-3.5% 0 -2% 0", // Trim outer transparent margins around 4096x1024 PNG cleanly
+    overflow: "visible",
+    userSelect: "none",
+  });
+
+  // Base empty housing frame
+  const barFrameImg = document.createElement("img");
+  barFrameImg.src = IMG_UPDATER_BAR_FRAME;
+  barFrameImg.alt = "";
+  barFrameImg.draggable = false;
+  Object.assign(barFrameImg.style as Record<string, string>, {
+    position: "relative",
+    width: "100%",
+    height: "100%",
+    objectFit: "contain",
+    display: "block",
+    zIndex: "1",
+    pointerEvents: "none",
+  });
+  barStageWrap.appendChild(barFrameImg);
+
+  // Top-Left Stage Label Bay (measured x=9.5%..33.5%, y=27.5%..36%)
+  const barTopStage = document.createElement("div");
+  barTopStage.textContent = isError
+    ? "CONNECTION OFFLINE"
+    : isUpdate
+      ? "READY TO PATCH"
+      : "SYSTEM CURRENT";
+  Object.assign(barTopStage.style as Record<string, string>, {
+    position: "absolute",
+    left: "9.5%",
+    width: "24%",
+    top: "27.8%",
+    height: "8.2%",
+    zIndex: "4",
+    display: "flex",
+    alignItems: "center",
+    fontSize: "clamp(7px, 1.85vw, 9.5px)",
+    fontWeight: "900",
+    letterSpacing: "0.06em",
+    color: isError ? "#fca5a5" : "#67e8f9",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    pointerEvents: "none",
+  });
+  barStageWrap.appendChild(barTopStage);
+
+  // Top-Center Telemetry Bay (measured x=35%..62%, y=27.5%..36%)
+  const barTopMetrics = document.createElement("div");
+  barTopMetrics.textContent = isUpdate
+    ? `0% • 0.0 / ${sizeLabel || "-- MB"}`
+    : `100% • v${result.currentVersion}`;
+  Object.assign(barTopMetrics.style as Record<string, string>, {
+    position: "absolute",
+    left: "35%",
+    width: "27%",
+    top: "27.8%",
+    height: "8.2%",
+    zIndex: "4",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    fontSize: "clamp(7px, 1.8vw, 9.5px)",
+    fontWeight: "800",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+    color: "#e2e8f0",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    pointerEvents: "none",
+  });
+  barStageWrap.appendChild(barTopMetrics);
+
+  // Top-Right Speed / Patch Target Bay (measured x=64.5%..91.5%, y=27.5%..36%)
+  const barTopRight = document.createElement("div");
+  barTopRight.textContent = isUpdate
+    ? `TARGET: v${result.latestVersion}`
+    : "VERIFIED";
+  Object.assign(barTopRight.style as Record<string, string>, {
+    position: "absolute",
+    left: "64.5%",
+    width: "27%",
+    top: "27.8%",
+    height: "8.2%",
+    zIndex: "4",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    fontSize: "clamp(7px, 1.8vw, 9.5px)",
+    fontWeight: "800",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+    color: "#fcd34d",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    pointerEvents: "none",
+  });
+  barStageWrap.appendChild(barTopRight);
+
+  // Central Recessed Glass Track (measured x=7.8%..92.2%, y=41.5%..59.5%)
+  const barChannel = document.createElement("div");
+  Object.assign(barChannel.style as Record<string, string>, {
+    position: "absolute",
+    left: "7.8%",
+    width: "84.4%",
+    top: "41.5%",
+    height: "18%",
+    zIndex: "2",
+    borderRadius: "6px",
+    overflow: "hidden",
+    pointerEvents: "none",
+  });
+
+  // Injectable Energy Fill Strip (`rabbit-tv-updater-bar-fill.jpg`)
+  const barFill = document.createElement("div");
+  Object.assign(barFill.style as Record<string, string>, {
+    position: "relative",
+    width: isUpdate || isError ? "0%" : "100%",
+    height: "100%",
+    backgroundImage: `url("${IMG_UPDATER_BAR_FILL}")`,
+    backgroundSize: "100% 100%",
+    backgroundPosition: "left center",
+    transition: reducedMotion ? "none" : "width 180ms cubic-bezier(0.22, 1, 0.36, 1)",
+    boxShadow: "0 0 18px rgba(34, 211, 238, 0.75), inset 0 0 8px rgba(255,255,255,0.35)",
     overflow: "hidden",
   });
 
-  const progressFill = document.createElement("div");
-  Object.assign(progressFill.style, {
-    width: "6%",
-    height: "100%",
-    borderRadius: "999px",
-    background: "linear-gradient(90deg, #06b6d4, #34d399)",
-    transition: "width 180ms ease",
+  const barScanGlint = document.createElement("div");
+  barScanGlint.className = "rabtv-upd-scan-glint";
+  barScanGlint.style.display = "none";
+  barFill.appendChild(barScanGlint);
+  barChannel.appendChild(barFill);
+  barStageWrap.appendChild(barChannel);
+
+  // Moving Punk Rabbit + Plasma Carrot Sprite (`rabbit-tv-updater-bar-rabbit.png`)
+  const barRabbit = document.createElement("img");
+  barRabbit.src = IMG_UPDATER_BAR_RABBIT;
+  barRabbit.alt = "";
+  barRabbit.draggable = false;
+  Object.assign(barRabbit.style as Record<string, string>, {
+    position: "absolute",
+    left: isUpdate || isError ? "9.5%" : "90.5%",
+    top: "50.5%",
+    height: "46%",
+    width: "auto",
+    transform: "translate(-54%, -52%)",
+    zIndex: "5",
+    pointerEvents: "none",
+    transition: reducedMotion ? "none" : "left 180ms cubic-bezier(0.22, 1, 0.36, 1)",
+    filter: "drop-shadow(0 0 10px rgba(251, 146, 60, 0.85))",
+    opacity: isError ? "0.45" : "1",
   });
+  barStageWrap.appendChild(barRabbit);
 
-  progressTrack.appendChild(progressFill);
-  progressBox.appendChild(progressText);
-  progressBox.appendChild(progressTrack);
-  card.appendChild(progressBox);
-
-  // Action Buttons
-  const actionsWrap = document.createElement("div");
-  Object.assign(actionsWrap.style, {
+  // Bottom-Right Mini Status Bay (measured x=76.5%..91.5%, y=66.5%..79%)
+  const barBotStatus = document.createElement("div");
+  barBotStatus.textContent = isError
+    ? "OFFLINE"
+    : result.sha256
+      ? "SHA-256 ✓"
+      : "GITHUB SSL";
+  Object.assign(barBotStatus.style as Record<string, string>, {
+    position: "absolute",
+    left: "76.5%",
+    width: "15%",
+    top: "66.5%",
+    height: "12.5%",
+    zIndex: "4",
     display: "flex",
-    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    fontSize: "clamp(6.5px, 1.7vw, 8.8px)",
+    fontWeight: "900",
+    letterSpacing: "0.05em",
+    color: isError ? "#fca5a5" : "#67e8f9",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    pointerEvents: "none",
+  });
+  barStageWrap.appendChild(barBotStatus);
+  progressSection.appendChild(barStageWrap);
+
+  // Clear Live Readout Line Underneath Bar (always readable on small phones!)
+  const liveTelemetryLine = document.createElement("div");
+  liveTelemetryLine.textContent = isError
+    ? "⚠️ Server offline — check Wi-Fi and tap Retry."
+    : isUpdate
+      ? `Tap Download & Install to patch RABBiT TV to v${result.latestVersion}.`
+      : `All systems green — running latest ${result.channel.toUpperCase()} build.`;
+  Object.assign(liveTelemetryLine.style as Record<string, string>, {
+    textAlign: "center",
+    fontSize: largeButtons ? "12.5px" : "11px",
+    fontWeight: "800",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+    color: isError ? "#fca5a5" : "#7dd3fc",
+    padding: "2px 6px",
+    textShadow: "0 1px 4px rgba(0,0,0,0.95)",
+  });
+  progressSection.appendChild(liveTelemetryLine);
+  card.appendChild(progressSection);
+
+  // Helper to drive the 3-layer progress bar dynamically from 0% to 100%
+  let lastSpeedSampleMs = 0;
+  let lastSpeedSampleBytes = 0;
+  let smoothedSpeedBps = 0;
+
+  const setProgressVisuals = (p: UpdateDownloadProgress) => {
+    const clampedPct = Math.max(0, Math.min(100, Math.round(p.percent)));
+    barFill.style.width = `${clampedPct}%`;
+    // Keep rabbit nicely inside left/right metal caps (9.5% .. 90.5%)
+    const rabbitLeft = 9.5 + (81.0 * clampedPct) / 100;
+    barRabbit.style.left = `${rabbitLeft.toFixed(2)}%`;
+    barRabbit.style.opacity = "1";
+
+    const isActivelyMoving =
+      p.stage === "preparing" ||
+      p.stage === "downloading" ||
+      p.stage === "verifying";
+
+    if (isActivelyMoving) {
+      barFill.classList.add("rabtv-upd-bar-fill-active");
+      barRabbit.classList.add("rabtv-upd-rabbit-active");
+      barScanGlint.style.display = "block";
+    } else {
+      barFill.classList.remove("rabtv-upd-bar-fill-active");
+      barRabbit.classList.remove("rabtv-upd-rabbit-active");
+      barScanGlint.style.display = "none";
+    }
+
+    // Live MB/s speed calculation
+    const nowMs = Date.now();
+    if (p.loadedBytes && p.loadedBytes > 0) {
+      if (lastSpeedSampleMs > 0 && nowMs - lastSpeedSampleMs >= 250) {
+        const dtSec = (nowMs - lastSpeedSampleMs) / 1000;
+        const deltaBytes = Math.max(0, p.loadedBytes - lastSpeedSampleBytes);
+        const instBps = deltaBytes / dtSec;
+        smoothedSpeedBps =
+          smoothedSpeedBps > 0 ? smoothedSpeedBps * 0.65 + instBps * 0.35 : instBps;
+        lastSpeedSampleMs = nowMs;
+        lastSpeedSampleBytes = p.loadedBytes;
+      } else if (lastSpeedSampleMs === 0) {
+        lastSpeedSampleMs = nowMs;
+        lastSpeedSampleBytes = p.loadedBytes;
+      }
+    }
+
+    const totalBytes = p.totalBytes || result.fileSizeBytes || 0;
+    const loadedMb = p.loadedBytes ? formatBytesToMb(p.loadedBytes) : "";
+    const totalMb = totalBytes ? formatBytesToMb(totalBytes) : "";
+    const speedStr =
+      smoothedSpeedBps > 1024 * 1024
+        ? `${(smoothedSpeedBps / (1024 * 1024)).toFixed(1)} MB/s`
+        : smoothedSpeedBps > 1024
+          ? `${Math.round(smoothedSpeedBps / 1024)} KB/s`
+          : "";
+
+    const stageLabels: Record<UpdateDownloadProgress["stage"], string> = {
+      preparing: "CONNECTING...",
+      downloading: "INJECTING PATCH",
+      verifying: "VERIFY SHA-256",
+      permission: "ALLOW INSTALL",
+      installing: "INSTALLING APK",
+      fallback: "CHROME HANDOFF",
+      error: "UPDATE FAILED",
+    };
+    barTopStage.textContent = stageLabels[p.stage] || "UPDATING";
+    barTopMetrics.textContent =
+      loadedMb && totalMb
+        ? `${clampedPct}% • ${loadedMb} / ${totalMb}`
+        : `${clampedPct}%`;
+    barTopRight.textContent =
+      speedStr || (p.stage === "installing" ? "READY!" : `v${result.latestVersion}`);
+
+    if (p.stage === "error") {
+      barFill.style.filter = "hue-rotate(-140deg) saturate(1.8)";
+      barTopStage.style.color = "#fca5a5";
+      barBotStatus.textContent = "FAILED";
+      barBotStatus.style.color = "#fca5a5";
+      liveTelemetryLine.style.color = "#fca5a5";
+      updateServerPlateState("offline");
+    } else if (p.stage === "installing" || p.stage === "permission") {
+      barFill.style.filter = "none";
+      barTopStage.style.color = "#4ade80";
+      barBotStatus.textContent = "LAUNCHED ✓";
+      barBotStatus.style.color = "#4ade80";
+      liveTelemetryLine.style.color = "#6ee7b7";
+    } else if (p.stage === "fallback") {
+      barFill.style.filter = "none";
+      barTopStage.style.color = "#fcd34d";
+      barBotStatus.textContent = "BROWSER ↗";
+      barBotStatus.style.color = "#fcd34d";
+      liveTelemetryLine.style.color = "#fcd34d";
+    } else {
+      barFill.style.filter = "none";
+      barTopStage.style.color = "#67e8f9";
+      barBotStatus.textContent = p.stage === "verifying" ? "CHECKING" : "PATCHING";
+      barBotStatus.style.color = "#67e8f9";
+      liveTelemetryLine.style.color = "#7dd3fc";
+    }
+
+    const extraSpeed = speedStr && p.stage === "downloading" ? ` • ${speedStr}` : "";
+    liveTelemetryLine.textContent = `${p.message}${extraSpeed}`;
+  };
+
+  // ── 5. INTERACTIVE ARMORED ACTION BUTTONS (Download & Changelog) ─
+  // Uses `rabbit-tv-updater-btn-download.png` & `rabbit-tv-updater-btn-changelog.png`
+  const imgButtonsGrid = document.createElement("div");
+  Object.assign(imgButtonsGrid.style as Record<string, string>, {
+    display: "grid",
+    gridTemplateColumns: isUpdate ? "1.18fr 1fr" : "1fr 1fr",
     gap: "8px",
+    alignItems: "center",
+    width: "100%",
   });
 
-  const btnPadding = largeButtons ? "14px 16px" : "11px 14px";
-  const btnFontSize = largeButtons ? "14px" : "12px";
   let primaryBtn: HTMLButtonElement | null = null;
 
-  if (isUpdate && result.downloadUrl) {
-    const dlBtn = document.createElement("button");
-    dlBtn.type = "button";
-    const defaultLabel = `⬇ Update Now to v${result.latestVersion}`;
-    dlBtn.textContent = defaultLabel;
-    Object.assign(dlBtn.style, {
-      width: "100%",
-      padding: btnPadding,
-      borderRadius: "14px",
-      border: "none",
-      background: isBrickwall
-        ? "linear-gradient(90deg, #dc2626, #ea580c)"
-        : colors.gradient,
-      color: "#ffffff",
-      fontSize: btnFontSize,
-      fontWeight: "900",
-      cursor: "pointer",
-      boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
+  // Button 1: Armored Download & Install (or Retry / Re-check) Button
+  const dlBtn = document.createElement("button");
+  dlBtn.type = "button";
+  dlBtn.className = "rabtv-upd-img-btn";
+  Object.assign(dlBtn.style as Record<string, string>, {
+    aspectRatio: "3061 / 1312",
+  });
+
+  const dlImg = document.createElement("img");
+  dlImg.src = IMG_UPDATER_BTN_DOWNLOAD;
+  dlImg.alt = "";
+  dlImg.draggable = false;
+  Object.assign(dlImg.style as Record<string, string>, {
+    width: "100%",
+    height: "100%",
+    objectFit: "contain",
+    display: "block",
+    pointerEvents: "none",
+  });
+  dlBtn.appendChild(dlImg);
+
+  // Exact measured blank bay inside btn-download.png: left 26%, right 20%, top 25%, bottom 25%
+  const dlTextBay = document.createElement("div");
+  Object.assign(dlTextBay.style as Record<string, string>, {
+    position: "absolute",
+    left: "26%",
+    right: "20%",
+    top: "25%",
+    bottom: "25%",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    textAlign: "center",
+    pointerEvents: "none",
+    overflow: "hidden",
+    lineHeight: "1.12",
+  });
+
+  const dlMainText = document.createElement("span");
+  dlMainText.textContent = isError
+    ? "RETRY SERVER"
+    : isUpdate
+      ? "DOWNLOAD & INSTALL"
+      : "CHECK AGAIN";
+  Object.assign(dlMainText.style as Record<string, string>, {
+    fontSize: "clamp(9.5px, 2.75vw, 14px)",
+    fontWeight: "950",
+    color: "#ffffff",
+    letterSpacing: "0.03em",
+    textShadow: "0 1px 6px rgba(0,0,0,0.95)",
+  });
+
+  const dlSubText = document.createElement("span");
+  dlSubText.textContent = isError
+    ? "RECONNECT TO GITHUB"
+    : isUpdate
+      ? `v${result.latestVersion} ${result.channel.toUpperCase()}${sizeLabel ? ` • ${sizeLabel}` : ""}`
+      : `INSTALLED v${result.currentVersion}`;
+  Object.assign(dlSubText.style as Record<string, string>, {
+    fontSize: "clamp(7px, 1.9vw, 9.5px)",
+    fontWeight: "800",
+    color: isError ? "#fca5a5" : "#67e8f9",
+    marginTop: "2px",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    maxWidth: "100%",
+  });
+
+  dlTextBay.appendChild(dlMainText);
+  dlTextBay.appendChild(dlSubText);
+  dlBtn.appendChild(dlTextBay);
+
+  const fallbackFileName =
+    result.channel === "nightly"
+      ? `rabbittv-v${result.latestVersion}-nightly.apk`
+      : `rabbittv-v${result.latestVersion}.apk`;
+
+  dlBtn.onclick = async () => {
+    if (dlBtn.disabled || isDownloading) return;
+
+    if (isError || !isUpdate || !result.downloadUrl) {
+      dlBtn.disabled = true;
+      dlMainText.textContent = "SCANNING...";
+      updateServerPlateState("checking");
+      await checkForAppUpdates(false, { bypassCooldown: true });
+      return;
+    }
+
+    isDownloading = true;
+    dlBtn.disabled = true;
+    lastSpeedSampleMs = 0;
+    lastSpeedSampleBytes = 0;
+    smoothedSpeedBps = 0;
+
+    dlMainText.textContent = "DOWNLOADING...";
+    dlSubText.textContent = `v${result.latestVersion} • DO NOT CLOSE`;
+
+    setProgressVisuals({
+      stage: "preparing",
+      percent: 5,
+      message: `Connecting securely to GitHub (v${result.latestVersion})...`,
     });
 
-    const fallbackFileName =
-      result.channel === "nightly"
-        ? `rabbittv-v${result.latestVersion}-nightly.apk`
-        : `rabbittv-v${result.latestVersion}.apk`;
+    const ok = await downloadAndInstallApk(
+      result.downloadUrl,
+      result.assetName || fallbackFileName,
+      releaseAssetsPage,
+      undefined,
+      {
+        expectedSha256: result.sha256,
+        fileSizeBytes: result.fileSizeBytes,
+        onProgress: (p) => {
+          setProgressVisuals(p);
+          if (p.stage === "downloading") {
+            dlMainText.textContent = `PATCHING ${Math.round(p.percent)}%`;
+          } else if (p.stage === "verifying") {
+            dlMainText.textContent = "VERIFYING...";
+          } else if (p.stage === "installing") {
+            dlMainText.textContent = "INSTALLING...";
+          } else if (p.stage === "permission") {
+            dlMainText.textContent = "ALLOW INSTALL";
+          }
+        },
+      }
+    );
 
-    dlBtn.onclick = async () => {
-      if (dlBtn.disabled) return;
-      dlBtn.disabled = true;
-      dlBtn.style.opacity = "0.75";
-      progressBox.style.display = "block";
-      progressFill.style.width = "8%";
-      progressText.style.color = "#7dd3fc";
-      progressText.textContent = `⏳ Starting secure GitHub download (v${result.latestVersion})...`;
-      dlBtn.textContent = `⏳ Updating to v${result.latestVersion}...`;
+    isDownloading = false;
+    if (ok && !isBrickwall) {
+      window.setTimeout(() => cleanupModal(), 1800);
+    } else {
+      dlBtn.disabled = false;
+      dlMainText.textContent = "DOWNLOAD & INSTALL";
+      dlSubText.textContent = `v${result.latestVersion} ${result.channel.toUpperCase()}${sizeLabel ? ` • ${sizeLabel}` : ""}`;
+    }
+  };
+  imgButtonsGrid.appendChild(dlBtn);
+  primaryBtn = dlBtn;
 
-      progressFill.style.background = "linear-gradient(90deg, #06b6d4, #34d399)";
-      const ok = await downloadAndInstallApk(
-        result.downloadUrl,
-        result.assetName || fallbackFileName,
-        releaseAssetsPage,
-        undefined,
-        {
-          expectedSha256: result.sha256,
-          fileSizeBytes: result.fileSizeBytes,
-          onProgress: (p) => {
-            progressFill.style.width = `${Math.max(6, Math.min(100, p.percent))}%`;
-            progressText.textContent = p.message;
-            if (p.stage === "error") {
-              progressText.style.color = "#fca5a5";
-              progressFill.style.background = "#ef4444";
-            } else if (p.stage === "fallback") {
-              progressText.style.color = "#fcd34d";
-              progressFill.style.background = "linear-gradient(90deg, #f59e0b, #ea580c)";
-            } else if (p.stage === "installing" || p.stage === "permission") {
-              progressText.style.color = "#6ee7b7";
-              progressFill.style.background = "linear-gradient(90deg, #06b6d4, #34d399)";
-            } else {
-              progressText.style.color = "#7dd3fc";
-              progressFill.style.background = "linear-gradient(90deg, #06b6d4, #34d399)";
-            }
-          },
-        }
-      );
+  // Button 2: Armored View Changelog Button (`rabbit-tv-updater-btn-changelog.png`)
+  const clBtn = document.createElement("button");
+  clBtn.type = "button";
+  clBtn.className = "rabtv-upd-img-btn";
+  Object.assign(clBtn.style as Record<string, string>, {
+    aspectRatio: "3061 / 1312",
+  });
 
-      if (ok && !isBrickwall) {
-        // Keep progress visible briefly so user sees "Opening Android Installer..."
-        window.setTimeout(() => cleanupModal(), 1600);
-      } else {
-        dlBtn.disabled = false;
-        dlBtn.style.opacity = "1";
-        dlBtn.textContent = defaultLabel;
+  const clImg = document.createElement("img");
+  clImg.src = IMG_UPDATER_BTN_CHANGELOG;
+  clImg.alt = "";
+  clImg.draggable = false;
+  Object.assign(clImg.style as Record<string, string>, {
+    width: "100%",
+    height: "100%",
+    objectFit: "contain",
+    display: "block",
+    pointerEvents: "none",
+  });
+  clBtn.appendChild(clImg);
+
+  // Exact measured blank bay inside btn-changelog.png: left 29%, right 13%, top 26%, bottom 26%
+  const clTextBay = document.createElement("div");
+  Object.assign(clTextBay.style as Record<string, string>, {
+    position: "absolute",
+    left: "29%",
+    right: "13%",
+    top: "26%",
+    bottom: "26%",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    textAlign: "center",
+    pointerEvents: "none",
+    overflow: "hidden",
+    lineHeight: "1.12",
+  });
+
+  const clMainText = document.createElement("span");
+  clMainText.textContent = "VIEW CHANGELOG";
+  Object.assign(clMainText.style as Record<string, string>, {
+    fontSize: "clamp(9px, 2.5vw, 13px)",
+    fontWeight: "950",
+    color: "#ffffff",
+    letterSpacing: "0.03em",
+    textShadow: "0 1px 6px rgba(0,0,0,0.95)",
+  });
+
+  const clSubText = document.createElement("span");
+  clSubText.textContent = "BUILD NOTES & FIXES";
+  Object.assign(clSubText.style as Record<string, string>, {
+    fontSize: "clamp(6.8px, 1.8vw, 9px)",
+    fontWeight: "800",
+    color: "#c4b5fd",
+    marginTop: "2px",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    maxWidth: "100%",
+  });
+
+  clTextBay.appendChild(clMainText);
+  clTextBay.appendChild(clSubText);
+  clBtn.appendChild(clTextBay);
+
+  clBtn.onclick = () => {
+    changelogOpen = !changelogOpen;
+    changelogDrawer.style.display = changelogOpen ? "block" : "none";
+    clMainText.textContent = changelogOpen ? "HIDE CHANGELOG" : "VIEW CHANGELOG";
+    if (changelogOpen) {
+      changelogDrawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  };
+  imgButtonsGrid.appendChild(clBtn);
+  card.appendChild(imgButtonsGrid);
+
+  // ── 6. COMPACT UTILITY FOOTER ROW (GitHub Releases / Copy APK / Skip or Snooze) ─
+  const utilityRow = document.createElement("div");
+  Object.assign(utilityRow.style as Record<string, string>, {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "6px",
+    width: "100%",
+  });
+
+  const makeUtilityBtn = (
+    label: string,
+    opts?: { border?: string; color?: string; bg?: string }
+  ) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "rabtv-upd-subtle-btn";
+    b.textContent = label;
+    Object.assign(b.style as Record<string, string>, {
+      flex: "1 1 0%",
+      minWidth: "110px",
+      padding: largeButtons ? "10px 10px" : "8px 10px",
+      borderRadius: "11px",
+      border: `1px solid ${opts?.border || "rgba(255,255,255,0.16)"}`,
+      background: opts?.bg || "rgba(10, 14, 24, 0.85)",
+      color: opts?.color || "#cbd5e1",
+      fontSize: largeButtons ? "12px" : "10.5px",
+      fontWeight: "800",
+      cursor: "pointer",
+      whiteSpace: "nowrap",
+    });
+    return b;
+  };
+
+  const releasesBtn = makeUtilityBtn("🌐 GitHub Releases");
+  releasesBtn.onclick = () => {
+    void openReleaseAssetsInChrome(releaseAssetsPage);
+  };
+  utilityRow.appendChild(releasesBtn);
+
+  if (result.downloadUrl) {
+    const copyBtn = makeUtilityBtn("📋 Copy APK Link");
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(result.downloadUrl);
+        copyBtn.textContent = "✓ Link Copied!";
+        copyBtn.style.color = "#4ade80";
+        copyBtn.style.borderColor = "rgba(74, 222, 128, 0.5)";
+      } catch {
+        copyBtn.textContent = "Link Ready";
       }
     };
-    actionsWrap.appendChild(dlBtn);
-    primaryBtn = dlBtn;
+    utilityRow.appendChild(copyBtn);
   }
 
-  // Secondary Row
   const canSkip = isUpdate && !isBrickwall && !isWarningNag;
   const canSnooze20 = isUpdate && isWarningNag;
 
-  const secondaryRow = document.createElement("div");
-  Object.assign(secondaryRow.style, {
-    display: "grid",
-    gridTemplateColumns: canSkip || canSnooze20 ? "1fr 1fr" : "1fr",
-    gap: "8px",
-  });
-
-  if (isUpdate || isError) {
-    const assetsBtn = document.createElement("button");
-    assetsBtn.type = "button";
-    assetsBtn.textContent = "🌐 Open GitHub Releases";
-    Object.assign(assetsBtn.style, {
-      padding: btnPadding,
-      borderRadius: "14px",
-      border: "1px solid rgba(255,255,255,0.16)",
-      background: "rgba(255,255,255,0.08)",
-      color: "#f1f5f9",
-      fontSize: btnFontSize,
-      fontWeight: "800",
-      cursor: "pointer",
-    });
-    assetsBtn.onclick = () => {
-      void openReleaseAssetsInChrome(releaseAssetsPage);
-    };
-    secondaryRow.appendChild(assetsBtn);
-    if (!primaryBtn) primaryBtn = assetsBtn;
-  }
-
   if (canSnooze20) {
-    const snoozeBtn = document.createElement("button");
-    snoozeBtn.type = "button";
-    snoozeBtn.textContent = "⏰ Remind in 20m";
-    Object.assign(snoozeBtn.style, {
-      padding: btnPadding,
-      borderRadius: "14px",
-      border: "1px solid rgba(251, 191, 36, 0.35)",
-      background: "rgba(0,0,0,0.60)",
+    const snoozeBtn = makeUtilityBtn("⏰ Remind 20m", {
+      border: "rgba(251, 191, 36, 0.45)",
       color: "#fcd34d",
-      fontSize: btnFontSize,
-      fontWeight: "800",
-      cursor: "pointer",
+      bg: "rgba(45, 25, 6, 0.78)",
     });
     snoozeBtn.onclick = () => {
       safeUpdaterStorageSet(LAST_NAG_STORAGE_KEY, String(Date.now()));
       cleanupModal();
     };
-    secondaryRow.appendChild(snoozeBtn);
+    utilityRow.appendChild(snoozeBtn);
   } else if (canSkip) {
-    const skipBtn = document.createElement("button");
-    skipBtn.type = "button";
-    skipBtn.textContent = "Skip Version";
-    Object.assign(skipBtn.style, {
-      padding: btnPadding,
-      borderRadius: "14px",
-      border: "1px solid rgba(255,255,255,0.14)",
-      background: "rgba(0,0,0,0.55)",
-      color: "#cbd5e1",
-      fontSize: btnFontSize,
-      fontWeight: "700",
-      cursor: "pointer",
-    });
+    const skipBtn = makeUtilityBtn("Skip Version");
     skipBtn.onclick = () => {
       safeUpdaterStorageSet(SKIPPED_VERSION_KEY, result.latestVersion);
       cleanupModal();
     };
-    secondaryRow.appendChild(skipBtn);
-  }
-
-  if (secondaryRow.childElementCount > 0) {
-    actionsWrap.appendChild(secondaryRow);
-  }
-
-  if (result.downloadUrl) {
-    const copyBtn = document.createElement("button");
-    copyBtn.type = "button";
-    copyBtn.textContent = "📋 Copy Direct APK Link";
-    Object.assign(copyBtn.style, {
-      width: "100%",
-      padding: btnPadding,
-      borderRadius: "14px",
-      border: "1px solid rgba(255,255,255,0.12)",
-      background: "rgba(255,255,255,0.04)",
-      color: "#cbd5e1",
-      fontSize: btnFontSize,
-      fontWeight: "700",
-      cursor: "pointer",
+    utilityRow.appendChild(skipBtn);
+  } else if (!isBrickwall && !isUpdate) {
+    const doneBtn = makeUtilityBtn("✓ Close", {
+      border: "rgba(56, 189, 248, 0.5)",
+      color: "#7dd3fc",
     });
-    copyBtn.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(result.downloadUrl);
-        copyBtn.textContent = "✓ Official APK Link Copied!";
-        copyBtn.style.color = "#34d399";
-      } catch {
-        copyBtn.textContent = result.downloadUrl;
-      }
-    };
-    actionsWrap.appendChild(copyBtn);
+    doneBtn.onclick = cleanupModal;
+    utilityRow.appendChild(doneBtn);
   }
 
-  if (!isBrickwall && !isUpdate) {
-    const okBtn = document.createElement("button");
-    okBtn.type = "button";
-    okBtn.textContent = "✓ Got It";
-    Object.assign(okBtn.style, {
-      width: "100%",
-      padding: btnPadding,
-      borderRadius: "14px",
-      border: "none",
-      background: colors.gradient,
-      color: "#ffffff",
-      fontSize: btnFontSize,
-      fontWeight: "900",
-      cursor: "pointer",
-    });
-    okBtn.onclick = cleanupModal;
-    actionsWrap.appendChild(okBtn);
-    primaryBtn = okBtn;
-  }
-
-  card.appendChild(actionsWrap);
+  card.appendChild(utilityRow);
   overlay.appendChild(card);
 
+  // ── Keyboard / TV Remote D-Pad Focus Navigation ──────────────────────────
   const handleKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape" || e.key === "BrowserBack") {
       e.preventDefault();
@@ -1929,7 +2731,13 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
       return;
     }
 
-    if (e.key === "Tab" || e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (
+      e.key === "Tab" ||
+      e.key === "ArrowDown" ||
+      e.key === "ArrowUp" ||
+      e.key === "ArrowLeft" ||
+      e.key === "ArrowRight"
+    ) {
       const focusables = Array.from(
         card.querySelectorAll<HTMLButtonElement>("button:not([disabled])")
       );
@@ -1937,7 +2745,10 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
       e.preventDefault();
       e.stopPropagation();
       const idx = focusables.indexOf(document.activeElement as HTMLButtonElement);
-      const goPrev = e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey);
+      const goPrev =
+        e.key === "ArrowUp" ||
+        e.key === "ArrowLeft" ||
+        (e.key === "Tab" && e.shiftKey);
       const nextIdx =
         idx === -1
           ? 0
@@ -1955,6 +2766,8 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   }
 
   window.addEventListener("keydown", handleKeyDown, true);
+  window.addEventListener("online", onNetworkChange);
+  window.addEventListener("offline", onNetworkChange);
   document.body.appendChild(overlay);
 
   // Hard Brickwall: mark all background children `inert` & guard DOM against tampering
