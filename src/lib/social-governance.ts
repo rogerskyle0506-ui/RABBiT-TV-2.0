@@ -187,9 +187,11 @@ export function getCurrentActorIdentifiers(): {
     ? `web_${webUser.toLowerCase().replace(/[^a-z0-9._-]/g, "")}`
     : `usr_${deviceId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 28)}`;
 
+  const durableAcctId = localStorage.getItem("rabtv_account_id_v1") || "";
   const keys = Array.from(
     new Set(
       [
+        normalizeGovernanceKey(durableAcctId),
         normalizeGovernanceKey(webUser),
         normalizeGovernanceKey(profileName),
         normalizeGovernanceKey(cleanUserId),
@@ -344,14 +346,14 @@ export async function syncMySocialGovernance(
   force = false
 ): Promise<SocialGovernanceDoc> {
   if (!isGistConfigured()) return getCachedSocialGovernance();
-  if (!force && cachedGovDoc && Date.now() - cachedGovFetchedAt < 18_000) {
+  if (!force && cachedGovDoc && Date.now() - cachedGovFetchedAt < 90_000) {
     return cachedGovDoc;
   }
 
   const raw = await readGistJsonFile<any>(SOCIAL_GOVERNANCE_FILE, null, {
     bucket: "community",
     force,
-    maxAgeMs: force ? 0 : 18_000,
+    maxAgeMs: force ? 0 : 90_000,
   });
 
   const doc = raw ? normalizeGovernanceDoc(raw) : makeEmptyGovernanceDoc();
