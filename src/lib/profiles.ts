@@ -252,29 +252,106 @@ function broadcastProfileChange(): void {
   window.dispatchEvent(new Event("rabtv_live_catalog_updated"));
 }
 
+export const PRIMARY_PROFILE_ID = "prof-primary";
+
 /**
- * Ensures at least the primary profile exists, seeded from the user's current
- * live RABBiT TV profile & watch data so upgrading is 100% seamless.
+ * Deduplicates household profiles sharing the same normalized name (e.g. if older
+ * builds created multiple `prof-<timestamp>` IDs for "Rabbit" across reinstalls).
+ * Keeps the active/most-recently-updated profile, merges non-overlapping `data` &
+ * `prefs`, and records tombstones for dropped duplicate IDs so Cloud Sync removes
+ * them cleanly across every device.
+ */
+export function deduplicateHouseholdProfiles(
+  profiles: HouseholdProfile[],
+  activeIdHint?: string | null
+): { deduped: HouseholdProfile[]; removedIds: string[] } {
+  if (profiles.length <= 1) return { deduped: profiles, removedIds: [] };
+
+  const activeId =
+    activeIdHint ??
+    (typeof window !== "undefined" ? localStorage.getItem(ACTIVE_PROFILE_ID_KEY) : null);
+  const byName = new Map<string, HouseholdProfile>();
+  const removedIds: string[] = [];
+
+  const rankProfile = (p: HouseholdProfile): number => {
+    let score = 0;
+    if (activeId && p.id === activeId) score += 10_000_000_000;
+    if (p.id === PRIMARY_PROFILE_ID) score += 5_000_000_000;
+    score += Number(p.updatedAt || p.lastUsedAt || p.createdAt || 0) / 1000;
+    return score;
+  };
+
+  for (const p of profiles) {
+    const key = sanitizeProfileName(p.name).toLowerCase();
+    if (!key) continue;
+    const prev = byName.get(key);
+    if (!prev) {
+      byName.set(key, p);
+      continue;
+    }
+    const keepIncoming = rankProfile(p) > rankProfile(prev);
+    const winner = keepIncoming ? p : prev;
+    const loser = keepIncoming ? prev : p;
+    removedIds.push(loser.id);
+
+    byName.set(key, {
+      ...loser,
+      ...winner,
+      id: winner.id,
+      data: { ...(loser.data || {}), ...(winner.data || {}) },
+      prefs: { ...(loser.prefs || {}), ...(winner.prefs || {}) },
+      createdAt: Math.min(winner.createdAt || Date.now(), loser.createdAt || Date.now()),
+      updatedAt: Math.max(
+        winner.updatedAt || winner.lastUsedAt || 0,
+        loser.updatedAt || loser.lastUsedAt || 0,
+        Date.now()
+      ),
+    });
+  }
+
+  return {
+    deduped: Array.from(byName.values()).slice(0, MAX_PROFILES),
+    removedIds,
+  };
+}
+
+/**
+ * Ensures at least the primary profile exists with a deterministic `prof-primary`
+ * ID (preventing cross-device duplicate stacking), automatically deduplicates any
+ * legacy duplicate profiles, and ensures `ACTIVE_PROFILE_ID_KEY` points to a valid
+ * profile.
  */
 export function ensurePrimaryProfileInitialized(): HouseholdProfile[] {
   if (typeof window === "undefined") return [];
-  const existing = getHouseholdProfilesRaw();
-  if (existing.length > 0) {
-    const activeId = localStorage.getItem(ACTIVE_PROFILE_ID_KEY);
-    if (!activeId || !existing.some((p) => p.id === activeId)) {
-      localStorage.setItem(ACTIVE_PROFILE_ID_KEY, existing[0].id);
+  const rawExisting = getHouseholdProfilesRaw();
+  if (rawExisting.length > 0) {
+    const savedActiveId = localStorage.getItem(ACTIVE_PROFILE_ID_KEY);
+    const { deduped, removedIds } = deduplicateHouseholdProfiles(rawExisting, savedActiveId);
+    if (removedIds.length > 0) {
+      for (const remId of removedIds) {
+        recordDeletedProfileTombstone(remId);
+      }
+      persistProfiles(deduped);
     }
-    return existing;
+    const validActive =
+      savedActiveId && deduped.some((p) => p.id === savedActiveId)
+        ? savedActiveId
+        : deduped[0].id;
+    if (savedActiveId !== validActive) {
+      localStorage.setItem(ACTIVE_PROFILE_ID_KEY, validActive);
+    }
+    return deduped;
   }
 
+  const isAdmin = localStorage.getItem("rabtv_is_admin") === "true";
   const currentName =
     sanitizeProfileName(localStorage.getItem("rabtv_profile_name") || "") ||
-    "Main Profile";
+    (isAdmin ? "Rabbit" : "Main Profile");
   const isKids = getKidsModeLocked();
   const now = Date.now();
 
   const primary: HouseholdProfile = {
-    id: `prof-${now}`,
+    id: PRIMARY_PROFILE_ID,
     name: currentName,
     mascot: sanitizeMascot(getActiveMascotBadge()),
     theme: sanitizeTheme(getSavedTheme()),
@@ -290,6 +367,38 @@ export function ensurePrimaryProfileInitialized(): HouseholdProfile[] {
   persistProfiles([primary]);
   localStorage.setItem(ACTIVE_PROFILE_ID_KEY, primary.id);
   return [primary];
+}
+
+/**
+ * Re-applies the active household profile's canonical name, mascot, theme, age,
+ * and Kids Lock back to live localStorage so the header can NEVER stay stuck on
+ * a stale drifted display name (e.g. "Bugz" showing while "Rabbit" is active).
+ */
+export function reconcileActiveProfileToLocalStorage(): HouseholdProfile | null {
+  if (typeof window === "undefined") return null;
+  const active = getActiveProfile();
+  if (!active) return null;
+
+  const curName = localStorage.getItem("rabtv_profile_name") || "";
+  const curMascot = getActiveMascotBadge();
+  const curTheme = getSavedTheme();
+  const needsSync =
+    curName !== active.name ||
+    curMascot !== active.mascot ||
+    curTheme !== active.theme;
+
+  localStorage.setItem("rabtv_profile_name", active.name);
+  localStorage.setItem(ACTIVE_PROFILE_ID_KEY, active.id);
+  if (needsSync) {
+    saveSettingsBatch(() => {
+      saveTheme(active.theme);
+      setActiveMascotBadge(active.mascot);
+      saveUserAge(active.age);
+      setKidsModeLocked(active.isKids);
+    });
+    broadcastProfileChange();
+  }
+  return active;
 }
 
 function getHouseholdProfilesRaw(): HouseholdProfile[] {
@@ -352,13 +461,29 @@ export function snapshotActiveProfile(): HouseholdProfile[] {
   const liveName =
     sanitizeProfileName(localStorage.getItem("rabtv_profile_name") || "") ||
     undefined;
+  const isAdminDevice = localStorage.getItem("rabtv_is_admin") === "true";
 
   const now = Date.now();
   const updated = profiles.map((p) =>
     p.id === activeId
       ? {
           ...p,
-          name: liveName || p.name,
+          // Keep the profile's own name if liveName matches a DIFFERENT household profile
+          // (prevents cross-account name leaks like Bugz overwriting Rabbit!)
+          name:
+            liveName &&
+            !(
+              profiles.some(
+                (other) =>
+                  other.id !== p.id &&
+                  other.name.toLowerCase() === liveName.toLowerCase()
+              ) ||
+              (isAdminDevice &&
+                p.name.toLowerCase() === "rabbit" &&
+                liveName.toLowerCase() !== "rabbit")
+            )
+              ? liveName
+              : p.name,
           mascot: sanitizeMascot(getActiveMascotBadge()),
           theme: sanitizeTheme(getSavedTheme()),
           age: sanitizeAge(getSavedUserAge(), getKidsModeLocked()),
@@ -427,6 +552,10 @@ export function createHouseholdProfile(input: {
 
 export function switchHouseholdProfile(profileId: string): boolean {
   if (typeof window === "undefined") return false;
+  const currentActiveId = localStorage.getItem(ACTIVE_PROFILE_ID_KEY);
+  if (currentActiveId && currentActiveId === profileId) {
+    return Boolean(reconcileActiveProfileToLocalStorage());
+  }
   const profiles = snapshotActiveProfile();
   const target = profiles.find((p) => p.id === profileId);
   if (!target) return false;
