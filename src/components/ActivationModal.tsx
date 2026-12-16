@@ -838,13 +838,59 @@ async function verifyAndClaimHardenedTrialInternal(
  * Verifies and atomically consumes a single-use unlock key from `keys.json` on Gist.
  * Requires PATCH confirmation so keys cannot be reused by dropping connection mid-flight.
  */
+function detectApkDeviceBrandModel(): string {
+  if (typeof navigator === "undefined") return "Android Device";
+  const ua = navigator.userAgent || "";
+  const androidModel = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/|\))/i);
+  if (androidModel && androidModel[1]) {
+    const cleaned = androidModel[1].replace(/\bwv\b/gi, "").trim();
+    if (cleaned && cleaned.toLowerCase() !== "k") {
+      return `Android ${cleaned.slice(0, 32)}`;
+    }
+  }
+  return /Android/i.test(ua) ? "Android Device" : navigator.platform || "Device";
+}
+
+function detectApkTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
+async function getApkNetworkIpHash(): Promise<string> {
+  try {
+    const res = await fetchWithTimeout(
+      "https://api.ipify.org?format=json",
+      { method: "GET", cache: "no-store" },
+      2400
+    );
+    if (res.ok) {
+      const json = await res.json().catch(() => null);
+      const ip = typeof json?.ip === "string" ? json.ip.trim() : "";
+      if (ip) {
+        return (await sha256Hex(`net-ip-v1:${ip}`)).slice(0, 24);
+      }
+    }
+  } catch {
+    // non-fatal fallback
+  }
+  return "";
+}
+
 async function verifyUnlockCodeWithGitHub(
   name: string,
   age: number,
   securityKey: string,
   deviceId: string,
   hwFingerprint: string
-): Promise<{ valid: boolean; errorMsg?: string }> {
+): Promise<{
+  valid: boolean;
+  errorMsg?: string;
+  requireAdminChat?: boolean;
+  mismatchSummary?: string;
+}> {
   const cleanKey = sanitizeText(securityKey, 32);
   if (!cleanKey) {
     return { valid: false, errorMsg: "⚠️ Please enter an unlock code." };
@@ -877,30 +923,96 @@ async function verifyUnlockCodeWithGitHub(
 
     const matchedIndex = keysList.findIndex((item: any) => {
       if (typeof item === "object" && item !== null) {
-        return safeEqual(String(item.key).trim(), cleanKey) && item.active === true;
+        return safeEqual(String(item.key).trim(), cleanKey);
       }
       return safeEqual(String(item).trim(), cleanKey);
     });
 
     if (matchedIndex === -1) {
-      const alreadyUsed = keysList.some(
-        (item: any) =>
-          typeof item === "object" &&
-          item !== null &&
-          safeEqual(String(item.key).trim(), cleanKey) &&
-          item.active === false
-      );
-      if (alreadyUsed) {
-        return {
-          valid: false,
-          errorMsg:
-            "⚠️ This unlock key has already been redeemed and cannot be reused.",
-        };
-      }
       return {
         valid: false,
         errorMsg: "⚠️ Invalid Passcode for this name and age.",
       };
+    }
+
+    const foundEntry = keysList[matchedIndex];
+    if (typeof foundEntry === "object" && foundEntry !== null) {
+      const isAdminRevoked =
+        foundEntry.revoked === true ||
+        (foundEntry.active === false &&
+          !foundEntry.apkClaimed &&
+          !foundEntry.webClaimed &&
+          !foundEntry.usedBy &&
+          !foundEntry.claimedAt &&
+          !foundEntry.deviceId);
+      if (isAdminRevoked) {
+        return {
+          valid: false,
+          errorMsg: "⚠️ This unlock key has been revoked by an administrator.",
+        };
+      }
+
+      const apkAlreadyClaimed = Boolean(
+        foundEntry.apkClaimed ||
+          (foundEntry.active === false &&
+            (foundEntry.usedBy || foundEntry.claimedAt || foundEntry.deviceId))
+      );
+      if (apkAlreadyClaimed) {
+        // Smart Reinstall Verification:
+        // 1) Exact deviceId or hardware fingerprint match -> instant re-activation
+        // 2) Otherwise compare 4 signals (Fingerprint, Phone Brand/Model, Wi-Fi IP Hash, Timezone).
+        //    If <= 1 detail changed (e.g. phone formatted -> fingerprint reset, same brand + Wi-Fi + timezone) -> auto-approve!
+        //    If >= 2 details changed -> open Admin Live Chat for manual identity verification!
+        const sameApkDevice =
+          (foundEntry.apkDeviceId && safeEqual(String(foundEntry.apkDeviceId), deviceId)) ||
+          (foundEntry.deviceId && safeEqual(String(foundEntry.deviceId), deviceId)) ||
+          (foundEntry.apkHwFingerprint &&
+            hwFingerprint &&
+            safeEqual(String(foundEntry.apkHwFingerprint), hwFingerprint)) ||
+          (foundEntry.hwFingerprint &&
+            hwFingerprint &&
+            safeEqual(String(foundEntry.hwFingerprint), hwFingerprint));
+
+        if (!sameApkDevice) {
+          const curBrand = detectApkDeviceBrandModel();
+          const curTz = detectApkTimezone();
+          const curIpHash = await getApkNetworkIpHash();
+
+          const mismatches: string[] = ["Device Fingerprint"];
+          let comparable = 1;
+
+          if (foundEntry.apkDeviceBrand) {
+            comparable++;
+            if (String(foundEntry.apkDeviceBrand).toLowerCase() !== curBrand.toLowerCase()) {
+              mismatches.push("Device Brand/Model");
+            }
+          }
+          if (foundEntry.apkNetworkIpHash && curIpHash) {
+            comparable++;
+            if (!safeEqual(String(foundEntry.apkNetworkIpHash), curIpHash)) {
+              mismatches.push("Wi-Fi / IP Network");
+            }
+          }
+          if (foundEntry.apkTimezone && curTz) {
+            comparable++;
+            if (String(foundEntry.apkTimezone) !== curTz) {
+              mismatches.push("Location / Timezone");
+            }
+          }
+
+          const allowSmartReinstall = comparable >= 3 && mismatches.length <= 1;
+          if (!allowSmartReinstall) {
+            const summary = mismatches.join(" + ");
+            return {
+              valid: false,
+              requireAdminChat: true,
+              mismatchSummary: summary,
+              errorMsg:
+                `🛡️ Reinstall verification required (${summary} changed from the bound Android device). Please message Rabbit in the Live Chat below so Rabbit can confirm who you are and unlock this device.`,
+            };
+          }
+        }
+      }
     }
 
     const matchedItem = keysList[matchedIndex];
@@ -942,23 +1054,56 @@ async function verifyUnlockCodeWithGitHub(
       }
     }
 
-    // Consume key atomically & bind device fingerprint
+    // Consume the 1 APK slot atomically & save full reinstall signals + GitHub-server-confirmed timestamp!
+    const claimIso = new Date(bundle.serverTimeMs).toISOString();
+    const apkDeviceBrand = detectApkDeviceBrandModel();
+    const apkTimezone = detectApkTimezone();
+    const apkNetworkIpHash = await getApkNetworkIpHash();
     if (typeof matchedItem === "object" && matchedItem !== null) {
       keysList[matchedIndex] = {
         ...matchedItem,
         active: false,
+        revoked: false,
+        apkClaimed: true,
+        apkUsedBy: `${name} (Age: ${age})`,
+        apkDeviceId: deviceId,
+        apkHwFingerprint: hwFingerprint,
+        apkDeviceBrand,
+        apkTimezone: apkTimezone || matchedItem.apkTimezone,
+        apkNetworkIpHash: apkNetworkIpHash || matchedItem.apkNetworkIpHash,
+        apkClaimedAt: matchedItem.apkClaimedAt || claimIso,
+        apkLastLoginAt: claimIso,
+        lastLoginAt: claimIso,
+        lastLoginServerConfirmed: true,
+        lastLoginPlatform: `Android APK (${apkDeviceBrand})`,
         usedBy: `${name} (Age: ${age})`,
         deviceId,
         hwFingerprint,
-        claimedAt: new Date(bundle.serverTimeMs).toISOString(),
+        claimedAt: matchedItem.claimedAt || claimIso,
       };
     } else {
-      keysList.splice(matchedIndex, 1);
+      keysList[matchedIndex] = {
+        key: cleanKey,
+        active: false,
+        revoked: false,
+        apkClaimed: true,
+        apkUsedBy: `${name} (Age: ${age})`,
+        apkDeviceId: deviceId,
+        apkHwFingerprint: hwFingerprint,
+        apkClaimedAt: claimIso,
+        apkLastLoginAt: claimIso,
+        lastLoginAt: claimIso,
+        lastLoginPlatform: "Android APK",
+        usedBy: `${name} (Age: ${age})`,
+        deviceId,
+        hwFingerprint,
+        claimedAt: claimIso,
+      };
     }
 
     const patchOk = await patchGistFiles({
       "keys.json": {
-        content: JSON.stringify(keysList, null, 2),
+        content: JSON.stringify(keysList),
       },
     });
 
@@ -2915,6 +3060,19 @@ export function ActivationModal({
           {
             durableAccountId: `acct_key_${keyAcctHash}`,
           }
+        );
+        return;
+      }
+
+      if (verification.requireAdminChat) {
+        setPasscodeError(true);
+        setPasscodeErrorMsg(
+          verification.errorMsg ||
+            "🛡️ Multiple device details changed — please verify with Rabbit in Live Chat below."
+        );
+        setShowRequestAdminBox(true);
+        setRequestNote(
+          `[VERIFY APK REINSTALL] Hi Rabbit, I'm ${cleanName} (Age ${parsedAge}) reinstalling on my device (${verification.mismatchSummary || "device details"} changed). Please verify me!`
         );
         return;
       }
