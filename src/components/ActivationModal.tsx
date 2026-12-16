@@ -937,14 +937,7 @@ async function verifyUnlockCodeWithGitHub(
 
     const foundEntry = keysList[matchedIndex];
     if (typeof foundEntry === "object" && foundEntry !== null) {
-      const isAdminRevoked =
-        foundEntry.revoked === true ||
-        (foundEntry.active === false &&
-          !foundEntry.apkClaimed &&
-          !foundEntry.webClaimed &&
-          !foundEntry.usedBy &&
-          !foundEntry.claimedAt &&
-          !foundEntry.deviceId);
+      const isAdminRevoked = foundEntry.revoked === true;
       if (isAdminRevoked) {
         return {
           valid: false,
@@ -953,9 +946,7 @@ async function verifyUnlockCodeWithGitHub(
       }
 
       const apkAlreadyClaimed = Boolean(
-        foundEntry.apkClaimed ||
-          (foundEntry.active === false &&
-            (foundEntry.usedBy || foundEntry.claimedAt || foundEntry.deviceId))
+        foundEntry.apkClaimed || (!isAdminRevoked && foundEntry.active === false)
       );
       if (apkAlreadyClaimed) {
         // Smart Reinstall Verification:
