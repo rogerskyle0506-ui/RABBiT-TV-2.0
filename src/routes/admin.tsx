@@ -613,6 +613,24 @@ const MOTD_QUICK_PRESETS = [
   "New RABBiT TV APK update available — check Sidebar → Check for Updates!",
 ];
 
+function getAdminKeySlotState(k: {
+  active?: boolean;
+  revoked?: boolean;
+  webClaimed?: boolean;
+  apkClaimed?: boolean;
+}) {
+  const revoked = k?.revoked === true;
+  const webClaimed = k?.webClaimed === true;
+  const apkClaimed = Boolean(k?.apkClaimed === true || (!revoked && k?.active === false));
+  return {
+    revoked,
+    webClaimed,
+    apkClaimed,
+    anyClaimed: webClaimed || apkClaimed,
+    bothClaimed: webClaimed && apkClaimed,
+  };
+}
+
 function formatDateTime(ts: number | null | undefined): string {
   if (!ts) return "—";
   try {
@@ -939,10 +957,10 @@ function AdminCommandCenterPage() {
     }
   }, [routeSearch.view]);
 
-  const loadSnapshot = useCallback(async () => {
+  const loadSnapshot = useCallback(async (force = false) => {
     setLoading(true);
     try {
-      const res = await fetchFullAdminSnapshot();
+      const res = await fetchFullAdminSnapshot(force);
       setSnapshot(res.snapshot);
       setBrandingDraft(res.snapshot.branding);
       if (!res.ok && res.error) {
@@ -1466,11 +1484,11 @@ function AdminCommandCenterPage() {
         },
       });
       if (res.ok) {
+        setSnapshot((s) => ({ ...s, keys: nextKeys }));
         setLastGeneratedKey(generatedKey);
         setKeygenName("");
         setKeygenAge("");
         showToast(true, `✅ Key [${generatedKey}] generated & pushed!`);
-        await loadSnapshot();
       } else {
         showToast(false, res.error || "Keygen commit failed.");
       }
@@ -1483,23 +1501,33 @@ function AdminCommandCenterPage() {
     setBusy(true);
     try {
       const targetObj = snapshot.keys.find((k) => k.key === targetKey);
-      const nextKeys = snapshot.keys.map((k) =>
-        k.key === targetKey ? { ...k, active: !k.active } : k
-      );
+      const targetSlot = getAdminKeySlotState(targetObj || {});
+      const nextRevoked = !targetSlot.revoked;
+      const nextKeys = snapshot.keys.map((k) => {
+        if (k.key !== targetKey) return k;
+        const st = getAdminKeySlotState(k);
+        const preservedApk = Boolean(k.apkClaimed === true || st.apkClaimed);
+        return {
+          ...k,
+          revoked: nextRevoked,
+          apkClaimed: preservedApk,
+          active: nextRevoked ? false : !preservedApk,
+        };
+      });
       const res = await commitAdminGistFiles({
         filesToUpdate: { "keys.json": nextKeys },
         audit: {
-          action: targetObj?.active ? "KEY_REVOKE" : "KEY_ACTIVATE",
+          action: nextRevoked ? "KEY_REVOKE" : "KEY_RESTORE",
           target: targetKey,
           reason: `Owner: ${targetObj?.owner || "Unassigned"}`,
         },
       });
       if (res.ok) {
+        setSnapshot((s) => ({ ...s, keys: nextKeys }));
         showToast(
           true,
-          targetObj?.active ? `Revoked key ${targetKey}` : `Activated key ${targetKey}`
+          nextRevoked ? `Revoked key ${targetKey}` : `Restored key ${targetKey}`
         );
-        await loadSnapshot();
       } else {
         showToast(false, res.error || "Failed to update key.");
       }
@@ -1529,8 +1557,8 @@ function AdminCommandCenterPage() {
             },
           });
           if (res.ok) {
+            setSnapshot((s) => ({ ...s, keys: nextKeys }));
             showToast(true, `Deleted key ${targetKey}`);
-            await loadSnapshot();
           } else {
             showToast(false, res.error || "Delete failed.");
           }
@@ -1782,8 +1810,8 @@ function AdminCommandCenterPage() {
       });
       if (res.ok) {
         setBrandingDraft(payload);
+        setSnapshot((s) => ({ ...s, branding: payload }));
         showToast(true, `✅ ${reason}`);
-        await loadSnapshot();
       } else {
         showToast(false, res.error || "Failed to publish config.");
       }
@@ -1883,9 +1911,9 @@ function AdminCommandCenterPage() {
         },
       });
       if (res.ok) {
+        setSnapshot((s) => ({ ...s, notifications: nextNotifs }));
         setTargetMessage("");
         showToast(true, `🚀 Broadcast pushed to [${target}]`);
-        await loadSnapshot();
       } else {
         showToast(false, res.error || "Failed to push toast.");
       }
@@ -1909,8 +1937,8 @@ function AdminCommandCenterPage() {
         },
       });
       if (res.ok) {
+        setSnapshot((s) => ({ ...s, notifications: nextNotifs }));
         showToast(true, clearAll ? "Purged all queued toasts." : "Removed toast.");
-        await loadSnapshot();
       } else {
         showToast(false, res.error || "Failed to update notifications.");
       }
@@ -1931,8 +1959,9 @@ function AdminCommandCenterPage() {
     let active = 0;
     let used = 0;
     for (const k of snapshot.keys) {
-      if (k.active) active++;
-      else used++;
+      const st = getAdminKeySlotState(k);
+      if (!st.revoked && !st.anyClaimed) active++;
+      else if (!st.revoked && st.anyClaimed) used++;
     }
     return { total: snapshot.keys.length, active, used };
   }, [snapshot.keys]);
@@ -1940,8 +1969,9 @@ function AdminCommandCenterPage() {
   const filteredKeys = useMemo(() => {
     const q = keySearchQuery.trim().toLowerCase();
     return snapshot.keys.filter((k) => {
-      if (keyFilterMode === "active" && !k.active) return false;
-      if (keyFilterMode === "used" && k.active) return false;
+      const st = getAdminKeySlotState(k);
+      if (keyFilterMode === "active" && (st.revoked || st.anyClaimed)) return false;
+      if (keyFilterMode === "used" && (st.revoked || !st.anyClaimed)) return false;
       if (!q) return true;
       return (
         k.key.toLowerCase().includes(q) ||
@@ -2558,7 +2588,7 @@ function AdminCommandCenterPage() {
             <AdminArmoredBtn
               variant="idle"
               disabled={loading || busy}
-              onClick={() => void loadSnapshot()}
+              onClick={() => void loadSnapshot(true)}
               className="py-2 text-xs"
             >
               ↻ {loading ? "Syncing…" : "Sync Gist"}
@@ -3754,7 +3784,7 @@ function AdminCommandCenterPage() {
               <div className="space-y-4">
                 <AdminSectionBanner
                   title={`🗂️ Active & Claimed Keys (${keyStats.total})`}
-                  subtitle={`${keyStats.active} Active • ${keyStats.used} Claimed`}
+                  subtitle={`${keyStats.active} Unclaimed • ${keyStats.used} Claimed`}
                   rightSlot={
                     <AdminArmoredBtn
                       variant="idle"
@@ -3789,7 +3819,7 @@ function AdminCommandCenterPage() {
                     >
                       <option value="all">All Keys ({keyStats.total})</option>
                       <option value="active">
-                        Active Only ({keyStats.active})
+                        Unclaimed Only ({keyStats.active})
                       </option>
                       <option value="used">
                         Claimed Only ({keyStats.used})
@@ -3798,7 +3828,26 @@ function AdminCommandCenterPage() {
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[520px] overflow-y-auto pr-1 scrollbar-none">
-                    {filteredKeys.map((kObj) => (
+                    {filteredKeys.map((kObj) => {
+                      const st = getAdminKeySlotState(kObj);
+                      const badgeText = st.revoked
+                        ? "Revoked"
+                        : st.bothClaimed
+                          ? "2/2 Locked"
+                          : st.anyClaimed
+                            ? "1/2 Claimed"
+                            : "Unclaimed";
+                      const badgeCls = st.revoked
+                        ? "bg-red-600/30 text-red-200"
+                        : st.bothClaimed
+                          ? "bg-violet-500/25 text-violet-200"
+                          : st.anyClaimed
+                            ? "bg-amber-500/20 text-amber-200"
+                            : "bg-emerald-500/20 text-emerald-300";
+                      const lastTs = kObj.lastLoginAt
+                        ? Date.parse(String(kObj.lastLoginAt))
+                        : 0;
+                      return (
                       <div
                         key={kObj.key}
                         className="rounded-2xl border border-white/12 bg-black/75 p-3.5 space-y-2.5"
@@ -3808,18 +3857,27 @@ function AdminCommandCenterPage() {
                             {kObj.key}
                           </span>
                           <span
-                            className={`rounded-md px-2 py-0.5 text-[9.5px] font-black uppercase ${
-                              kObj.active
-                                ? "bg-emerald-500/20 text-emerald-300"
-                                : "bg-red-500/20 text-red-300"
-                            }`}
+                            className={`rounded-md px-2 py-0.5 text-[9.5px] font-black uppercase ${badgeCls}`}
                           >
-                            {kObj.active ? "Active" : "Claimed"}
+                            {badgeText}
                           </span>
                         </div>
                         <p className="text-xs text-[#E8DCC8] truncate">
                           👤 {kObj.owner || kObj.usedBy || "Unassigned"}
                         </p>
+                        <div className="flex flex-wrap gap-1.5 text-[9.5px] font-extrabold">
+                          <span className={`px-2 py-0.5 rounded border ${st.webClaimed ? "bg-cyan-500/20 border-cyan-400/45 text-cyan-200" : "bg-white/5 border-white/10 text-zinc-400"}`}>
+                            🌐 Web: {st.webClaimed ? (kObj.webUsedBy || "Claimed") : "Open"}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded border ${st.apkClaimed ? "bg-emerald-500/20 border-emerald-400/45 text-emerald-200" : "bg-white/5 border-white/10 text-zinc-400"}`}>
+                            📱 APK: {st.apkClaimed ? "Claimed" : "Open"}
+                          </span>
+                        </div>
+                        {lastTs > 0 && (
+                          <p className="text-[10px] font-mono text-amber-200/90">
+                            🕒 Last Active{kObj.lastLoginServerConfirmed ? " (GH✓)" : ""}: {formatDateTime(lastTs)}
+                          </p>
+                        )}
                         <div className="grid grid-cols-3 gap-2">
                           <AdminArmoredBtn
                             variant="idle"
@@ -3829,12 +3887,12 @@ function AdminCommandCenterPage() {
                             {copiedKeyId === kObj.key ? "✓ Copied" : "Copy"}
                           </AdminArmoredBtn>
                           <AdminArmoredBtn
-                            variant={kObj.active ? "idle" : "active"}
+                            variant={!st.revoked ? "idle" : "active"}
                             disabled={busy}
                             onClick={() => void handleToggleKey(kObj.key)}
                             className="py-1.5 text-[11px]"
                           >
-                            {kObj.active ? "Revoke" : "Activate"}
+                            {!st.revoked ? "Revoke" : "Restore"}
                           </AdminArmoredBtn>
                           <AdminArmoredBtn
                             variant="danger"
@@ -3846,7 +3904,8 @@ function AdminCommandCenterPage() {
                           </AdminArmoredBtn>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </AdminPanelCard>
               </div>
