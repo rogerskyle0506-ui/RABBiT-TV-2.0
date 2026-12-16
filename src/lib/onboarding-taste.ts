@@ -18,6 +18,7 @@
  */
 
 import { setActiveMascotBadge } from "@/lib/mascots";
+import { snapshotActiveProfile } from "@/lib/profiles";
 import { isAllowedForAge } from "@/lib/settings";
 import { validatePublicHandle } from "@/lib/content-moderation";
 import { saveWatchProgress } from "@/lib/watch-history";
@@ -365,9 +366,14 @@ export function applyOnboardingProfileAndTaste(input: {
 }): void {
   if (typeof window === "undefined") return;
 
-  // 1. Apply chosen mascot (required for new registrations; optional override for returning Admin)
+  // 1. Apply chosen mascot & mark one-time mascot prompt complete so it never re-prompts
   if (input.selectedMascot && input.selectedMascot.trim()) {
     setActiveMascotBadge(input.selectedMascot.trim());
+    try {
+      localStorage.setItem("rabtv_mascot_featured_chosen_v1", "true");
+    } catch {
+      // ignore
+    }
   }
 
   if (input.preserveExistingPrefs) {
@@ -387,10 +393,11 @@ export function applyOnboardingProfileAndTaste(input: {
       // ignore
     }
 
-    // Seed Movie Club public profile immediately in background
+    // Seed Movie Club public profile cleanly (skip duplicate member-profile write when step 6 runs)
     void syncUnifiedProfileToMovieClub({
       displayName: cleanHandle,
       showWatchActivity: true,
+      skipMemberProfileMirror: input.age >= MIN_MESSENGER_AGE,
     }).catch(() => {});
   }
 
@@ -502,5 +509,10 @@ export function applyOnboardingProfileAndTaste(input: {
     ).catch(() => {});
   }
 
+  try {
+    snapshotActiveProfile();
+  } catch {
+    // ignore
+  }
   void Promise.resolve(triggerManualCloudSyncNow()).catch(() => {});
 }
