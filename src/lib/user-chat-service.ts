@@ -39,6 +39,7 @@ import {
   patchGistFilesSerialized,
   runSerializedGistTransaction,
   getLastGistWriteError,
+  isAppUserIdle,
 } from "./gist-client";
 import {
   readDeviceVaultJson,
@@ -831,6 +832,7 @@ export async function fetchUserChatNetwork(
   if (
     !options?.skipBackgroundPrune &&
     cloudRes.ok &&
+    !isAppUserIdle() &&
     (shouldPruneServer || Object.keys(cloudDoc.threads || {}).length > 0)
   ) {
     const nextCloud: UserChatNetworkDoc = {
@@ -2903,6 +2905,8 @@ export async function adminDeleteAccountRecords(
       }
     }
 
+    // Batch ALL Core Gist deletions (referrals.json + trial_devices.json + activation_requests.json) into ONE PATCH!
+    const coreBatchFiles: Record<string, { content: string }> = {};
     const refRecs = records.filter((r) => r.sourceKind === "referral");
     if (refRecs.length > 0) {
       const refData = await readGistJsonFile<any>("referrals.json", null, { force: true });
@@ -2923,9 +2927,7 @@ export async function adminDeleteAccountRecords(
         }
         if (changed) {
           refData.updatedAt = Date.now();
-          await patchGistFilesSerialized({
-            "referrals.json": { content: JSON.stringify(refData) },
-          });
+          coreBatchFiles["referrals.json"] = { content: JSON.stringify(refData) };
           touchedFiles.add("referrals.json");
         }
       }
@@ -2958,11 +2960,15 @@ export async function adminDeleteAccountRecords(
           return true;
         });
         if (removedHere > 0) {
-          await patchGistFilesSerialized({ [fn]: { content: JSON.stringify(next) } });
+          coreBatchFiles[fn] = { content: JSON.stringify(next) };
           touchedFiles.add(fn);
           deletedCount += removedHere;
         }
       }
+    }
+
+    if (Object.keys(coreBatchFiles).length > 0) {
+      await patchGistFilesSerialized(coreBatchFiles);
     }
 
     cachedDoc = null;
