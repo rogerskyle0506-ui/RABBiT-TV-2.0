@@ -584,42 +584,95 @@ export async function redeemPushedLifetimeKey(params: {
       }
 
       const keysList = [...rawKeys];
+      const isWebNow = isWebAuthEnforced();
       const matchedIndex = keysList.findIndex((item: any) =>
         typeof item === "object" && item !== null
-          ? String(item.key).trim() === cleanKey && item.active === true
+          ? String(item.key).trim() === cleanKey
           : String(item).trim() === cleanKey
       );
 
       if (matchedIndex === -1) {
-        const alreadyUsed = keysList.some(
-          (item: any) =>
-            typeof item === "object" &&
-            item !== null &&
-            String(item.key).trim() === cleanKey &&
-            item.active === false
-        );
         return {
           ok: false,
-          errorMsg: alreadyUsed
-            ? "⚠️ This unlock key has already been redeemed."
-            : "⚠️ Invalid unlock key. Ask Rabbit to push a fresh key.",
+          errorMsg: "⚠️ Invalid unlock key. Ask Rabbit to push a fresh key.",
         };
       }
 
+      const targetItem = keysList[matchedIndex];
+      if (typeof targetItem === "object" && targetItem !== null) {
+        const isRevoked = targetItem.revoked === true;
+        if (isRevoked) {
+          return {
+            ok: false,
+            errorMsg: "⚠️ This unlock key has been revoked by Rabbit.",
+          };
+        }
+        const apkClaimed = Boolean(
+          targetItem.apkClaimed || (!isRevoked && targetItem.active === false)
+        );
+        if (isWebNow && targetItem.webClaimed === true) {
+          return {
+            ok: false,
+            errorMsg: "⚠️ This key's Web slot has already been redeemed.",
+          };
+        }
+        if (!isWebNow && apkClaimed) {
+          return {
+            ok: false,
+            errorMsg: "⚠️ This key's Android APK slot has already been redeemed.",
+          };
+        }
+      }
+
       const nowIso = new Date().toISOString();
-      if (
-        typeof keysList[matchedIndex] === "object" &&
-        keysList[matchedIndex] !== null
-      ) {
+      if (typeof targetItem === "object" && targetItem !== null) {
+        const apkAlready = Boolean(
+          targetItem.apkClaimed || (targetItem.revoked !== true && targetItem.active === false)
+        );
+        keysList[matchedIndex] = isWebNow
+          ? {
+              ...targetItem,
+              active: !apkAlready,
+              revoked: false,
+              apkClaimed: apkAlready,
+              webClaimed: true,
+              webUsedBy: params.name,
+              webClaimedAt: targetItem.webClaimedAt || nowIso,
+              webDeviceId: params.deviceId,
+              webLastLoginAt: nowIso,
+              lastLoginAt: nowIso,
+              lastLoginPlatform: "Web",
+              usedBy: targetItem.usedBy || `${params.name} (Age: ${params.age})`,
+              claimedAt: targetItem.claimedAt || nowIso,
+            }
+          : {
+              ...targetItem,
+              active: false,
+              revoked: false,
+              apkClaimed: true,
+              apkUsedBy: `${params.name} (Age: ${params.age})`,
+              apkDeviceId: params.deviceId,
+              apkClaimedAt: targetItem.apkClaimedAt || nowIso,
+              apkLastLoginAt: nowIso,
+              lastLoginAt: nowIso,
+              lastLoginPlatform: "Android APK",
+              usedBy: `${params.name} (Age: ${params.age})`,
+              deviceId: params.deviceId,
+              claimedAt: targetItem.claimedAt || nowIso,
+            };
+      } else {
         keysList[matchedIndex] = {
-          ...keysList[matchedIndex],
-          active: false,
+          key: cleanKey,
+          active: isWebNow ? true : false,
+          revoked: false,
+          webClaimed: isWebNow,
+          apkClaimed: !isWebNow,
           usedBy: `${params.name} (Age: ${params.age})`,
           deviceId: params.deviceId,
           claimedAt: nowIso,
+          lastLoginAt: nowIso,
+          lastLoginPlatform: isWebNow ? "Web" : "Android APK",
         };
-      } else {
-        keysList.splice(matchedIndex, 1);
       }
 
       const filesToPatch: Record<string, { content: string }> = {
