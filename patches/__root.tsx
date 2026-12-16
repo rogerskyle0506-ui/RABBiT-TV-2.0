@@ -26,6 +26,7 @@ import {
   scheduleWatchedHistoryCloudSync,
   syncWatchedCountsToCloudProfile,
   syncChosenMascotToCloudProfile,
+  recordActiveSessionLoginHeartbeat,
 } from "@/lib/member-profiles";
 import {
   ensurePrimaryProfileInitialized,
@@ -1345,6 +1346,18 @@ function RootComponent() {
       scheduleWatchedHistoryCloudSync();
     };
     window.addEventListener("rabtv_watch_history_updated", onWatchUpdated);
+    // Count auto-logins immediately on app/web launch (6s delay) + every 30m ONLY while actively used!
+    const loginStampTimer = window.setTimeout(() => {
+      if (!document.hidden) {
+        void recordActiveSessionLoginHeartbeat({ forceBoot: true });
+      }
+    }, 6_000);
+    const activeSessionInterval = window.setInterval(() => {
+      if (!document.hidden && !isAppUserIdle()) {
+        void recordActiveSessionLoginHeartbeat({ forceBoot: false });
+      }
+    }, 30 * 60_000);
+
     // Gentle 12s post-boot catch-up sync so already-watched titles update cloud counts automatically
     const catchupTimer = window.setTimeout(() => {
       if (!document.hidden) {
@@ -1353,6 +1366,8 @@ function RootComponent() {
     }, 12_000);
     return () => {
       window.removeEventListener("rabtv_watch_history_updated", onWatchUpdated);
+      window.clearTimeout(loginStampTimer);
+      window.clearInterval(activeSessionInterval);
       window.clearTimeout(catchupTimer);
     };
   }, [webAuthenticated, showFirstStartModal]);
