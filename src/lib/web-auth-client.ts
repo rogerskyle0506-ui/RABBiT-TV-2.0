@@ -33,6 +33,8 @@ import {
   readGistFileText,
   patchGistFilesSerialized,
   getLastGistWriteError,
+  getVerifiedGitHubServerTimeMs,
+  getLastPatchServerTimestampMs,
 } from "./gist-client";
 import {
   isNativeAndroidApp,
@@ -82,6 +84,9 @@ export interface WebDeviceBinding {
   deviceTokenHash: string;
   hardwareHash: string;
   platformLabel: string;
+  deviceBrandModel?: string;
+  timezoneRegion?: string;
+  networkIpHash?: string;
   boundAt: number;
   lastSeenAt: number;
 }
@@ -111,6 +116,8 @@ export interface StoredWebAccount {
   lockedUntil: number;
   /** Strictly independent Web Slot — NEVER affects Android APK license! */
   webSlot: WebDeviceBinding | null;
+  lastLoginAt?: number;
+  lastLoginServerConfirmed?: boolean;
   sessionEpoch: number;
 }
 
@@ -150,6 +157,7 @@ export interface WebAuthActionResult {
   /** Up to 3 verified-available similar usernames when the requested one is taken or reserved */
   suggestedUsernames?: string[];
   boundPlatform?: string;
+  mismatchedSignals?: string[];
   username?: string;
   isAdmin?: boolean;
   accessType?: WebAccessType;
@@ -596,9 +604,27 @@ async function isTrialsAllowedByAdminConfigStrict(gist: any): Promise<{
   }
 }
 
+function isKeyEntryAdminRevoked(item: any): boolean {
+  if (!item || typeof item !== "object") return false;
+  if (item.revoked === true) return true;
+  // Legacy manual revoke: active === false with no prior claim fields
+  if (
+    item.active === false &&
+    !item.apkClaimed &&
+    !item.webClaimed &&
+    !item.usedBy &&
+    !item.claimedAt &&
+    !item.deviceId
+  ) {
+    return true;
+  }
+  return false;
+}
+
 async function validateLifetimeKeyInGist(gist: any, rawKey: string): Promise<{
   valid: boolean;
   reason?: string;
+  keyFileName?: string;
 }> {
   const cleaned = String(rawKey || "").trim().toUpperCase();
   if (cleaned.length < 4 || cleaned.length > 64) {
@@ -625,28 +651,170 @@ async function validateLifetimeKeyInGist(gist: any, rawKey: string): Promise<{
 
   try {
     const parsed = JSON.parse(content);
-    const list: string[] = Array.isArray(parsed)
-      ? parsed.map((x: any) =>
-          typeof x === "string"
-            ? x.trim().toUpperCase()
-            : String(x?.key || x?.code || "").trim().toUpperCase()
-        )
+    const items: any[] = Array.isArray(parsed)
+      ? parsed
       : Array.isArray(parsed?.keys)
-        ? parsed.keys.map((x: any) =>
-            typeof x === "string"
-              ? x.trim().toUpperCase()
-              : String(x?.key || x?.code || "").trim().toUpperCase()
-          )
-        : Object.keys(parsed || {}).map((k) => k.trim().toUpperCase());
+        ? parsed.keys
+        : Object.keys(parsed || {});
 
-    for (const candidate of list) {
-      if (candidate && constantTimeEqualStr(candidate, cleaned)) {
-        return { valid: true };
+    for (const entry of items) {
+      const candidate =
+        typeof entry === "string"
+          ? entry.trim().toUpperCase()
+          : String(entry?.key || entry?.code || "").trim().toUpperCase();
+      if (!candidate || !constantTimeEqualStr(candidate, cleaned)) continue;
+
+      if (typeof entry === "object" && entry !== null) {
+        if (isKeyEntryAdminRevoked(entry)) {
+          return {
+            valid: false,
+            reason: "This activation key has been revoked by an administrator.",
+          };
+        }
+        if (entry.webClaimed === true) {
+          return {
+            valid: false,
+            reason:
+              "This key's Web slot is already claimed and locked to a web device. Sign In on your bound device or contact Rabbit.",
+          };
+        }
       }
+      // Dual-slot rule: valid for 1 Web claim even if the 1 APK slot was already claimed!
+      return { valid: true, keyFileName };
     }
     return { valid: false, reason: "Activation key not recognized." };
   } catch {
     return { valid: false, reason: "Could not parse keys.json from GitHub Gist." };
+  }
+}
+
+/**
+ * Atomically marks the 1 Web Slot as claimed in `keys.json` (preserving the 1 APK Slot
+ * if not yet used) and stamps exact date/hour/minute/second login telemetry for Admin.
+ */
+async function buildKeysJsonPatchForWebClaim(
+  gist: any,
+  rawKey: string,
+  meta: {
+    username: string;
+    deviceId: string;
+    platformLabel: string;
+    nowMs: number;
+  }
+): Promise<Record<string, { content: string }>> {
+  const cleaned = String(rawKey || "").trim().toUpperCase();
+  const keyFileName = gist?.files?.["keys.json"]
+    ? "keys.json"
+    : gist?.files?.["activation_keys.json"]
+      ? "activation_keys.json"
+      : "keys.json";
+  const content = await readHydratedGistFile(gist, keyFileName);
+  if (!content) return {};
+
+  try {
+    const parsed = JSON.parse(content);
+    const isWrapped = !Array.isArray(parsed) && Array.isArray(parsed?.keys);
+    const arr: any[] = Array.isArray(parsed) ? [...parsed] : isWrapped ? [...parsed.keys] : [];
+    if (arr.length === 0) return {};
+
+    const nowIso = new Date(meta.nowMs).toISOString();
+    let changed = false;
+
+    const nextArr = arr.map((entry: any) => {
+      const candidate =
+        typeof entry === "string"
+          ? entry.trim().toUpperCase()
+          : String(entry?.key || entry?.code || "").trim().toUpperCase();
+      if (!candidate || !constantTimeEqualStr(candidate, cleaned)) return entry;
+
+      changed = true;
+      const base =
+        typeof entry === "object" && entry !== null
+          ? entry
+          : { key: String(entry), active: true };
+      const apkAlreadyClaimed = Boolean(
+        base.apkClaimed ||
+          (base.active === false && (base.usedBy || base.claimedAt || base.deviceId))
+      );
+      return {
+        ...base,
+        // Keep `active: true` if APK slot is still open so older APKs still accept 1 APK claim;
+        // once BOTH Web + APK slots are claimed, `active` becomes `false`!
+        active: base.revoked ? false : !apkAlreadyClaimed,
+        revoked: Boolean(base.revoked),
+        apkClaimed: apkAlreadyClaimed,
+        webClaimed: true,
+        webUsedBy: meta.username,
+        webClaimedAt: base.webClaimedAt || nowIso,
+        webDeviceId: meta.deviceId,
+        webPlatform: meta.platformLabel,
+        webLastLoginAt: nowIso,
+        lastLoginAt: nowIso,
+        lastLoginServerConfirmed: getVerifiedGitHubServerTimeMs().confirmedByGitHub,
+        lastLoginPlatform: `Web (${meta.platformLabel})`,
+        usedBy: base.usedBy || meta.username,
+        claimedAt: base.claimedAt || nowIso,
+      };
+    });
+
+    if (!changed) return {};
+    const outPayload = isWrapped ? { ...parsed, keys: nextArr } : nextArr;
+    return { [keyFileName]: { content: JSON.stringify(outPayload) } };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Updates exact `webLastLoginAt` + `lastLoginAt` in `keys.json` during standard Web Sign-In
+ * inside the SAME atomic PATCH as `web_users_vault.json` (ZERO extra GitHub API calls!).
+ */
+async function buildKeysJsonLoginStampForWebUser(
+  gist: any,
+  username: string,
+  keyHint: string,
+  platformLabel: string,
+  nowMs: number
+): Promise<Record<string, { content: string }>> {
+  const keyFileName = gist?.files?.["keys.json"] ? "keys.json" : null;
+  if (!keyFileName) return {};
+  const content = await readHydratedGistFile(gist, keyFileName);
+  if (!content) return {};
+  try {
+    const parsed = JSON.parse(content);
+    if (!Array.isArray(parsed)) return {};
+    const nowIso = new Date(nowMs).toISOString();
+    const uLow = username.trim().toLowerCase();
+    const hintUp = String(keyHint || "").trim().toUpperCase();
+    let changed = false;
+
+    const nextArr = parsed.map((entry: any) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const kStr = String(entry.key || "").trim().toUpperCase();
+      const webUserLow = String(entry.webUsedBy || "").trim().toLowerCase();
+      const ownerLow = String(entry.owner || "").trim().toLowerCase();
+      const matchesUser = webUserLow === uLow;
+      const matchesHintAndOwner =
+        !webUserLow && hintUp.length >= 4 && kStr.endsWith(hintUp) && ownerLow.includes(uLow);
+      if (!matchesUser && !matchesHintAndOwner) return entry;
+
+      changed = true;
+      return {
+        ...entry,
+        webClaimed: true,
+        webUsedBy: entry.webUsedBy || username,
+        webPlatform: platformLabel,
+        webLastLoginAt: nowIso,
+        lastLoginAt: nowIso,
+        lastLoginServerConfirmed: getVerifiedGitHubServerTimeMs().confirmedByGitHub,
+        lastLoginPlatform: `Web (${platformLabel})`,
+      };
+    });
+
+    if (!changed) return {};
+    return { [keyFileName]: { content: JSON.stringify(nextArr) } };
+  } catch {
+    return {};
   }
 }
 
@@ -686,7 +854,8 @@ async function validateKeyOrTrialCodeInGist(
     return { valid: true, accessType: "lifetime" };
   }
 
-  const now = Date.now();
+  const ghClock = getVerifiedGitHubServerTimeMs();
+  const now = ghClock.ms;
 
   // 2. Check existing Trial records in `trial_devices.json`
   const trialsList = await readTrialsArrayFromGist(gist);
@@ -1015,6 +1184,88 @@ function checkReservedRegistrationUsername(
   return null;
 }
 
+let cachedPublicIpHash: string | null = null;
+let cachedPublicIpHashAt = 0;
+
+/**
+ * Extracts a stable device brand/model label (e.g. "Ulefone Armor X32", "Samsung Galaxy",
+ * "Windows Desktop", "iPhone") that survives browser wipes & phone factory resets.
+ */
+function detectStableDeviceBrandModel(platformFallback: string): string {
+  if (typeof navigator === "undefined") return platformFallback || "Web Device";
+  const ua = navigator.userAgent || "";
+  if (/iPhone/i.test(ua)) return "Apple iPhone";
+  if (/iPad/i.test(ua)) return "Apple iPad";
+  if (/Macintosh/i.test(ua)) return "Apple Mac";
+  if (/Windows NT/i.test(ua)) return "Windows PC";
+  if (/CrOS/i.test(ua)) return "Chromebook";
+  // Android model token inside UA (e.g. "Android 14; Armor X32 Build/...")
+  const androidModel = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/|\))/i);
+  if (androidModel && androidModel[1]) {
+    const cleaned = androidModel[1].replace(/ wv /gi, "").trim();
+    if (cleaned && cleaned.toLowerCase() !== "k") {
+      return `Android ${cleaned.slice(0, 32)}`;
+    }
+  }
+  if (/Android/i.test(ua)) return "Android Device";
+  if (/Linux/i.test(ua)) return "Linux PC";
+  return platformFallback || "Web Device";
+}
+
+function detectTimezoneRegion(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Non-blocking, privacy-preserving Wi-Fi/Network IP hash (SHA-256).
+ * Cached 15 min, 2.2s timeout — NEVER stores raw IPs and NEVER blocks login if offline.
+ */
+async function getHashedNetworkIpSignal(): Promise<string> {
+  if (cachedPublicIpHash !== null && Date.now() - cachedPublicIpHashAt < 15 * 60_000) {
+    return cachedPublicIpHash;
+  }
+  try {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 2200);
+    const res = await fetch("https://api.ipify.org?format=json", {
+      method: "GET",
+      cache: "no-store",
+      signal: ctrl.signal,
+    });
+    window.clearTimeout(timer);
+    if (res.ok) {
+      const json = await res.json().catch(() => null);
+      const ip = typeof json?.ip === "string" ? json.ip.trim() : "";
+      if (ip) {
+        const h = (await sha256B64u(`net-ip-v1:${ip}`)).slice(0, 24);
+        cachedPublicIpHash = h;
+        cachedPublicIpHashAt = Date.now();
+        return h;
+      }
+    }
+  } catch {
+    // Graceful fallback if IP lookup blocked/offline
+  }
+  return cachedPublicIpHash || "";
+}
+
+async function collectSmartReinstallSignals(platformLabel: string): Promise<{
+  deviceBrandModel: string;
+  timezoneRegion: string;
+  networkIpHash: string;
+}> {
+  const networkIpHash = await getHashedNetworkIpSignal();
+  return {
+    deviceBrandModel: detectStableDeviceBrandModel(platformLabel),
+    timezoneRegion: detectTimezoneRegion(),
+    networkIpHash,
+  };
+}
+
 async function generateDeviceProofAndThumbprint() {
   const nonce = b64uEncode(randomBytes(32));
   const proof = await buildSignedDeviceProof(nonce);
@@ -1118,6 +1369,7 @@ async function registerWebAccountInternal(input: {
     deriveClientPasswordDigest(username, input.password),
     generateDeviceProofAndThumbprint(),
   ]);
+  const reinstallSignals = await collectSmartReinstallSignals(proof.platformLabel);
 
   const salt = randomBytes(16);
   const pwHash = await hashVaultPassword(
@@ -1169,16 +1421,31 @@ async function registerWebAccountInternal(input: {
       deviceTokenHash,
       hardwareHash: hwHash,
       platformLabel: proof.platformLabel,
+      deviceBrandModel: reinstallSignals.deviceBrandModel,
+      timezoneRegion: reinstallSignals.timezoneRegion,
+      networkIpHash: reinstallSignals.networkIpHash,
       boundAt: now,
       lastSeenAt: now,
     },
     sessionEpoch: 1,
   };
 
+  newAcct.lastLoginAt = now;
+  newAcct.lastLoginServerConfirmed = ghClock.confirmedByGitHub;
   vault.accounts[usernameLower] = newAcct;
   vault.keyOwners[keyHash] = usernameLower;
 
-  const saveRes = await writeVaultToGist(vault);
+  const extraKeyFiles =
+    accessType === "lifetime"
+      ? await buildKeysJsonPatchForWebClaim(vaultRes.gist, input.activationKey, {
+          username: newAcct.username,
+          deviceId: deviceTokenHash.slice(0, 16),
+          platformLabel: proof.platformLabel,
+          nowMs: now,
+        })
+      : undefined;
+
+  const saveRes = await writeVaultToGist(vault, extraKeyFiles);
   if (!saveRes.ok) {
     return { ok: false, code: "SAVE_ERROR", error: saveRes.error };
   }
@@ -1581,6 +1848,19 @@ export async function upgradeWebTrialWithKey(input: {
     // non-fatal
   }
 
+  const webKeyPatch = await buildKeysJsonPatchForWebClaim(
+    vaultRes.gist,
+    input.activationKey,
+    {
+      username: acct.username,
+      deviceId: acct.webSlot?.deviceTokenHash?.slice(0, 16) || "web_upgraded",
+      platformLabel: acct.webSlot?.platformLabel || "Web Browser",
+      nowMs: now,
+    }
+  );
+  Object.assign(extraFiles, webKeyPatch);
+  acct.lastLoginAt = now;
+
   const saveRes = await writeVaultToGist(vault, extraFiles);
   if (!saveRes.ok) {
     return { ok: false, code: "SAVE_ERROR", error: saveRes.error };
@@ -1874,8 +2154,11 @@ export async function loginWebAccount(input: {
 
   const incomingTokenHash = await sha256B64u(`dt:${proof.deviceToken}`);
   const incomingHwHash = await sha256B64u(`hw:${proof.hardwareHash}`);
+  const incomingSignals = await collectSmartReinstallSignals(proof.platformLabel);
+  const ghLoginClock = getVerifiedGitHubServerTimeMs();
+  const confirmedNow = ghLoginClock.ms;
 
-  // STRICT 1-WEB-DEVICE ENFORCEMENT (IP completely ignored, Android APK untouched!)
+  // SMART 1-WEB-DEVICE + REINSTALL VERIFICATION (Android APK slot stays completely independent!)
   if (!acct.webSlot) {
     acct.webSlot = {
       publicKeyJwk: proof.publicKeyJwk,
@@ -1883,8 +2166,11 @@ export async function loginWebAccount(input: {
       deviceTokenHash: incomingTokenHash,
       hardwareHash: incomingHwHash,
       platformLabel: proof.platformLabel,
-      boundAt: now,
-      lastSeenAt: now,
+      deviceBrandModel: incomingSignals.deviceBrandModel,
+      timezoneRegion: incomingSignals.timezoneRegion,
+      networkIpHash: incomingSignals.networkIpHash,
+      boundAt: confirmedNow,
+      lastSeenAt: confirmedNow,
     };
   } else {
     const sameCryptoKey =
@@ -1900,28 +2186,90 @@ export async function loginWebAccount(input: {
     );
 
     if (!(sameCryptoKey && sameDeviceCookie) && !samePhysicalHardware) {
-      return {
-        ok: false,
-        code: "DEVICE_BOUND_ELSEWHERE",
-        boundPlatform: acct.webSlot.platformLabel,
-        error: `This web login is locked to another device (${acct.webSlot.platformLabel}). Online web access allows 1 device per account — download the Android App for extra devices, or contact Rabbit to reset your web slot.`,
-      };
+      // Smart Reinstall Check: evaluate 4 independent device signals.
+      // If a user formatted their phone (fingerprint reset) but stays on the SAME phone brand,
+      // SAME Wi-Fi/IP, and SAME timezone/location -> only 1 detail changed -> auto-approve!
+      // If 2+ details changed -> block & direct them to live Admin Verification Chat!
+      const mismatchedSignals: string[] = [];
+      let comparableSignals = 0;
+
+      // Signal 1: Hardware fingerprint (already known not to match here)
+      comparableSignals++;
+      mismatchedSignals.push("Device Fingerprint");
+
+      // Signal 2: Device Brand / Model
+      if (acct.webSlot.deviceBrandModel) {
+        comparableSignals++;
+        if (
+          acct.webSlot.deviceBrandModel.toLowerCase() !==
+          incomingSignals.deviceBrandModel.toLowerCase()
+        ) {
+          mismatchedSignals.push("Device Brand/Model");
+        }
+      }
+
+      // Signal 3: Wi-Fi / Network IP Signature
+      if (acct.webSlot.networkIpHash && incomingSignals.networkIpHash) {
+        comparableSignals++;
+        if (!constantTimeEqualStr(acct.webSlot.networkIpHash, incomingSignals.networkIpHash)) {
+          mismatchedSignals.push("Wi-Fi / IP Network");
+        }
+      }
+
+      // Signal 4: Timezone / Region
+      if (acct.webSlot.timezoneRegion && incomingSignals.timezoneRegion) {
+        comparableSignals++;
+        if (acct.webSlot.timezoneRegion !== incomingSignals.timezoneRegion) {
+          mismatchedSignals.push("Location / Timezone");
+        }
+      }
+
+      const allowSmartReinstall = comparableSignals >= 3 && mismatchedSignals.length <= 1;
+      if (!allowSmartReinstall) {
+        return {
+          ok: false,
+          code: "REINSTALL_VERIFICATION_REQUIRED",
+          boundPlatform: acct.webSlot.deviceBrandModel || acct.webSlot.platformLabel,
+          mismatchedSignals,
+          error: `Device verification needed: ${mismatchedSignals.join(" + ")} changed from your bound device (${acct.webSlot.deviceBrandModel || acct.webSlot.platformLabel}). Message Rabbit below to verify your identity and unlock this device.`,
+        };
+      }
     }
 
+    // Re-bind / refresh signals on confirmed same device or smart reinstall match
     acct.webSlot.publicKeyJwk = proof.publicKeyJwk || acct.webSlot.publicKeyJwk;
     acct.webSlot.publicKeyThumbprint = thumbprint;
     acct.webSlot.deviceTokenHash = incomingTokenHash;
+    acct.webSlot.hardwareHash = incomingHwHash;
     acct.webSlot.platformLabel = proof.platformLabel;
-    acct.webSlot.lastSeenAt = now;
+    acct.webSlot.deviceBrandModel = incomingSignals.deviceBrandModel;
+    acct.webSlot.timezoneRegion = incomingSignals.timezoneRegion || acct.webSlot.timezoneRegion;
+    if (incomingSignals.networkIpHash) {
+      acct.webSlot.networkIpHash = incomingSignals.networkIpHash;
+    }
+    acct.webSlot.lastSeenAt = confirmedNow;
   }
 
   acct.accountId = acct.accountId || deriveStableWebAccountId(usernameLower, false);
   acct.failedAttempts = 0;
   acct.lockedUntil = 0;
   acct.sessionEpoch = (acct.sessionEpoch || 1) + 1;
-  acct.updatedAt = now;
+  acct.lastLoginAt = confirmedNow;
+  acct.lastLoginServerConfirmed = ghLoginClock.confirmedByGitHub;
+  acct.updatedAt = confirmedNow;
 
-  const saveRes = await writeVaultToGist(vault);
+  const loginKeyStamp =
+    accessType === "lifetime"
+      ? await buildKeysJsonLoginStampForWebUser(
+          vaultRes.gist,
+          acct.username,
+          acct.keyHint,
+          acct.webSlot.platformLabel,
+          confirmedNow
+        )
+      : undefined;
+
+  const saveRes = await writeVaultToGist(vault, loginKeyStamp);
   if (!saveRes.ok) {
     return { ok: false, code: "SAVE_ERROR", error: saveRes.error };
   }
@@ -2286,4 +2634,76 @@ export async function adminDeleteWebAccountInApp(
     return { ok: false, deleted: false, error: saveRes.error || "Could not save Web Vault." };
   }
   return { ok: true, deleted: true };
+}
+
+/**
+ * STRICTLY ADMIN-ONLY: Returns exact last-login timestamps (down to the second)
+ * and device bindings for all Web accounts so Admin can verify real logins.
+ * Never returns data to non-admin users.
+ */
+export interface AdminExactWebLoginRecord {
+  username: string;
+  accessType: WebAccessType;
+  keyHint: string;
+  platformLabel: string;
+  deviceBrandModel?: string;
+  lastLoginAt: number;
+  lastLoginServerConfirmed: boolean;
+  createdAt: number;
+  webBound: boolean;
+}
+
+export async function adminFetchExactWebLoginRecords(
+  force = false
+): Promise<AdminExactWebLoginRecord[]> {
+  if (typeof window === "undefined" || localStorage.getItem("rabtv_is_admin") !== "true") {
+    return [];
+  }
+  try {
+    const vaultRes = await readVaultFromGist(force);
+    if (!vaultRes.ok || !vaultRes.vault?.accounts) return [];
+    return Object.values(vaultRes.vault.accounts)
+      .filter((a) => a && a.username)
+      .map((a) => ({
+        username: a.username,
+        accessType: a.accessType === "trial" ? "trial" : "lifetime",
+        keyHint: a.keyHint || "",
+        platformLabel: a.webSlot?.platformLabel || "Unbound",
+        deviceBrandModel: a.webSlot?.deviceBrandModel,
+        lastLoginAt: Number(a.lastLoginAt || a.webSlot?.lastSeenAt || a.updatedAt || 0),
+        lastLoginServerConfirmed: Boolean(a.lastLoginServerConfirmed),
+        createdAt: Number(a.createdAt || 0),
+        webBound: Boolean(a.webSlot),
+      }))
+      .sort((a, b) => b.lastLoginAt - a.lastLoginAt);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * STRICTLY ADMIN-ONLY: 1-tap Web Device Lock reset after manual chat verification.
+ * Clears `webSlot` so the verified user can sign back in on their new/formatted device.
+ */
+export async function adminApproveWebDeviceRebind(
+  targetUsername: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (typeof window === "undefined" || localStorage.getItem("rabtv_is_admin") !== "true") {
+    return { ok: false, error: "Admin authorization required." };
+  }
+  const key = sanitizeUsername(targetUsername).toLowerCase();
+  if (!key) return { ok: false, error: "Invalid username." };
+  const vaultRes = await readVaultFromGist(true);
+  if (!vaultRes.ok || !vaultRes.vault) {
+    return { ok: false, error: vaultRes.error || "Could not load vault." };
+  }
+  const acct = vaultRes.vault.accounts[key];
+  if (!acct) return { ok: true };
+  acct.webSlot = null;
+  acct.failedAttempts = 0;
+  acct.lockedUntil = 0;
+  acct.sessionEpoch = (acct.sessionEpoch || 1) + 1;
+  acct.updatedAt = getLastPatchServerTimestampMs() || getVerifiedGitHubServerTimeMs().ms;
+  const res = await writeVaultToGist(vaultRes.vault);
+  return res.ok ? { ok: true } : { ok: false, error: res.error };
 }
