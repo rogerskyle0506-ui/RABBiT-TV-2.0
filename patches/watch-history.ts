@@ -212,9 +212,12 @@ function sanitizeAssetUrl(raw?: string | null): string | null {
 
 function getHistoryCap(): number {
   try {
-    return Math.max(25, getHardwareLimits().maxCachedHistoryItems || 50);
+    // Keep aligned with cloud-profile-sync.ts (up to 240 items) so low-RAM devices
+    // never truncate synced watch history and accidentally emit deletion tombstones!
+    const isLow = getHardwareLimits().effectiveMode === "low";
+    return isLow ? 160 : 240;
   } catch {
-    return 50;
+    return 200;
   }
 }
 
