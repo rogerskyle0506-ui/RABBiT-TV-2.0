@@ -18,30 +18,46 @@ import {
   type MascotBadgeOption,
 } from "@/lib/mascots";
 import { MascotAvatar } from "@/components/MascotAvatar";
+import { resolveRepoAsset } from "@/lib/assets";
 import {
   getHouseholdProfiles,
   getActiveProfileId,
   createHouseholdProfile,
   switchHouseholdProfile,
   deleteHouseholdProfile,
+  reconcileActiveProfileToLocalStorage,
   MAX_PROFILES,
   type HouseholdProfile,
 } from "@/lib/profiles";
 
-const IMG_PS_MODAL_FRAME =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg";
-const IMG_PS_BANNER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-profiles-banner.jpg";
-const IMG_PS_CARD =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-section-card.jpg";
-const IMG_PS_BTN_PRIMARY =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-primary.jpg";
-const IMG_PS_BTN_IDLE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-idle.jpg";
-const IMG_PS_BTN_ACTIVE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-active.jpg";
-const IMG_PS_INPUT =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-input-bar-background.jpg";
+const IMG_PS_MODAL_FRAME = resolveRepoAsset(
+  "rabbit-tv-referral-modal-frame.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg"
+);
+const IMG_PS_BANNER = resolveRepoAsset(
+  "rabbit-tv-profiles-banner.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-profiles-banner.jpg"
+);
+const IMG_PS_CARD = resolveRepoAsset(
+  "rabbit-tv-referral-section-card.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-section-card.jpg"
+);
+const IMG_PS_BTN_PRIMARY = resolveRepoAsset(
+  "rabbit-tv-referral-btn-primary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-primary.jpg"
+);
+const IMG_PS_BTN_IDLE = resolveRepoAsset(
+  "rabbit-tv-referral-tab-idle.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-idle.jpg"
+);
+const IMG_PS_BTN_ACTIVE = resolveRepoAsset(
+  "rabbit-tv-referral-tab-active.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-active.jpg"
+);
+const IMG_PS_INPUT = resolveRepoAsset(
+  "rabbit-tv-search-input-bar-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-input-bar-background.jpg"
+);
 
 const PROFILE_SWITCHER_STYLES = `
   :root, html[data-theme="violet"] { --rabtv-ps-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02); }
@@ -266,6 +282,7 @@ export const ProfileSwitcherModal = memo(function ProfileSwitcherModal({
   const handleSelectProfile = (target: HouseholdProfile) => {
     if (manageMode) return;
     if (target.id === activeId) {
+      reconcileActiveProfileToLocalStorage();
       onClose();
       return;
     }
@@ -792,7 +809,10 @@ export const ProfileSwitcherModal = memo(function ProfileSwitcherModal({
                 <div className="flex justify-center pt-1">
                   <button
                     type="button"
-                    onClick={onClose}
+                    onClick={() => {
+                      reconcileActiveProfileToLocalStorage();
+                      onClose();
+                    }}
                     className={`rabtv-ps-btn ${
                       largeButtons ? "px-6 py-3 text-sm" : "px-6 py-2.5 text-xs"
                     } font-extrabold text-white cursor-pointer`}
