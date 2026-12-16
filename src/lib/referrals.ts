@@ -774,11 +774,10 @@ function findMatchingProfilesForIdentity(
       addMatch(p, 3);
     }
 
-    // 4. Canonical Admin Account match (prevents Admin updates from EVER spawning a second code!)
+    // 4. Canonical Admin Account match (strictly anchored to isAdminAccount or "rabbit" — NEVER a test display name!)
     if (
       anchor.isAdmin &&
-      (p.isAdminAccount ||
-        (anchor.normalizedName.length >= 3 && pNameNorm === anchor.normalizedName))
+      (p.isAdminAccount || pNameNorm === "rabbit")
     ) {
       addMatch(p, 2);
     }
@@ -815,8 +814,7 @@ function findMatchingProfilesForIdentity(
     );
     const sameAdminName = Boolean(
       anchor.isAdmin &&
-        anchor.normalizedName.length >= 3 &&
-        normalizeNameForMatch(r.referrerName) === anchor.normalizedName
+        normalizeNameForMatch(r.referrerName) === "rabbit"
     );
     if (sameDev || sameHw || sameWeb || sameAdminName) {
       const recoveredProfile: ReferrerProfile = {
@@ -1692,7 +1690,7 @@ export async function resolveAndBindMyReferrerProfile(params?: {
       savePayoutInfoLocally(anchor.payoutInfo);
     }
 
-    const latest = await fetchReferralSystemData(params?.forceCloud !== false);
+    const latest = await fetchReferralSystemData(Boolean(params?.forceCloud));
     const ledger = await fetchReferralAuditLedger(false);
 
     const { canonical, duplicates } = findMatchingProfilesForIdentity(
