@@ -49,6 +49,7 @@ import {
   readGistFileText,
   patchGistFilesSerialized,
   getLastGistWriteError,
+  isAppUserIdle,
 } from "./gist-client";
 import { getCurrentWebSession } from "./web-auth-client";
 import { isNativeAndroidApp, detectWebPlatformLabel } from "./web-device-crypto";
@@ -57,6 +58,8 @@ import {
   PROFILES_STORAGE_KEY,
   DELETED_PROFILES_KEY,
   PROFILES_UPDATED_EVENT,
+  deduplicateHouseholdProfiles,
+  reconcileActiveProfileToLocalStorage,
   type HouseholdProfile,
 } from "./profiles";
 import {
@@ -74,9 +77,9 @@ const DELETED_KEYS_STORE_KEY = "rabtv_cloud_sync_deleted_keys_v1";
 const DELETED_ITEMS_STORE_KEY = "rabtv_cloud_sync_deleted_items_v1";
 const SYNC_META_STORE_KEY = "rabtv_cloud_sync_meta_v1";
 
-const NORMAL_DEBOUNCE_MS = 3_500;
-const PLAYBACK_DEBOUNCE_MS = 12_000;
-const HEARTBEAT_PULL_MS = 5 * 60_000;
+const NORMAL_DEBOUNCE_MS = 6_000;
+const PLAYBACK_DEBOUNCE_MS = 25_000;
+const HEARTBEAT_PULL_MS = 15 * 60_000;
 const MAX_VALUE_CHARS = 95_000;
 const MAX_HISTORY_ITEMS = 240;
 const MAX_TOMBSTONES_PER_BUCKET = 300;
@@ -396,9 +399,12 @@ export function getLegacyAccountLookupKeys(primaryKey: string): string[] {
   if (primaryKey === "acct_admin_rabbit") {
     push("rabbit");
     push("acct_web_rabbit");
+    // Strictly isolate Admin from any mutable display-name drift (e.g. testing Bugz)
+    return candidates;
   }
   if (primaryKey.startsWith("acct_web_")) {
     push(primaryKey.slice("acct_web_".length));
+    return candidates;
   }
 
   if (typeof window !== "undefined") {
@@ -1014,7 +1020,8 @@ function mergeHouseholdProfilesValues(
       ingest(localArr, localTs);
     }
 
-    return JSON.stringify(Array.from(byId.values()).slice(0, 6));
+    const { deduped } = deduplicateHouseholdProfiles(Array.from(byId.values()));
+    return JSON.stringify(deduped.slice(0, 6));
   } catch {
     return remoteTs >= localTs ? remoteRaw : localRaw;
   }
@@ -1367,6 +1374,11 @@ function applyMergedValuesToLocalStorage(mergeRes: PureMergeResult): number {
       // ignore
     }
     try {
+      reconcileActiveProfileToLocalStorage();
+    } catch {
+      // ignore
+    }
+    try {
       applyAllSettingsToDocument();
     } catch {
       // ignore
@@ -1502,9 +1514,9 @@ export async function runCloudProfileSync(options?: {
         prevMeta.accountKey === accountKey ? prevMeta.confirmedCloudSavedAt : 0;
 
       if (shouldPushRemote) {
-        // Non-destructive v1 backup before writing v2 schema for the first time
-        if (vault.v === 1 && !vault.legacyArchiveV1) {
-          vault.legacyArchiveV1 = JSON.parse(JSON.stringify(vault.accounts || {}));
+        // Drop oversized v1 duplicate archive once v2 accounts are active to keep Gist lean
+        if (vault.legacyArchiveV1) {
+          delete vault.legacyArchiveV1;
         }
 
         const displayName =
@@ -1692,7 +1704,7 @@ export function initCloudProfileSync(): () => void {
 
   // 2. Periodic gentle pull while tab/app is visible (ETag-cached)
   heartbeatTimer = window.setInterval(() => {
-    if (!document.hidden && getActiveCloudSyncAccountKey()) {
+    if (!document.hidden && !isAppUserIdle() && getActiveCloudSyncAccountKey()) {
       void runCloudProfileSync({ force: false, reason: "heartbeat" });
     }
   }, HEARTBEAT_PULL_MS);
@@ -1732,7 +1744,7 @@ export function initCloudProfileSync(): () => void {
   };
 
   const onAppEvent = () => {
-    if (!isApplyingRemote) {
+    if (!isApplyingRemote && pendingDirty) {
       scheduleDebouncedPush(NORMAL_DEBOUNCE_MS);
     }
   };
