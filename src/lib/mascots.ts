@@ -197,10 +197,58 @@ export async function syncRemoteMascotBadges(
   const timer = window.setTimeout(() => controller.abort(), 5000);
 
   try {
+    const env = ((import.meta as any)?.env || {}) as Record<string, string | undefined>;
+    const pat = (env.VITE_GH_PAT || env.VITE_WEB_GIST_PAT || "").trim();
+    const headers: Record<string, string> = {
+      Accept: "application/vnd.github+json",
+    };
+    if (pat) {
+      headers.Authorization = `Bearer ${pat}`;
+    }
+    let prevCache: { etag?: string; filenames?: string[] } = {};
+    try {
+      const rawPrev = localStorage.getItem(REMOTE_MASCOT_CACHE_KEY);
+      if (rawPrev) prevCache = JSON.parse(rawPrev) || {};
+      if (prevCache.etag) headers["If-None-Match"] = prevCache.etag;
+    } catch {
+      // ignore
+    }
+
     const res = await fetch(GITHUB_MASCOT_API_URL, {
-      headers: { Accept: "application/vnd.github+json" },
+      headers,
       signal: controller.signal,
     });
+    if (res.status === 304) {
+      try {
+        localStorage.setItem(
+          REMOTE_MASCOT_CACHE_KEY,
+          JSON.stringify({
+            checkedAt: Date.now(),
+            etag: prevCache.etag,
+            filenames: Array.isArray(prevCache.filenames) ? prevCache.filenames : [],
+          })
+        );
+      } catch {
+        // ignore
+      }
+      return getAllCustomMascotBadges();
+    }
+    if (res.status === 403 || res.status === 429) {
+      // Back off for 6 hours on rate-limit instead of retrying every open
+      try {
+        localStorage.setItem(
+          REMOTE_MASCOT_CACHE_KEY,
+          JSON.stringify({
+            checkedAt: Date.now() - (REMOTE_MASCOT_TTL_MS - 6 * 60 * 60 * 1000),
+            etag: prevCache.etag,
+            filenames: Array.isArray(prevCache.filenames) ? prevCache.filenames : [],
+          })
+        );
+      } catch {
+        // ignore
+      }
+      return getAllCustomMascotBadges();
+    }
     if (!res.ok) return getAllCustomMascotBadges();
     const items = await res.json();
     if (!Array.isArray(items)) return getAllCustomMascotBadges();
@@ -217,10 +265,11 @@ export async function syncRemoteMascotBadges(
         a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
       );
 
+    const etag = res.headers.get("etag") || prevCache.etag;
     try {
       localStorage.setItem(
         REMOTE_MASCOT_CACHE_KEY,
-        JSON.stringify({ checkedAt: Date.now(), filenames })
+        JSON.stringify({ checkedAt: Date.now(), etag, filenames })
       );
     } catch {
       // ignore storage quota errors
