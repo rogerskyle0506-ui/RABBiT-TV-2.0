@@ -206,6 +206,87 @@ interface GistCacheSlot {
 const slots = new Map<string, GistCacheSlot>();
 let cachedRegistry: GistRegistrySchema | null = null;
 let lastGlobalWriteError: string | null = null;
+
+// === GitHub-Server-Confirmed Clock Calibration (Cannot Be Spoofed by Client Clock) ===
+let lastGitHubServerOffsetMs = 0;
+let lastGitHubServerConfirmedAt = 0;
+let lastGitHubPatchServerMs = 0;
+
+function recordGitHubServerClock(ms: number, isPatch = false): void {
+  if (!Number.isFinite(ms) || ms < 1_700_000_000_000) return;
+  lastGitHubServerOffsetMs = ms - Date.now();
+  lastGitHubServerConfirmedAt = Date.now();
+  if (isPatch) {
+    lastGitHubPatchServerMs = ms;
+  }
+}
+
+/**
+ * Returns the current time calibrated against GitHub's actual server clock
+ * (Date header + Gist PATCH `updated_at`), with a flag indicating whether
+ * GitHub server confirmation has occurred in this session.
+ */
+export function getVerifiedGitHubServerTimeMs(): {
+  ms: number;
+  iso: string;
+  confirmedByGitHub: boolean;
+} {
+  const confirmed = lastGitHubServerConfirmedAt > 0;
+  const ms = confirmed ? Date.now() + lastGitHubServerOffsetMs : Date.now();
+  return {
+    ms,
+    iso: new Date(ms).toISOString(),
+    confirmedByGitHub: confirmed,
+  };
+}
+
+export function getLastPatchServerTimestampMs(): number {
+  return lastGitHubPatchServerMs;
+}
+
+// === 24/7 Idle / "Left-On" Gist API Conservation Guard ===
+// If someone leaves the app or website sitting open 24/7 (or screensaver is active),
+// non-forced background Gist reads pause completely until a human interacts again!
+const USER_IDLE_CUTOFF_MS = 15 * 60_000; // 15 minutes without interaction
+let lastUserActivityAt = Date.now();
+let idleListenersInstalled = false;
+
+export function touchUserActivity(): void {
+  lastUserActivityAt = Date.now();
+}
+
+export function getLastUserActivityAt(): number {
+  return lastUserActivityAt;
+}
+
+export function isAppUserIdle(thresholdMs = USER_IDLE_CUTOFF_MS): boolean {
+  if (typeof document !== "undefined" && document.hidden) return true;
+  return Date.now() - lastUserActivityAt >= thresholdMs;
+}
+
+function ensureIdleActivityListeners(): void {
+  if (idleListenersInstalled || typeof window === "undefined") return;
+  idleListenersInstalled = true;
+  let lastThrottle = 0;
+  const markActive = () => {
+    const now = Date.now();
+    if (now - lastThrottle < 3000) return;
+    lastThrottle = now;
+    lastUserActivityAt = now;
+  };
+  const opts: AddEventListenerOptions = { passive: true, capture: true };
+  window.addEventListener("pointerdown", markActive, opts);
+  window.addEventListener("keydown", markActive, opts);
+  window.addEventListener("touchstart", markActive, opts);
+  window.addEventListener("wheel", markActive, opts);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) markActive();
+  });
+}
+
+if (typeof window !== "undefined") {
+  ensureIdleActivityListeners();
+}
 let cachedRegistryAt = 0;
 let registryLoadInFlight: Promise<GistRegistrySchema> | null = null;
 const bucketCreateInFlight = new Map<string, Promise<string | null>>();
@@ -552,6 +633,11 @@ export async function fetchGistSnapshot(options?: {
     return slot.snapshot;
   }
 
+  // 24/7 Idle / "Left-On" Guard: never burn GitHub API calls on background polls while user is idle or tab hidden!
+  if (!options?.force && slot.snapshot && isAppUserIdle()) {
+    return slot.snapshot;
+  }
+
   if (slot.rateLimitedUntil > now) {
     slot.lastError = `GitHub rate-limited until ${new Date(slot.rateLimitedUntil).toLocaleTimeString()}`;
     return slot.snapshot;
@@ -585,7 +671,12 @@ export async function fetchGistSnapshot(options?: {
 
         const dateHeader = res.headers.get("date");
         const parsedServerMs = dateHeader ? Date.parse(dateHeader) : NaN;
-        const serverTimeMs = !isNaN(parsedServerMs) ? parsedServerMs : Date.now();
+        if (!isNaN(parsedServerMs)) {
+          recordGitHubServerClock(parsedServerMs, false);
+        }
+        const serverTimeMs = !isNaN(parsedServerMs)
+          ? parsedServerMs
+          : getVerifiedGitHubServerTimeMs().ms;
 
         if (res.status === 304 && slot.snapshot) {
           slot.lastError = null;
@@ -915,8 +1006,21 @@ function patchSingleGistDirect(
         const updated = await res.json().catch(() => null);
         const etag = res.headers.get("etag") || null;
         const dateHeader = res.headers.get("date");
-        const parsedServerMs = dateHeader ? Date.parse(dateHeader) : NaN;
-        const serverTimeMs = !isNaN(parsedServerMs) ? parsedServerMs : Date.now();
+        const parsedDateHeader = dateHeader ? Date.parse(dateHeader) : NaN;
+        const parsedBodyUpdatedAt =
+          typeof updated?.updated_at === "string" ? Date.parse(updated.updated_at) : NaN;
+        // GitHub's JSON `updated_at` is ALWAYS server-generated & readable even under strict browser CORS!
+        const confirmedMs = !isNaN(parsedDateHeader)
+          ? parsedDateHeader
+          : !isNaN(parsedBodyUpdatedAt)
+            ? parsedBodyUpdatedAt
+            : NaN;
+        if (!isNaN(confirmedMs)) {
+          recordGitHubServerClock(confirmedMs, true);
+        }
+        const serverTimeMs = !isNaN(confirmedMs)
+          ? confirmedMs
+          : getVerifiedGitHubServerTimeMs().ms;
 
         if (updated && typeof updated.files === "object") {
           const nextFiles = updated.files as Record<string, GistFilePayload>;
