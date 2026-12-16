@@ -606,19 +606,8 @@ async function isTrialsAllowedByAdminConfigStrict(gist: any): Promise<{
 
 function isKeyEntryAdminRevoked(item: any): boolean {
   if (!item || typeof item !== "object") return false;
-  if (item.revoked === true) return true;
-  // Legacy manual revoke: active === false with no prior claim fields
-  if (
-    item.active === false &&
-    !item.apkClaimed &&
-    !item.webClaimed &&
-    !item.usedBy &&
-    !item.claimedAt &&
-    !item.deviceId
-  ) {
-    return true;
-  }
-  return false;
+  // ONLY explicit `revoked === true` means Admin revoked it; legacy `active === false` means APK was claimed!
+  return item.revoked === true;
 }
 
 async function validateLifetimeKeyInGist(gist: any, rawKey: string): Promise<{
@@ -733,8 +722,7 @@ async function buildKeysJsonPatchForWebClaim(
           ? entry
           : { key: String(entry), active: true };
       const apkAlreadyClaimed = Boolean(
-        base.apkClaimed ||
-          (base.active === false && (base.usedBy || base.claimedAt || base.deviceId))
+        base.apkClaimed || (!base.revoked && base.active === false)
       );
       return {
         ...base,
@@ -1202,7 +1190,7 @@ function detectStableDeviceBrandModel(platformFallback: string): string {
   // Android model token inside UA (e.g. "Android 14; Armor X32 Build/...")
   const androidModel = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/|\))/i);
   if (androidModel && androidModel[1]) {
-    const cleaned = androidModel[1].replace(/ wv /gi, "").trim();
+    const cleaned = androidModel[1].replace(/\bwv\b/gi, "").trim();
     if (cleaned && cleaned.toLowerCase() !== "k") {
       return `Android ${cleaned.slice(0, 32)}`;
     }
@@ -1380,7 +1368,8 @@ async function registerWebAccountInternal(input: {
   );
   const deviceTokenHash = await sha256B64u(`dt:${proof.deviceToken}`);
   const hwHash = await sha256B64u(`hw:${proof.hardwareHash}`);
-  const now = Date.now();
+  const ghClock = getVerifiedGitHubServerTimeMs();
+  const now = ghClock.ms;
 
   const cleanAge =
     typeof input.age === "number" && Number.isFinite(input.age) && input.age >= 1 && input.age <= 120
