@@ -94,21 +94,12 @@ function getKeyDualSlotState(kObj: any): {
  anyClaimed: boolean;
  bothClaimed: boolean;
 } {
- const revoked = Boolean(
-  kObj?.revoked === true ||
-   (kObj?.active === false &&
-    !kObj?.apkClaimed &&
-    !kObj?.webClaimed &&
-    !kObj?.usedBy &&
-    !kObj?.claimedAt &&
-    !kObj?.deviceId)
- );
+ // ONLY explicit `revoked === true` means Admin revoked the key.
+ // Any legacy key with `active === false` (older APKs that only flipped `active: false`) is APK Claimed!
+ const revoked = Boolean(kObj?.revoked === true);
  const webClaimed = Boolean(kObj?.webClaimed === true);
  const apkClaimed = Boolean(
-  kObj?.apkClaimed === true ||
-   (!revoked &&
-    kObj?.active === false &&
-    (kObj?.usedBy || kObj?.claimedAt || kObj?.deviceId))
+  kObj?.apkClaimed === true || (!revoked && kObj?.active === false)
  );
  return {
   revoked,
@@ -443,26 +434,37 @@ export function AdminPanel({
  [remoteKeys]
  );
 
+ const isKeyWebClaimedLive = (kObj: any, st: ReturnType<typeof getKeyDualSlotState>) => {
+ if (st.webClaimed) return true;
+ const keyTail = String(kObj?.key || "").trim().slice(-4).toUpperCase();
+ if (keyTail.length < 4) return false;
+ return webLoginRecords.some(
+  (w) => w.accessType === "lifetime" && w.keyHint === keyTail
+ );
+ };
+
  const keyStats = useMemo(() => {
- let openCount = 0;
+ let unclaimedCount = 0;
  let claimedCount = 0;
  for (const k of remoteKeys) {
  const st = getKeyDualSlotState(k);
- if (!st.revoked && !st.bothClaimed) openCount++;
- if (st.anyClaimed) claimedCount++;
+ const anyClaimedLive = st.apkClaimed || isKeyWebClaimedLive(k, st);
+ if (!st.revoked && !anyClaimedLive) unclaimedCount++;
+ if (!st.revoked && anyClaimedLive) claimedCount++;
  }
  return {
  total: remoteKeys.length,
- active: openCount,
+ active: unclaimedCount,
  used: claimedCount,
  };
- }, [remoteKeys]);
+ }, [remoteKeys, webLoginRecords]);
 
  const filteredKeys = useMemo(() => {
  return remoteKeys.filter((kObj) => {
  const st = getKeyDualSlotState(kObj);
- if (keyFilterMode === "active" && (st.revoked || st.bothClaimed)) return false;
- if (keyFilterMode === "used" && !st.anyClaimed) return false;
+ const anyClaimedLive = st.apkClaimed || isKeyWebClaimedLive(kObj, st);
+ if (keyFilterMode === "active" && (st.revoked || anyClaimedLive)) return false;
+ if (keyFilterMode === "used" && (st.revoked || !anyClaimedLive)) return false;
 
  if (keySearchQuery.trim()) {
  const q = keySearchQuery.trim().toLowerCase();
@@ -617,7 +619,7 @@ export function AdminPanel({
 
  const handleModifyKeyStatus = async (
  targetKey: string,
- action: "toggle" | "delete" | "reset_locks",
+ action: "toggle" | "delete" | "reset_locks" | "mark_apk_claimed",
  matchedWebUsername?: string
  ) => {
  resetInactivityTimer();
@@ -651,13 +653,26 @@ export function AdminPanel({
    owner: item.owner || item.usedBy || "Admin Approved Rebind",
   };
  }
+ if (action === "mark_apk_claimed") {
+  return {
+   ...item,
+   key: kVal,
+   revoked: false,
+   active: false,
+   apkClaimed: true,
+   usedBy: item.usedBy || item.owner || "Admin Verified APK",
+  };
+ }
  const st = getKeyDualSlotState(item);
  const nextRevoked = !st.revoked;
+ // Preserve prior apkClaimed status so tapping Revoke -> Restore NEVER resets a claimed key to Unclaimed!
+ const preservedApkClaimed = Boolean(item.apkClaimed === true || st.apkClaimed);
  return {
  ...item,
  key: kVal,
  revoked: nextRevoked,
- active: nextRevoked ? false : !st.apkClaimed,
+ apkClaimed: preservedApkClaimed,
+ active: nextRevoked ? false : !preservedApkClaimed,
  owner: item.owner || item.usedBy || "Admin Recycled",
  };
  }
@@ -995,7 +1010,7 @@ export function AdminPanel({
  <span className="block text-[10px] text-amber-300/95 font-bold">
  {isVaultLocked
  ? "● Vault Locked"
- : `● ${keyStats.active} Active Keys • ${activeNotifs.length} Toasts`}
+ : `● ${keyStats.active} Unclaimed • ${keyStats.used} Claimed`}
  </span>
  </div>
  </div>
@@ -1378,7 +1393,7 @@ export function AdminPanel({
  <div className="pt-2.5 border-t border-red-500/25 space-y-2 w-full box-border">
  <div className="flex flex-wrap items-center justify-between gap-2">
  <span className="text-[11px] font-extrabold text-slate-200">
- {keyStats.active} Active • {keyStats.used} Used
+ {keyStats.active} Unclaimed • {keyStats.used} Claimed
  </span>
  <div className="flex items-center gap-1.5">
  <button
@@ -1410,8 +1425,8 @@ export function AdminPanel({
  {(
  [
  { id: "all", label: `All (${keyStats.total})` },
- { id: "active", label: `Active (${keyStats.active})` },
- { id: "used", label: `Used (${keyStats.used})` },
+ { id: "active", label: `Unclaimed (${keyStats.active})` },
+ { id: "used", label: `Claimed (${keyStats.used})` },
  ] as { id: KeyFilterMode; label: string }[]
  ).map((mode) => (
  <button
@@ -1523,14 +1538,21 @@ export function AdminPanel({
  </span>
  </div>
 
- {/* ADMIN-ONLY Exact GitHub-Server-Confirmed Last Login Timestamp (Minute + Second) */}
- <div className="rounded-lg bg-white/[0.04] border border-white/10 px-2 py-1 text-[10px] text-slate-300 flex items-center justify-between gap-1.5">
- <span className="font-bold text-slate-400 shrink-0">
- 🕒 Last Login{(kObj.lastLoginServerConfirmed || matchedWebAcct?.lastLoginServerConfirmed) ? " (GH✓)" : ""}:
+ {/* ADMIN-ONLY Exact GitHub-Server-Confirmed Last Login Timestamp (Full Date + Hour:Min:Sec, No Truncation!) */}
+ <div className="rounded-lg bg-white/[0.04] border border-white/10 px-2 py-1.5 text-[10px] text-slate-300 space-y-0.5">
+ <div className="flex items-center justify-between gap-1.5">
+ <span className="font-bold text-slate-400">
+ 🕒 Last Active{(kObj.lastLoginServerConfirmed || matchedWebAcct?.lastLoginServerConfirmed) ? " (GH✓)" : ""}:
  </span>
- <span className={`font-mono font-bold truncate ${exactLastLoginLabel ? "text-amber-200" : "text-slate-500"}`}>
- {exactLastLoginLabel || "Never logged in"}
+ {kObj.lastLoginPlatform && (
+ <span className="text-[9px] font-bold text-cyan-300 truncate max-w-[140px]">
+ {kObj.lastLoginPlatform}
  </span>
+ )}
+ </div>
+ <div className={`font-mono text-[10.5px] font-bold break-words ${exactLastLoginLabel ? "text-amber-200" : (webClaimedNow || slotState.apkClaimed) ? "text-emerald-300" : "text-slate-500"}`}>
+ {exactLastLoginLabel || ((webClaimedNow || slotState.apkClaimed) ? "Claimed (pre-tracking — updates on next open)" : "Never logged in")}
+ </div>
  </div>
 
  {(webClaimedNow || slotState.apkClaimed) && !slotState.revoked && (
@@ -1547,6 +1569,19 @@ export function AdminPanel({
  title="Approve manual reinstall verification and reset Web + APK device locks"
  >
  🔓 Approve Re-Bind / Reset Device Lock
+ </button>
+ )}
+
+ {!slotState.apkClaimed && !slotState.revoked && (
+ <button
+ type="button"
+ onClick={() =>
+  void handleModifyKeyStatus(kObj.key, "mark_apk_claimed")
+ }
+ className="w-full py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/50 border border-emerald-400/45 text-emerald-100 text-[10px] font-extrabold transition cursor-pointer"
+ title="Mark this key's Android APK slot as claimed"
+ >
+ 📱 Mark APK Slot Claimed
  </button>
  )}
 
