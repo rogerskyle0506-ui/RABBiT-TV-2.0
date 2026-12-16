@@ -161,11 +161,15 @@ function assertSafeVaultFileName(fileName: string): string {
 
 // ─── Web IndexedDB Fallback (Zero localStorage Quota Bloat!) ─────────────────
 
+let sharedWebVaultDbPromise: Promise<IDBDatabase | null> | null = null;
+
 function openWebVaultDb(): Promise<IDBDatabase | null> {
   if (typeof window === "undefined" || !("indexedDB" in window)) {
     return Promise.resolve(null);
   }
-  return new Promise((resolve) => {
+  if (sharedWebVaultDbPromise) return sharedWebVaultDbPromise;
+
+  sharedWebVaultDbPromise = new Promise((resolve) => {
     try {
       const req = window.indexedDB.open(IDB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -174,12 +178,31 @@ function openWebVaultDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(IDB_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          sharedWebVaultDbPromise = null;
+        };
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          sharedWebVaultDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        sharedWebVaultDbPromise = null;
+        resolve(null);
+      };
     } catch {
+      sharedWebVaultDbPromise = null;
       resolve(null);
     }
   });
+  return sharedWebVaultDbPromise;
 }
 
 async function webIdbWrite(key: string, value: string): Promise<boolean> {
