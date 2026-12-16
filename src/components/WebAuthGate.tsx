@@ -65,8 +65,12 @@ import {
   saveAgeLockPinSecure,
   isValidAgeLockPin,
   applyAllSettingsToDocument,
+  getOrCreateDeviceId,
 } from "@/lib/settings";
-import { triggerOpenTrialUpgradeChat } from "@/lib/activation-chat";
+import {
+  triggerOpenTrialUpgradeChat,
+  sendUserActivationChatMessage,
+} from "@/lib/activation-chat";
 import { resolveRepoAsset } from "@/lib/assets";
 import { bgAudio } from "@/lib/background-audio";
 import { getDefaultHeartbeatStationUrl } from "@/components/sidebar";
@@ -308,6 +312,10 @@ export function WebAuthGate({
     EMPTY_ONBOARDING_TASTE_DRAFT
   );
   const [mascotErrorMsg, setMascotErrorMsg] = useState<string | null>(null);
+  const [verifyChatOpen, setVerifyChatOpen] = useState<boolean>(false);
+  const [verifyChatInput, setVerifyChatInput] = useState<string>("");
+  const [verifyChatSending, setVerifyChatSending] = useState<boolean>(false);
+  const [verifyChatStatus, setVerifyChatStatus] = useState<string | null>(null);
   const [handleErrorMsg, setHandleErrorMsg] = useState<string | null>(null);
   const [ageLockInput, setAgeLockInput] = useState<string>("");
   const [showPinDigits, setShowPinDigits] = useState<boolean>(false);
@@ -1267,6 +1275,20 @@ export function WebAuthGate({
         if (res.code === "TRIAL_EXPIRED" && (res.username || username)) {
           setExpiredTrialUsername(res.username || username);
         }
+        if (
+          res.code === "REINSTALL_VERIFICATION_REQUIRED" ||
+          res.code === "DEVICE_BOUND_ELSEWHERE"
+        ) {
+          const mismatchTxt =
+            Array.isArray(res.mismatchedSignals) && res.mismatchedSignals.length > 0
+              ? ` (${res.mismatchedSignals.join(", ")} changed)`
+              : "";
+          setVerifyChatInput(
+            `Hi Rabbit, I'm trying to get back into my account "${username}" after a reinstall/device change${mismatchTxt}. Can you verify me?`
+          );
+          setVerifyChatStatus(null);
+          setVerifyChatOpen(true);
+        }
         return;
       }
 
@@ -1689,8 +1711,10 @@ export function WebAuthGate({
                 className="rounded-2xl border-2 border-red-400/75 bg-red-950/90 px-3.5 py-3 text-xs font-bold text-red-100 leading-relaxed space-y-2.5"
               >
                 <p>
-                  {errorCode === "DEVICE_BOUND_ELSEWHERE"
-                    ? "🔒 Device Lock Active"
+                  {errorCode === "REINSTALL_VERIFICATION_REQUIRED"
+                    ? "🛡️ Manual Admin Verification Required"
+                    : errorCode === "DEVICE_BOUND_ELSEWHERE"
+                      ? "🔒 Device Lock Active"
                     : errorCode === "TRIAL_EXPIRED"
                       ? "⏳ 7-Day Trial Ended"
                       : errorCode === "USERNAME_TAKEN"
@@ -1704,6 +1728,70 @@ export function WebAuthGate({
                             : "⚠️ Access Denied"}
                 </p>
                 <p className="font-semibold text-white/95">{errorMsg}</p>
+
+                {(errorCode === "REINSTALL_VERIFICATION_REQUIRED" ||
+                  errorCode === "DEVICE_BOUND_ELSEWHERE") && (
+                  <div className="pt-2 border-t border-white/15 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setVerifyChatOpen((v) => !v)}
+                      className="w-full h-10 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:brightness-110 text-xs font-black text-slate-950 shadow-lg cursor-pointer"
+                    >
+                      {verifyChatOpen
+                        ? "✕ Hide Admin Verification Chat"
+                        : "💬 Message Rabbit to Verify Account"}
+                    </button>
+
+                    {verifyChatOpen && (
+                      <div className="space-y-2 rounded-xl bg-black/75 border border-amber-400/40 p-2.5">
+                        <p className="text-[10.5px] font-bold text-amber-200 leading-snug">
+                          Tell Rabbit who you are (name, old device, or why it changed). Once Rabbit verifies you, tap Sign In again!
+                        </p>
+                        <textarea
+                          rows={2}
+                          value={verifyChatInput}
+                          onChange={(e) => setVerifyChatInput(e.target.value)}
+                          placeholder="Hi Rabbit, it's me..."
+                          className="w-full rounded-xl border border-white/20 bg-zinc-950 px-2.5 py-2 text-xs font-bold text-white focus:outline-none focus:ring-2 focus:ring-amber-400 resize-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={verifyChatSending || !verifyChatInput.trim()}
+                          onClick={async () => {
+                            const uname = (userRef.current?.value || "").trim() || "Web Member";
+                            setVerifyChatSending(true);
+                            setVerifyChatStatus(null);
+                            try {
+                              const devId = getOrCreateDeviceId();
+                              const sent = await sendUserActivationChatMessage({
+                                name: uname,
+                                age: 18,
+                                messageText: `[VERIFY RE-BIND] ${verifyChatInput.trim()}`,
+                                deviceId: devId,
+                                source: "activation",
+                              });
+                              setVerifyChatStatus(
+                                sent.ok
+                                  ? "✅ Sent to Rabbit's Admin Inbox! Once Rabbit confirms & resets your device lock, tap Sign In."
+                                  : sent.errorMsg || "⚠️ Could not send right now. Try texting Rabbit."
+                              );
+                            } finally {
+                              setVerifyChatSending(false);
+                            }
+                          }}
+                          className="w-full h-9 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-xs font-black text-white cursor-pointer"
+                        >
+                          {verifyChatSending ? "Sending to Rabbit..." : "➤ Send Verification Message to Rabbit"}
+                        </button>
+                        {verifyChatStatus && (
+                          <p className="text-[10.5px] font-bold text-emerald-300 text-center">
+                            {verifyChatStatus}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {suggestSignInUser !== null && mode !== "login" && (
                   <button
