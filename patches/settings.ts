@@ -653,7 +653,7 @@ export function saveAgeLockCode(pin: string): boolean {
  */
 export async function saveAgeLockPinSecure(
   pin: string,
-  scrubLegacyPlaintext = false
+  scrubLegacyPlaintext = true
 ): Promise<boolean> {
   const clean = String(pin || "").trim();
   if (!isValidAgeLockPin(clean)) return false;
@@ -685,12 +685,20 @@ export async function verifyAgeLockPin(inputPin: string): Promise<boolean> {
     if (constantTimeEqual(computed, storedHash)) return true;
   }
 
-  // Fallback for legacy plain-text PINs & automatic hash upgrade
+  // Fallback for legacy plain-text PINs -> auto-upgrade to SHA-256 & scrub plaintext
   const legacyPlain = readSetting(AGE_LOCK_PIN_KEY);
   if (legacyPlain && constantTimeEqual(clean, legacyPlain.trim())) {
     const upgradedHash = await hashPinSha256(clean);
     writeSetting(AGE_LOCK_PIN_HASH_KEY, upgradedHash, false);
     writeSetting(AGE_LOCK_PIN_SUFFIX_KEY, clean.slice(-4), false);
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem(AGE_LOCK_PIN_KEY);
+        memoryCache.delete(AGE_LOCK_PIN_KEY);
+      } catch {
+        // ignore
+      }
+    }
     return true;
   }
 
@@ -1594,6 +1602,13 @@ export function applyAllSettingsToDocument(): void {
 // ==========================================
 // AGE TIER & RATING VERIFICATION HELPERS
 // ==========================================
+
+export function hasSavedUserAge(): boolean {
+  const saved = readSetting(USER_AGE_KEY);
+  if (!saved) return false;
+  const parsed = parseInt(saved, 10);
+  return Number.isFinite(parsed) && parsed >= 1 && parsed <= 120;
+}
 
 export function getSavedUserAge(): number {
   const saved = readSetting(USER_AGE_KEY);
