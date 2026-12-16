@@ -181,10 +181,27 @@ export interface AuditLogEntry {
 export interface RemoteKeyRecord {
   key: string;
   active: boolean;
+  revoked?: boolean;
   owner?: string;
   usedBy?: string;
+  apkClaimed?: boolean;
+  apkUsedBy?: string;
+  apkDeviceId?: string;
+  apkClaimedAt?: string;
+  apkLastLoginAt?: string;
+  webClaimed?: boolean;
+  webUsedBy?: string;
+  webDeviceId?: string;
+  webPlatform?: string;
+  webClaimedAt?: string;
+  webLastLoginAt?: string;
+  lastLoginAt?: string;
+  lastLoginServerConfirmed?: boolean;
+  lastLoginPlatform?: string;
   createdAt?: string;
+  claimedAt?: string;
   revokedReason?: string;
+  [extra: string]: unknown;
 }
 
 export interface RemoteToastRecord {
@@ -648,19 +665,30 @@ const ADMIN_SNAPSHOT_FILES = [
   "audit_log.json",
 ] as const;
 
-async function fetchRawGistFiles(): Promise<Record<string, { content?: string }> | null> {
+const RUNTIME_PUBLIC_FILES = [
+  "sources_manifest.json",
+  "admin_config.json",
+  "branding_config.json",
+  "adblock_overrides.json",
+  "user_enforcement.json",
+] as const;
+
+async function fetchRawGistFiles(
+  force = false,
+  fileNames: readonly string[] = ADMIN_SNAPSHOT_FILES
+): Promise<Record<string, { content?: string }> | null> {
   const { gistId, token, usingPersonalVault } = resolveAdminGistConfig();
   if (!gistId) return null;
 
   const opts = {
     gistId: usingPersonalVault ? gistId : undefined,
     token: usingPersonalVault ? token : undefined,
-    force: true,
-    maxAgeMs: 0,
+    force,
+    maxAgeMs: force ? 0 : 45_000,
   };
 
   const entries = await Promise.all(
-    ADMIN_SNAPSHOT_FILES.map(async (fn) => {
+    fileNames.map(async (fn) => {
       const content = await readGistFileText(fn, opts);
       return [fn, content !== null ? { content } : undefined] as const;
     })
@@ -673,7 +701,7 @@ async function fetchRawGistFiles(): Promise<Record<string, { content?: string }>
   return out;
 }
 
-export async function fetchFullAdminSnapshot(): Promise<{
+export async function fetchFullAdminSnapshot(force = false): Promise<{
   ok: boolean;
   snapshot: FullAdminSnapshot;
   error?: string;
@@ -691,7 +719,7 @@ export async function fetchFullAdminSnapshot(): Promise<{
   };
 
   try {
-    const files = await fetchRawGistFiles();
+    const files = await fetchRawGistFiles(force);
     if (!files) {
       return {
         ok: false,
@@ -705,14 +733,12 @@ export async function fetchFullAdminSnapshot(): Promise<{
       ? rawKeys.map((item) =>
           typeof item === "object" && item !== null
             ? {
+                ...item,
                 key: String(item.key ?? ""),
                 active: Boolean(item.active),
-                owner: item.owner,
-                usedBy: item.usedBy,
-                createdAt: item.createdAt,
-                revokedReason: item.revokedReason,
+                revoked: Boolean(item.revoked === true),
               }
-            : { key: String(item), active: true, owner: "Legacy" }
+            : { key: String(item), active: true, revoked: false, owner: "Legacy" }
         )
       : [];
 
@@ -843,12 +869,15 @@ export async function commitAdminGistFiles(options: {
   }
 
   try {
-    // Read latest audit log first so hash-chain stays intact across devices
-    const existingFiles = (await fetchRawGistFiles()) || {};
-    const existingAudit = safeJsonParse<AuditLogEntry[]>(
-      existingFiles["audit_log.json"]?.content,
-      []
-    );
+    // Read ONLY audit_log.json (instead of all 9 files!) to preserve hash chain & Gist quota
+    const { gistId: auditGistId, usingPersonalVault: auditPersonal } = resolveAdminGistConfig();
+    const rawAuditText = await readGistFileText("audit_log.json", {
+      gistId: auditPersonal ? auditGistId : undefined,
+      token: auditPersonal ? token : undefined,
+      force: false,
+      maxAgeMs: 15_000,
+    });
+    const existingAudit = safeJsonParse<AuditLogEntry[]>(rawAuditText || undefined, []);
     const prevHash = existingAudit[0]?.entryHash || "GENESIS";
     const actor = getAdminActorName();
     const timestamp = Date.now();
@@ -996,12 +1025,68 @@ export async function refreshRemoteRuntimeConfig(
     return { manifest: cachedManifest.data, branding: cachedBranding.data };
   }
 
-  const res = await fetchFullAdminSnapshot();
-  if (res.ok) {
-    return {
-      manifest: res.snapshot.manifest,
-      branding: res.snapshot.branding,
-    };
+  try {
+    const files = await fetchRawGistFiles(force, RUNTIME_PUBLIC_FILES);
+    if (files) {
+      const parsedManifest = safeJsonParse<Partial<SourcesManifest>>(
+        files["sources_manifest.json"]?.content,
+        {}
+      );
+      const manifest: SourcesManifest = {
+        version: Number(parsedManifest.version) || 1,
+        updatedAt: Number(parsedManifest.updatedAt) || Date.now(),
+        providers:
+          Array.isArray(parsedManifest.providers) && parsedManifest.providers.length > 0
+            ? parsedManifest.providers
+                .map((p, idx) => ({
+                  ...p,
+                  priority: Number(p.priority) || idx + 1,
+                  tier: p.tier === 1 ? 1 : 2,
+                  enabled: p.enabled !== false,
+                }))
+                .sort((a, b) => a.priority - b.priority)
+            : DEFAULT_CINEMA_PROVIDERS.map((p) => ({ ...p })),
+        overrides: Array.isArray(parsedManifest.overrides) ? parsedManifest.overrides : [],
+        revisions: Array.isArray(parsedManifest.revisions)
+          ? parsedManifest.revisions.slice(0, MAX_REVISIONS)
+          : [],
+      };
+      const parsedAdminCfg = safeJsonParse<Partial<BrandingAndFlagsConfig>>(
+        files["admin_config.json"]?.content,
+        {}
+      );
+      const parsedBrandingCfg = safeJsonParse<Partial<BrandingAndFlagsConfig>>(
+        files["branding_config.json"]?.content,
+        {}
+      );
+      const adminTs = Number(parsedAdminCfg?.updatedAt) || 0;
+      const brandingTs = Number(parsedBrandingCfg?.updatedAt) || 0;
+      const branding: BrandingAndFlagsConfig =
+        adminTs > brandingTs
+          ? { ...DEFAULT_BRANDING_CONFIG, ...parsedBrandingCfg, ...parsedAdminCfg }
+          : { ...DEFAULT_BRANDING_CONFIG, ...parsedAdminCfg, ...parsedBrandingCfg };
+      const adblockRules = safeJsonParse<AdBlockRule[]>(
+        files["adblock_overrides.json"]?.content,
+        []
+      );
+      const enforcement = safeJsonParse<UserEnforcementRecord[]>(
+        files["user_enforcement.json"]?.content,
+        []
+      );
+
+      writeLocalCache(LOCAL_MANIFEST_CACHE_KEY, manifest);
+      writeLocalCache(LOCAL_BRANDING_CACHE_KEY, branding);
+      writeLocalCache(LOCAL_ADBLOCK_CACHE_KEY, adblockRules);
+      writeLocalCache(LOCAL_ENFORCEMENT_CACHE_KEY, enforcement);
+      syncRemoteAdblockToNativeBridge(
+        (Array.isArray(adblockRules) ? adblockRules : [])
+          .filter((r) => r.active)
+          .map((r) => r.domain)
+      );
+      return { manifest, branding };
+    }
+  } catch {
+    // fallback to cached runtime config below
   }
 
   return {
