@@ -12,7 +12,8 @@
  * - Viewport-locked across phones (100dvh), tablets, PCs, Xbox/PS & TVs.
  */
 
-import React, { useEffect, useMemo, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { resolveRepoAsset } from "@/lib/assets";
 import { MascotAvatar } from "@/components/MascotAvatar";
 import type { AppTheme } from "@/lib/settings";
 import {
@@ -24,12 +25,18 @@ import {
 } from "@/lib/user-chat-service";
 
 const ASSETS = {
-  cardFrame:
-    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg",
-  headerWall:
-    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rootheaderrabbittv.jpg",
-  logo:
-    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/homelogo.png",
+  cardFrame: resolveRepoAsset(
+    "rabbit-tv-community-card-frame.jpg",
+    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-community-card-frame.jpg"
+  ),
+  headerWall: resolveRepoAsset(
+    "rootheaderrabbittv.jpg",
+    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rootheaderrabbittv.jpg"
+  ),
+  logo: resolveRepoAsset(
+    "homelogo.png",
+    "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/homelogo.png"
+  ),
 };
 
 const ACCOUNT_MGR_STYLES = `
@@ -167,10 +174,20 @@ export function AdminAccountManagerModal({
     text: string;
   } | null>(null);
 
+  const bannerTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
+    };
+  }, []);
+
   const flashBanner = useCallback((ok: boolean, text: string) => {
     setStatusBanner({ ok, text });
-    window.setTimeout(() => {
+    if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
+    bannerTimerRef.current = window.setTimeout(() => {
       setStatusBanner((cur) => (cur?.text === text ? null : cur));
+      bannerTimerRef.current = null;
     }, 4500);
   }, []);
 
@@ -198,7 +215,7 @@ export function AdminAccountManagerModal({
     if (!isOpen) return;
     setConfirmDeleteKey(null);
     setConfirmPurgeAll(false);
-    void loadAccounts(true);
+    void loadAccounts(false);
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -243,12 +260,29 @@ export function AdminAccountManagerModal({
     try {
       const res = await adminDeleteAccountRecords([rec]);
       if (res.ok) {
-        setRecords((prev) => prev.filter((x) => x.recordKey !== rec.recordKey));
+        setRecords((prev) => {
+          const remaining = prev.filter((x) => x.recordKey !== rec.recordKey);
+          const groupCounts = new Map<string, number>();
+          for (const item of remaining) {
+            groupCounts.set(item.canonicalGroup, (groupCounts.get(item.canonicalGroup) || 0) + 1);
+          }
+          const seenPrimary = new Set<string>();
+          return remaining.map((item) => {
+            const cnt = groupCounts.get(item.canonicalGroup) || 1;
+            const isPrimary = !seenPrimary.has(item.canonicalGroup);
+            seenPrimary.add(item.canonicalGroup);
+            return {
+              ...item,
+              isDuplicate: cnt > 1,
+              duplicateCount: cnt,
+              isPrimaryInGroup: isPrimary,
+            };
+          });
+        });
         flashBanner(
           true,
           `🗑️ Permanently deleted "${rec.displayName}" from ${rec.sourceFile} & tombstoned ID.`
         );
-        void loadAccounts(true);
       } else {
         flashBanner(false, res.error || "Could not delete account.");
       }
