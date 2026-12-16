@@ -17,6 +17,8 @@ import {
   runSerializedGistTransaction,
   generateSecureId,
   isGistConfigured,
+  getVerifiedGitHubServerTimeMs,
+  isAppUserIdle,
 } from "./gist-client";
 import { fetchPublicWebDirectoryUsers } from "./web-auth-client";
 import { getRawWatchHistory } from "./watch-history";
@@ -1015,9 +1017,7 @@ export async function fetchCompleteServerDirectory(options?: {
   for (const k of keysList as any[]) {
     if (!k || typeof k !== "object") continue;
     const isActuallyClaimed = Boolean(
-      k.webClaimed ||
-        k.apkClaimed ||
-        (k.active === false && (k.usedBy || k.claimedAt || k.deviceId))
+      k.revoked !== true && (k.webClaimed || k.apkClaimed || k.active === false)
     );
     if (!isActuallyClaimed) continue;
     const rawOwner = k.webUsedBy || k.apkUsedBy || k.usedBy || k.owner;
@@ -1592,3 +1592,180 @@ export async function syncChosenMascotToCloudProfile(mascotId: string): Promise<
     return false;
   }
 }
+
+
+// ─── Universal Auto-Login & Active Session Exact-Time Tracker (APK + Web) ────
+
+const SESSION_LOGIN_STAMP_AT_KEY = "rabtv_session_login_stamp_at_v2";
+const SESSION_BOOT_STAMPED_KEY = "rabtv_session_boot_stamped_v2";
+const ACTIVE_SESSION_STAMP_INTERVAL_MS = 30 * 60 * 1000; // Refresh at most once per 30 min while actively using app
+
+/**
+ * Counts auto-logins AND active open sessions (both Android APK and Web) as real logins:
+ *  - Fires once on app/tab launch (even on auto-login where the user didn't retype their password/key!)
+ *    and refreshes every 30 minutes ONLY while the user is actively interacting (never while idle or hidden).
+ *  - Also tracks your own key (e.g. Bugz) even if the device has Admin mode enabled — ONLY skips if no
+ *    key matches the active username/deviceId.
+ *  - Self-heals legacy or missed-PATCH keys: if a permanent APK or Web user is actively logged in with
+ *    a matching key in `keys.json`, it ensures their APK/Web slot is marked Claimed + stamps exact
+ *    GitHub-server-confirmed date, hour, minute, and second!
+ */
+export async function recordActiveSessionLoginHeartbeat(options?: {
+  forceBoot?: boolean;
+}): Promise<boolean> {
+  if (typeof window === "undefined" || !isGistConfigured()) return false;
+  if (document.hidden || (!options?.forceBoot && isAppUserIdle())) return false;
+
+  const isNativeApk = Boolean((window as any).Capacitor?.isNativePlatform?.());
+  const webSess = !isNativeApk ? getCurrentWebSession() : null;
+  const accessStatus = localStorage.getItem("rabtv_access_status");
+
+  // Must be an authenticated permanent APK user OR signed-in Web session
+  if (isNativeApk) {
+    if (accessStatus !== "permanent") return false;
+  } else {
+    if (!webSess || !webSess.authenticated) return false;
+  }
+
+  const now = Date.now();
+  const alreadyBootStamped = sessionStorage.getItem(SESSION_BOOT_STAMPED_KEY) === "1";
+  const lastStamped = Number(localStorage.getItem(SESSION_LOGIN_STAMP_AT_KEY) || 0);
+
+  // On a brand-new app launch / browser session, stamp once right away (if > 2 min since last write);
+  // while the session stays open, refresh at most once every 30 minutes of active usage.
+  if (alreadyBootStamped) {
+    if (now - lastStamped < ACTIVE_SESSION_STAMP_INTERVAL_MS) return false;
+  } else if (now - lastStamped < 2 * 60_000) {
+    sessionStorage.setItem(SESSION_BOOT_STAMPED_KEY, "1");
+    return false;
+  }
+
+  const rawProfileName = (
+    (webSess && !webSess.isAdmin ? webSess.username : "") ||
+    localStorage.getItem("rabtv_profile_name") ||
+    webSess?.username ||
+    ""
+  ).trim();
+  const profileNameLower = rawProfileName.toLowerCase();
+  const profileAge = getSavedUserAge() || webSess?.age || 0;
+  const deviceId = getOrCreateDeviceId();
+  if (!profileNameLower && !deviceId) return false;
+
+  try {
+    const ok = await runSerializedGistTransaction(async () => {
+      const rawKeys = await readGistJsonFile<any[]>("keys.json", [], {
+        force: false,
+        maxAgeMs: 45_000,
+      });
+      if (!Array.isArray(rawKeys) || rawKeys.length === 0) return false;
+
+      const idx = rawKeys.findIndex((k: any) => {
+        if (!k || typeof k !== "object" || k.revoked === true) return false;
+        // 1. Direct deviceId match (strongest match for APK)
+        if (isNativeApk && deviceId && (k.apkDeviceId === deviceId || k.deviceId === deviceId)) {
+          return true;
+        }
+        // 2. Direct webUsedBy match (strongest match for Web)
+        if (
+          !isNativeApk &&
+          profileNameLower &&
+          String(k.webUsedBy || "").trim().toLowerCase() === profileNameLower
+        ) {
+          return true;
+        }
+        // 3. Owner / usedBy Name (+ optional Age) match — catches legacy keys AND self-heals keys
+        //    whose initial claim PATCH dropped or didn't write deviceId!
+        if (profileNameLower) {
+          const candidates = [k.owner, k.usedBy, k.apkUsedBy, k.webUsedBy].filter(Boolean);
+          for (const rawLabel of candidates) {
+            const str = String(rawLabel).trim().toLowerCase();
+            const nameOnly = str.replace(/\s*\([^)]*\)\s*/g, "").trim();
+            const ageMatch = str.match(/\((?:age[:\s]*)?(\d+)\)/i);
+            const keyAge = ageMatch ? parseInt(ageMatch[1], 10) : 0;
+            if (nameOnly === profileNameLower && (!keyAge || !profileAge || keyAge === profileAge)) {
+              return true;
+            }
+          }
+        }
+        return false;
+      });
+
+      if (idx === -1) return false;
+
+      const ghClock = getVerifiedGitHubServerTimeMs();
+      const nowIso = ghClock.iso;
+      const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+      let tz = "";
+      try {
+        tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      } catch {
+        // ignore
+      }
+
+      const nextKeys = [...rawKeys];
+      const prev = nextKeys[idx];
+
+      if (isNativeApk) {
+        const modelMatch = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/|\))/i);
+        const deviceBrand =
+          modelMatch && modelMatch[1] && modelMatch[1].trim().toLowerCase() !== "k"
+            ? `Android ${modelMatch[1].replace(/\bwv\b/gi, "").trim().slice(0, 32)}`
+            : "Android Device";
+
+        nextKeys[idx] = {
+          ...prev,
+          active: false,
+          revoked: false,
+          apkClaimed: true,
+          apkUsedBy: prev.apkUsedBy || (profileAge ? `${rawProfileName} (Age: ${profileAge})` : rawProfileName),
+          apkDeviceId: prev.apkDeviceId || deviceId,
+          deviceId: prev.deviceId || deviceId,
+          apkDeviceBrand: deviceBrand,
+          apkTimezone: tz || prev.apkTimezone,
+          apkClaimedAt: prev.apkClaimedAt || prev.claimedAt || nowIso,
+          apkLastLoginAt: nowIso,
+          lastLoginAt: nowIso,
+          lastLoginServerConfirmed: ghClock.confirmedByGitHub,
+          lastLoginPlatform: `Android APK (${deviceBrand})`,
+        };
+      } else {
+        const apkAlready = Boolean(prev.apkClaimed || (prev.revoked !== true && prev.active === false));
+        const platLabel = webSess?.platformLabel || "Web Browser";
+        nextKeys[idx] = {
+          ...prev,
+          active: !apkAlready,
+          revoked: false,
+          apkClaimed: apkAlready,
+          webClaimed: true,
+          webUsedBy: prev.webUsedBy || rawProfileName,
+          webClaimedAt: prev.webClaimedAt || nowIso,
+          webPlatform: platLabel,
+          webLastLoginAt: nowIso,
+          lastLoginAt: nowIso,
+          lastLoginServerConfirmed: ghClock.confirmedByGitHub,
+          lastLoginPlatform: `Web (${platLabel})`,
+        };
+      }
+
+      return await patchGistFilesSerialized({
+        "keys.json": { content: JSON.stringify(nextKeys) },
+      });
+    });
+
+    if (ok) {
+      sessionStorage.setItem(SESSION_BOOT_STAMPED_KEY, "1");
+      try {
+        localStorage.setItem(SESSION_LOGIN_STAMP_AT_KEY, String(Date.now()));
+      } catch {
+        // ignore
+      }
+    }
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+// Backwards-compatible alias
+export const recordPermanentApkLoginHeartbeat = () =>
+  recordActiveSessionLoginHeartbeat({ forceBoot: true });
