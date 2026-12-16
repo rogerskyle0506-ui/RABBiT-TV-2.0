@@ -13,10 +13,23 @@ import { reconcileSplashRoleDefault } from "@/lib/splash-intros";
 import { ProfileSwitcherModal } from "@/components/ProfileSwitcherModal";
 import {
   getActiveMascotBadge,
+  setActiveMascotBadge,
+  getAllCustomMascotBadges,
+  EMOJI_MASCOT_BADGES,
+  syncRemoteMascotBadges,
   MASCOT_UPDATED_EVENT,
+  type MascotBadgeOption,
 } from "@/lib/mascots";
+import { MascotAvatar } from "@/components/MascotAvatar";
+import { isAppUserIdle } from "@/lib/gist-client";
+import {
+  scheduleWatchedHistoryCloudSync,
+  syncWatchedCountsToCloudProfile,
+  syncChosenMascotToCloudProfile,
+} from "@/lib/member-profiles";
 import {
   ensurePrimaryProfileInitialized,
+  snapshotActiveProfile,
   OPEN_PROFILE_SWITCHER_EVENT,
   PROFILES_UPDATED_EVENT,
 } from "@/lib/profiles";
@@ -287,6 +300,14 @@ function RootComponent() {
   const [profileMascot, setProfileMascotState] = useState<string>(() =>
     getActiveMascotBadge()
   );
+  // One-time Forced Mascot Picker ("New Feature" prompt for accounts still on generic default bunny)
+  const [showForcedMascotModal, setShowForcedMascotModal] = useState<boolean>(false);
+  const [forcedMascotChoice, setForcedMascotChoice] = useState<string>("");
+  const [forcedMascotTab, setForcedMascotTab] = useState<"custom" | "emoji">("custom");
+  const [forcedCustomMascots, setForcedCustomMascots] = useState<MascotBadgeOption[]>(() =>
+    getAllCustomMascotBadges()
+  );
+  const [savingForcedMascot, setSavingForcedMascot] = useState<boolean>(false);
   const [kidsLocked, setKidsLockedState] = useState<boolean>(false);
   const [showCornerClock, setShowCornerClockState] = useState<boolean>(false);
   const [cornerClockText, setCornerClockText] = useState<string>("");
@@ -1128,7 +1149,7 @@ function RootComponent() {
     const checkUnreadDms = async () => {
       if (cancelled || !isUserChatAllowed()) return;
       try {
-        if (document.hidden) return;
+        if (document.hidden || isAppUserIdle()) return;
         const res = await fetchUserChatNetwork({ force: false, maxAgeMs: 90_000 });
         if (cancelled || !res.ok) return;
         const count = countUnreadUserMessages(res.doc);
@@ -1184,7 +1205,7 @@ function RootComponent() {
     const checkReplies = async () => {
       if (cancelled) return;
       try {
-        if (document.hidden) return;
+        if (document.hidden || isAppUserIdle()) return;
         const all = await fetchActivationThreads({ force: false, maxAgeMs: 60_000 });
         if (cancelled) return;
         const mine = findMyActivationThread(all, deviceId);
@@ -1306,7 +1327,7 @@ function RootComponent() {
     };
 
     const adminPollInterval = window.setInterval(
-      () => { if (!document.hidden) void pollAdminBackgroundAlerts(); },
+      () => { if (!document.hidden && !isAppUserIdle()) void pollAdminBackgroundAlerts(); },
       90_000
     );
 
@@ -1316,6 +1337,57 @@ function RootComponent() {
       window.clearInterval(adminPollInterval);
     };
   }, [isAdmin, showFirstStartModal]);
+
+  // Auto-Sync Completed Watched History (Movies & TV) to Gist cleanly without API spam
+  useEffect(() => {
+    if (typeof window === "undefined" || !webAuthenticated || showFirstStartModal) return;
+    const onWatchUpdated = () => {
+      scheduleWatchedHistoryCloudSync();
+    };
+    window.addEventListener("rabtv_watch_history_updated", onWatchUpdated);
+    // Gentle 12s post-boot catch-up sync so already-watched titles update cloud counts automatically
+    const catchupTimer = window.setTimeout(() => {
+      if (!document.hidden) {
+        void syncWatchedCountsToCloudProfile(false);
+      }
+    }, 12_000);
+    return () => {
+      window.removeEventListener("rabtv_watch_history_updated", onWatchUpdated);
+      window.clearTimeout(catchupTimer);
+    };
+  }, [webAuthenticated, showFirstStartModal]);
+
+  // Forced One-Time "New Feature: Choose Your Profile Mascot!" check for existing accounts still on default bunny
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      !webAuthenticated ||
+      showFirstStartModal ||
+      showSplashIntro ||
+      showTosModal
+    ) {
+      return;
+    }
+    const MASCOT_CHOSEN_FLAG = "rabtv_mascot_featured_chosen_v1";
+    const alreadyChosen = localStorage.getItem(MASCOT_CHOSEN_FLAG) === "true";
+    const current = (getActiveMascotBadge() || "").trim();
+    const isGenericDefaultBunny =
+      !current || current === "🐰" || current === "emoji:bunny" || current === "default";
+
+    if (!alreadyChosen && isGenericDefaultBunny) {
+      setForcedMascotChoice("");
+      const localCustom = getAllCustomMascotBadges();
+      setForcedCustomMascots(localCustom);
+      setForcedMascotTab(localCustom.length > 0 ? "custom" : "emoji");
+      setShowForcedMascotModal(true);
+      void syncRemoteMascotBadges().then((badges) => {
+        if (badges.length > 0) {
+          setForcedCustomMascots(badges);
+          setForcedMascotTab("custom");
+        }
+      });
+    }
+  }, [webAuthenticated, showFirstStartModal, showSplashIntro, showTosModal]);
 
   const handleSizeChange = (newSize: CardSize) => {
     saveCardSize(newSize);
@@ -1674,6 +1746,140 @@ function RootComponent() {
             getPrimaryAccentColor={getPrimaryAccentColor}
             getPrimaryBgColor={getPrimaryBgColor}
           />
+          )}
+
+          {/* ONE-TIME FORCED "NEW FEATURE" PROFILE MASCOT PICKER (Unselected by default; Continue locked until picked) */}
+          {showForcedMascotModal && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Choose Your Profile Mascot"
+              className="rabtv-vidsrc-protected fixed inset-0 z-[100080] flex items-center justify-center bg-black/90 backdrop-blur-xl p-3 sm:p-5"
+            >
+              <div className="w-full max-w-lg rounded-3xl border-2 border-amber-400/60 bg-zinc-950/96 p-5 sm:p-6 text-white shadow-[0_25px_80px_rgba(0,0,0,0.95),0_0_45px_rgba(245,158,11,0.28)] space-y-4 max-h-[90dvh] flex flex-col">
+                <div className="text-center space-y-1.5">
+                  <span className="inline-block rounded-full bg-amber-500/20 border border-amber-400/50 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-amber-300">
+                    ✨ New Feature Added
+                  </span>
+                  <h2 className="text-lg sm:text-xl font-black tracking-tight text-white">
+                    Choose Your Profile Mascot!
+                  </h2>
+                  <p className="text-xs text-zinc-300 leading-relaxed">
+                    We just rolled out personalized profile mascots across RABBiT TV! Pick your favorite character below so your profile stands out in Watch Buddy chat, reviews, and the community.
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-center gap-2">
+                  {forcedCustomMascots.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setForcedMascotTab("custom")}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                        forcedMascotTab === "custom"
+                          ? "bg-amber-500 text-slate-950 border-amber-300 shadow"
+                          : "bg-black/70 text-zinc-300 border-white/15 hover:text-white"
+                      }`}
+                    >
+                      🎨 Featured Mascots ({forcedCustomMascots.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setForcedMascotTab("emoji")}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                      forcedMascotTab === "emoji"
+                        ? "bg-amber-500 text-slate-950 border-amber-300 shadow"
+                        : "bg-black/70 text-zinc-300 border-white/15 hover:text-white"
+                    }`}
+                  >
+                    ✨ Classic Icons
+                  </button>
+                </div>
+
+                <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-white/10 bg-black/70 p-3 scrollbar-none">
+                  {forcedMascotTab === "custom" && forcedCustomMascots.length > 0 ? (
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+                      {forcedCustomMascots.map((badge) => {
+                        const isPicked = forcedMascotChoice === badge.id;
+                        return (
+                          <button
+                            key={badge.id}
+                            type="button"
+                            onClick={() => setForcedMascotChoice(badge.id)}
+                            className={`flex flex-col items-center gap-1.5 rounded-2xl border p-2 transition cursor-pointer ${
+                              isPicked
+                                ? "border-amber-400 bg-amber-500/20 ring-2 ring-amber-400 scale-[1.03]"
+                                : "border-white/10 bg-zinc-900/75 hover:border-white/35"
+                            }`}
+                          >
+                            <MascotAvatar
+                              mascot={badge.id}
+                              size="lg"
+                              rounded="xl"
+                              alt={badge.label}
+                            />
+                            <span className="text-[10px] font-bold text-zinc-200 truncate w-full text-center">
+                              {badge.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
+                      {EMOJI_MASCOT_BADGES.map((m) => {
+                        const isPicked = forcedMascotChoice === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setForcedMascotChoice(m.id)}
+                            className={`flex flex-col items-center justify-center gap-1 rounded-2xl border py-2.5 px-1 transition cursor-pointer ${
+                              isPicked
+                                ? "border-amber-400 bg-amber-500/20 ring-2 ring-amber-400 scale-[1.04]"
+                                : "border-white/10 bg-zinc-900/75 hover:border-white/35"
+                            }`}
+                          >
+                            <span className="text-2xl">{m.emojiFallback}</span>
+                            <span className="text-[9.5px] font-bold text-zinc-300 truncate w-full text-center">
+                              {m.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!forcedMascotChoice || savingForcedMascot}
+                  onClick={async () => {
+                    if (!forcedMascotChoice || savingForcedMascot) return;
+                    setSavingForcedMascot(true);
+                    try {
+                      const saved = setActiveMascotBadge(forcedMascotChoice);
+                      localStorage.setItem("rabtv_mascot_featured_chosen_v1", "true");
+                      setProfileMascotState(saved);
+                      snapshotActiveProfile();
+                      void syncChosenMascotToCloudProfile(saved);
+                      window.dispatchEvent(new Event(MASCOT_UPDATED_EVENT));
+                      window.dispatchEvent(new Event("rabtv_settings_updated"));
+                      setShowForcedMascotModal(false);
+                    } finally {
+                      setSavingForcedMascot(false);
+                    }
+                  }}
+                  className="w-full py-3 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-red-600 disabled:opacity-35 disabled:cursor-not-allowed text-sm font-black text-white shadow-xl transition hover:brightness-110 cursor-pointer"
+                >
+                  {savingForcedMascot
+                    ? "Saving Your Mascot..."
+                    : forcedMascotChoice
+                      ? "✓ Save My Mascot & Continue"
+                      : "Tap a Mascot Above to Continue"}
+                </button>
+              </div>
+            </div>
           )}
 
           {/* TERMS OF SERVICE & LEGAL DISCLAIMER MODAL */}
