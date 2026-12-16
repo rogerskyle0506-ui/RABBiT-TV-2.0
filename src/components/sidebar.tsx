@@ -1620,22 +1620,67 @@ function SidebarDrawerInner({
           const existing = await readGistJsonFile<any[]>("keys.json", [], { force: true });
           if (!Array.isArray(existing)) return false;
           const keysList = [...existing];
+          const isWebNow = typeof window !== "undefined" && !(window as any).Capacitor?.isNativePlatform?.();
           const matchedIndex = keysList.findIndex((item: any) =>
             typeof item === "object" && item !== null
-              ? String(item.key).trim() === cleanKey && item.active === true
+              ? String(item.key).trim() === cleanKey
               : String(item).trim() === cleanKey
           );
           if (matchedIndex === -1) return false;
 
-          if (typeof keysList[matchedIndex] === "object" && keysList[matchedIndex] !== null) {
-            keysList[matchedIndex] = {
-              ...keysList[matchedIndex],
-              active: false,
-              usedBy: `${name} (Age: ${age})`,
-              claimedAt: new Date().toISOString(),
-            };
+          const found = keysList[matchedIndex];
+          const nowIso = new Date().toISOString();
+          if (typeof found === "object" && found !== null) {
+            const isRevoked = found.revoked === true;
+            if (isRevoked) return false;
+            const apkAlready = Boolean(
+              found.apkClaimed || (!isRevoked && found.active === false)
+            );
+            if (isWebNow && found.webClaimed === true) return false;
+            if (!isWebNow && apkAlready) return false;
+
+            keysList[matchedIndex] = isWebNow
+              ? {
+                  ...found,
+                  active: !apkAlready,
+                  revoked: false,
+                  apkClaimed: apkAlready,
+                  webClaimed: true,
+                  webUsedBy: name,
+                  webClaimedAt: found.webClaimedAt || nowIso,
+                  webLastLoginAt: nowIso,
+                  lastLoginAt: nowIso,
+                  lastLoginPlatform: "Web",
+                  usedBy: found.usedBy || `${name} (Age: ${age})`,
+                  claimedAt: found.claimedAt || nowIso,
+                }
+              : {
+                  ...found,
+                  active: false,
+                  revoked: false,
+                  apkClaimed: true,
+                  apkUsedBy: `${name} (Age: ${age})`,
+                  apkDeviceId: getOrCreateDeviceId(),
+                  apkClaimedAt: found.apkClaimedAt || nowIso,
+                  apkLastLoginAt: nowIso,
+                  lastLoginAt: nowIso,
+                  lastLoginPlatform: "Android APK",
+                  usedBy: `${name} (Age: ${age})`,
+                  deviceId: getOrCreateDeviceId(),
+                  claimedAt: found.claimedAt || nowIso,
+                };
           } else {
-            keysList.splice(matchedIndex, 1);
+            keysList[matchedIndex] = {
+              key: cleanKey,
+              active: isWebNow ? true : false,
+              revoked: false,
+              webClaimed: isWebNow,
+              apkClaimed: !isWebNow,
+              usedBy: `${name} (Age: ${age})`,
+              claimedAt: nowIso,
+              lastLoginAt: nowIso,
+              lastLoginPlatform: isWebNow ? "Web" : "Android APK",
+            };
           }
 
           return await patchGistFilesSerialized({
