@@ -1,6 +1,8 @@
 // src/components/TrialUpgradeChatModal.tsx
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
+import { resolveRepoAsset } from "@/lib/assets";
+import { isAppUserIdle } from "@/lib/gist-client";
 import {
   type AppTheme,
   getSavedTheme,
@@ -22,16 +24,26 @@ const SUPPORT_PHONE_RAW = "17058093865";
 const SUPPORT_PHONE_DISPLAY = "(705) 809-3865";
 const CHAT_COOLDOWN_KEY = "rabtv_trial_chat_cooldown_v1";
 
-const IMG_TUC_FRAME =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg";
-const IMG_TUC_BANNER =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-activation-banner.jpg";
-const IMG_TUC_BTN_PRIMARY =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-primary.jpg";
-const IMG_TUC_BTN_EMERALD =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-emerald.jpg";
-const IMG_TUC_TAB_IDLE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-idle.jpg";
+const IMG_TUC_FRAME = resolveRepoAsset(
+  "rabbit-tv-referral-modal-frame.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-modal-frame.jpg"
+);
+const IMG_TUC_BANNER = resolveRepoAsset(
+  "rabbit-tv-activation-banner.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-activation-banner.jpg"
+);
+const IMG_TUC_BTN_PRIMARY = resolveRepoAsset(
+  "rabbit-tv-referral-btn-primary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-primary.jpg"
+);
+const IMG_TUC_BTN_EMERALD = resolveRepoAsset(
+  "rabbit-tv-referral-btn-emerald.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-btn-emerald.jpg"
+);
+const IMG_TUC_TAB_IDLE = resolveRepoAsset(
+  "rabbit-tv-referral-tab-idle.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-referral-tab-idle.jpg"
+);
 
 const TRIAL_CHAT_STYLES = `
   :root, html[data-theme="violet"] { --rabtv-tuc-filter: hue-rotate(-78deg) saturate(1.12) brightness(1.02); }
@@ -153,6 +165,7 @@ export function TrialUpgradeChatModal({
 
   const lastAdminMsgIdRef = useRef<string>("");
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
 
   const profileName =
     (typeof window !== "undefined" ? localStorage.getItem("rabtv_profile_name") : "") ||
@@ -166,7 +179,7 @@ export function TrialUpgradeChatModal({
       try {
         const all = await fetchActivationThreads({
           force,
-          maxAgeMs: force ? 0 : 4000,
+          maxAgeMs: force ? 0 : 20_000,
         });
         const mine = findMyActivationThread(all, deviceId);
         if (mine) {
@@ -195,8 +208,8 @@ export function TrialUpgradeChatModal({
     void syncThread(true);
 
     const interval = window.setInterval(() => {
-      if (!document.hidden) void syncThread(false);
-    }, 6000);
+      if (!document.hidden && !isAppUserIdle()) void syncThread(false);
+    }, 25_000);
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -204,6 +217,10 @@ export function TrialUpgradeChatModal({
     window.addEventListener("keydown", onKey);
     return () => {
       window.clearInterval(interval);
+      if (closeTimerRef.current) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
       window.removeEventListener("keydown", onKey);
     };
   }, [isOpen, propTheme, syncThread, onClose]);
@@ -275,7 +292,8 @@ export function TrialUpgradeChatModal({
           text: "🎉 Upgraded to Lifetime Access! Enjoy RABBiT TV forever — no ads, no monthly bills.",
         });
         onUpgraded?.();
-        window.setTimeout(() => {
+        closeTimerRef.current = window.setTimeout(() => {
+          closeTimerRef.current = null;
           onClose();
         }, 2600);
       } else {
