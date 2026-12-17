@@ -1,5 +1,5 @@
 // src/components/player/cinema-engine.ts
-// Pure TypeScript Rabbit Cinema stream engine: 15-provider lineup, local health
+// Pure TypeScript Rabbit Cinema stream engine: 14-provider lineup, local health
 // ranking (zero Gist API calls), bounded TMDB LRU + slim localStorage cache,
 // embed URL builder, postMessage telemetry parser, and DOM shield helpers.
 
@@ -9,7 +9,7 @@ import {
   autoMaintainStorageCache,
 } from "@/lib/settings";
 
-// === Rabbit Cinema Invisible Multi-Provider Auto-Lock Engine (15 Independent Sources) ===
+// === Rabbit Cinema Invisible Multi-Provider Auto-Lock Engine (14 Independent Sources) ===
 
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
 const DEFAULT_TMDB_TIMEOUT_MS = 8000;
@@ -30,7 +30,7 @@ export interface CinemaStreamProfile {
 }
 
 /**
- * 15 Independent Click-and-Play TMDB Embed Providers.
+ * 14 Independent Click-and-Play TMDB Embed Providers.
  * Completely invisible to the viewer — the player quietly holds a clean
  * loading curtain until it locks onto a fast, working stream.
  */
@@ -43,7 +43,6 @@ export const CINEMA_STREAMS: CinemaStreamProfile[] = [
   { id: "rabbit-s6", origin: "https://vidfast.pro" },
   { id: "rabbit-s7", origin: "https://player.vidify.top" },
   { id: "rabbit-s8", origin: "https://www.vidcore.org" },
-  { id: "rabbit-s9", origin: "https://vidrock.net" },
   { id: "rabbit-s10", origin: "https://player.smashy.stream" },
   { id: "rabbit-s12", origin: "https://vidsrc.to" },
   { id: "rabbit-s13", origin: "https://player.autoembed.cc" },
@@ -391,11 +390,6 @@ export function buildCinemaEmbedUrl(
       return mediaType === "tv"
         ? `https://www.vidcore.org/tv/${safeId}/${safeSeason}/${safeEpisode}`
         : `https://www.vidcore.org/movie/${safeId}`;
-
-    case "rabbit-s9": // VidRock
-      return mediaType === "tv"
-        ? `https://vidrock.net/tv/${safeId}/${safeSeason}/${safeEpisode}`
-        : `https://vidrock.net/movie/${safeId}`;
 
     case "rabbit-s10": // SmashyStream
       return mediaType === "tv"
