@@ -41,16 +41,12 @@ import {
 } from "@/lib/watch-history";
 import { isInMyList, toggleMyList } from "@/lib/storage";
 import { AppWallpaper } from "@/components/AppWallpaper";
+import { resolveRepoAsset } from "@/lib/assets";
 import { PlayerAdInspectorGate } from "@/components/PlayerAdInspector";
 import {
   buildStreamStatusKey,
   reportStreamDown,
 } from "@/lib/stream-status";
-import {
-  isGistConfigured,
-  readGistJsonFile,
-  patchGistFilesSerialized,
-} from "@/lib/gist-client";
 import {
   StreamStatusOverlay,
   StreamStatusActionBar,
@@ -88,8 +84,7 @@ const MEMORY_CACHE_MAX_ENTRIES = 32;
 
 const FETCH_TIMEOUT_MS = 8000;
 const PLAYER_SERVER_STORAGE_KEY = "rabtv_preferred_cinema_stream_v4";
-const SILENT_PROBE_TIMEOUT_MS = 2800;
-const SILENT_IFRAME_TIMEOUT_MS = 5600;
+const SILENT_IFRAME_TIMEOUT_MS = 9000;
 const CURTAIN_SETTLE_MS = 350;
 const PROGRESS_SAVE_THROTTLE_MS = 15000;
 
@@ -133,11 +128,8 @@ const TRUSTED_EMBED_ORIGINS = new Set<string>(
 // Session-level failure tracker so broken sources are silently skipped on next title
 const sessionFailedStreams = new Set<CinemaStreamId>();
 
-// === Crowd-Sourced Self-Healing Provider Health Engine (Additive & Gist-API-Friendly) ===
-const PROVIDER_HEALTH_GIST_FILE = "provider_health.json";
+// === 100% Local Self-Healing Provider Health Engine (ZERO Gist API Calls!) ===
 const PROVIDER_HEALTH_LOCAL_KEY = "rabtv_provider_health_v1";
-const PROVIDER_HEALTH_READ_TTL_MS = 15 * 60_000; // Read at most once every 15 min
-const PROVIDER_HEALTH_WRITE_COOLDOWN_MS = 60_000; // Batch writes: max 1 PATCH/min
 const HEALTHY_STAY_REWARD_MS = 45_000; // 45s watch without refresh = healthy signal
 const LONG_STAY_REWARD_MS = 180_000; // 3m watch without refresh = strong recovery signal
 const HEALTH_MIN_SCORE = -40;
@@ -154,10 +146,6 @@ type ProviderHealthMap = Record<string, ProviderHealthRecord>;
 type HealthSignalKind = "refresh_skip" | "http_404" | "auto_fail" | "healthy_stay" | "long_stay";
 
 let providerHealthMem: ProviderHealthMap | null = null;
-let providerHealthFetchedAt = 0;
-let providerHealthLastWriteAt = 0;
-let providerHealthWriteTimer: number | null = null;
-let pendingHealthDeltas: Record<string, { scoreDelta: number; refreshes: number; stays: number }> = {};
 
 function loadLocalProviderHealth(): ProviderHealthMap {
   if (providerHealthMem) return providerHealthMem;
@@ -190,82 +178,11 @@ function saveLocalProviderHealth(map: ProviderHealthMap): void {
 
 function getEffectiveProviderScore(rec?: ProviderHealthRecord): number {
   if (!rec || typeof rec.score !== "number") return 0;
-  // Gently decay very old negative penalties so fixed providers can recover naturally
   if (rec.score < 0 && rec.updatedAt && Date.now() - rec.updatedAt > STALE_PENALTY_DECAY_MS) {
     const decaySteps = Math.floor((Date.now() - rec.updatedAt) / STALE_PENALTY_DECAY_MS);
     return Math.min(0, rec.score + decaySteps * 3);
   }
   return rec.score;
-}
-
-async function syncCrowdProviderHealth(): Promise<ProviderHealthMap> {
-  const local = loadLocalProviderHealth();
-  if (!isGistConfigured()) return local;
-  if (Date.now() - providerHealthFetchedAt < PROVIDER_HEALTH_READ_TTL_MS) {
-    return local;
-  }
-  providerHealthFetchedAt = Date.now();
-  try {
-    const remote = await readGistJsonFile<ProviderHealthMap>(
-      PROVIDER_HEALTH_GIST_FILE,
-      {},
-      { bucket: "ops", force: false, maxAgeMs: PROVIDER_HEALTH_READ_TTL_MS, timeoutMs: 8000 }
-    );
-    if (remote && typeof remote === "object" && !Array.isArray(remote)) {
-      const merged: ProviderHealthMap = { ...local };
-      for (const [id, rec] of Object.entries(remote)) {
-        if (!rec || typeof rec.score !== "number") continue;
-        const prev = merged[id];
-        if (!prev || (rec.updatedAt || 0) >= (prev.updatedAt || 0)) {
-          merged[id] = rec;
-        }
-      }
-      saveLocalProviderHealth(merged);
-      return merged;
-    }
-  } catch {
-    // non-fatal; stay on local cache
-  }
-  return local;
-}
-
-function flushPendingHealthDeltas(): void {
-  if (!isGistConfigured()) return;
-  const deltas = pendingHealthDeltas;
-  const keys = Object.keys(deltas);
-  if (keys.length === 0) return;
-  pendingHealthDeltas = {};
-  providerHealthLastWriteAt = Date.now();
-
-  void (async () => {
-    try {
-      const remote = await readGistJsonFile<ProviderHealthMap>(
-        PROVIDER_HEALTH_GIST_FILE,
-        {},
-        { bucket: "ops", force: false, maxAgeMs: 60_000, timeoutMs: 8000 }
-      );
-      const next: ProviderHealthMap =
-        remote && typeof remote === "object" && !Array.isArray(remote) ? { ...remote } : {};
-      const now = Date.now();
-      for (const id of keys) {
-        const d = deltas[id];
-        const prev = next[id] || { score: 0, refreshes: 0, stays: 0, updatedAt: 0 };
-        next[id] = {
-          score: Math.max(HEALTH_MIN_SCORE, Math.min(HEALTH_MAX_SCORE, (prev.score || 0) + d.scoreDelta)),
-          refreshes: (prev.refreshes || 0) + d.refreshes,
-          stays: (prev.stays || 0) + d.stays,
-          updatedAt: now,
-        };
-      }
-      saveLocalProviderHealth(next);
-      await patchGistFilesSerialized(
-        { [PROVIDER_HEALTH_GIST_FILE]: { content: JSON.stringify(next) } },
-        { bucket: "ops", timeoutMs: 10_000 }
-      );
-    } catch {
-      // non-fatal
-    }
-  })();
 }
 
 function recordProviderHealthSignal(
@@ -283,115 +200,15 @@ function recordProviderHealthSignal(
           ? -2
           : 2;
   const isPositive = kind === "healthy_stay" || kind === "long_stay";
-  const refreshes = isPositive ? 0 : 1;
-  const stays = isPositive ? 1 : 0;
 
   map[providerId] = {
     score: Math.max(HEALTH_MIN_SCORE, Math.min(HEALTH_MAX_SCORE, (prev.score || 0) + scoreDelta)),
-    refreshes: (prev.refreshes || 0) + refreshes,
-    stays: (prev.stays || 0) + stays,
+    refreshes: (prev.refreshes || 0) + (isPositive ? 0 : 1),
+    stays: (prev.stays || 0) + (isPositive ? 1 : 0),
     updatedAt: Date.now(),
   };
   saveLocalProviderHealth(map);
-
-  const pend = pendingHealthDeltas[providerId] || { scoreDelta: 0, refreshes: 0, stays: 0 };
-  pendingHealthDeltas[providerId] = {
-    scoreDelta: pend.scoreDelta + scoreDelta,
-    refreshes: pend.refreshes + refreshes,
-    stays: pend.stays + stays,
-  };
-
-  if (typeof window !== "undefined") {
-    const elapsed = Date.now() - providerHealthLastWriteAt;
-    if (elapsed >= PROVIDER_HEALTH_WRITE_COOLDOWN_MS) {
-      flushPendingHealthDeltas();
-    } else if (providerHealthWriteTimer === null) {
-      providerHealthWriteTimer = window.setTimeout(() => {
-        providerHealthWriteTimer = null;
-        flushPendingHealthDeltas();
-      }, PROVIDER_HEALTH_WRITE_COOLDOWN_MS - elapsed);
-    }
-  }
   return map;
-}
-
-const SOFT_404_PATTERN =
-  /(<title[^>]*>[^<]*(404|not\s+found|error\s*404|page\s+not\s+found)[^<]*<\/title>| (404\s+not\s+found|media\s+(not\s+found|unavailable)|file\s+was\s+deleted|no\s+sources?\s+found|video\s+not\s+found) )/i;
-
-/**
- * Checks if an embed URL returns an HTTP 404/410/5xx or soft-404 error page.
- * Uses native CapacitorHttp on Android APK (bypasses CORS completely!) and
- * falls back to CORS GET -> no-cors reachability probe on standard browsers.
- */
-async function probeEmbedHealthStatus(
-  url: string,
-  signal: AbortSignal
-): Promise<"ok" | "dead_404" | "unreachable"> {
-  if (!url || url === "about:blank") return "dead_404";
-
-  // 1. Native Android CapacitorHttp (sees real 404/500 status & HTML even without CORS)
-  try {
-    const capHttp = (typeof window !== "undefined" && (window as any).Capacitor?.Plugins?.CapacitorHttp);
-    if (capHttp && typeof capHttp.get === "function") {
-      const nativeRes = await capHttp.get({
-        url,
-        connectTimeout: SILENT_PROBE_TIMEOUT_MS,
-        readTimeout: SILENT_PROBE_TIMEOUT_MS,
-        responseType: "text",
-      });
-      if (signal.aborted) return "ok";
-      const status = Number(nativeRes?.status || 0);
-      if (status === 404 || status === 410 || status >= 500) {
-        return "dead_404";
-      }
-      if (typeof nativeRes?.data === "string" && nativeRes.data.length > 0) {
-        if (SOFT_404_PATTERN.test(nativeRes.data.slice(0, 4096))) {
-          return "dead_404";
-        }
-      }
-      if (status >= 200 && status < 400) return "ok";
-    }
-  } catch {
-    // Fall through to standard fetch probe
-  }
-
-  // 2. Standard browser CORS GET (catches 404/410/5xx & soft-404 when server allows CORS)
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      mode: "cors",
-      cache: "no-store",
-      signal,
-    });
-    if (res.status === 404 || res.status === 410 || res.status >= 500) {
-      void res.body?.cancel().catch(() => {});
-      return "dead_404";
-    }
-    try {
-      const sample = (await res.text()).slice(0, 4096);
-      if (sample && SOFT_404_PATTERN.test(sample)) {
-        return "dead_404";
-      }
-    } catch {
-      // ignore body read issues
-    }
-    return "ok";
-  } catch {
-    if (signal.aborted) return "unreachable";
-  }
-
-  // 3. Fallback no-cors reachability probe (preserves existing dead-host detection)
-  try {
-    await fetch(url, {
-      method: "GET",
-      mode: "no-cors",
-      cache: "no-store",
-      signal,
-    });
-    return "ok";
-  } catch {
-    return "unreachable";
-  }
 }
 
 const THEME_HEX_ACCENT: Record<AppTheme, string> = {
@@ -891,47 +708,75 @@ function parseCinemaTelemetryEvent(
   return null;
 }
 
-const RABBIT_TV_BUTTON_WRAPPER_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-wrapper-background.jpg";
+const RABBIT_TV_BUTTON_WRAPPER_URL = resolveRepoAsset(
+  "rabbit-tv-button-wrapper-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-wrapper-background.jpg"
+);
 
-const RABBIT_TV_PLAY_PRIMARY_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg";
+const RABBIT_TV_PLAY_PRIMARY_URL = resolveRepoAsset(
+  "rabbit-tv-button-play-primary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-button-play-primary.jpg"
+);
 
-const RABBIT_TV_PILL_INACTIVE_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg";
+const RABBIT_TV_PILL_INACTIVE_URL = resolveRepoAsset(
+  "rabbit-tv-pill-inactive-dark.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-inactive-dark.jpg"
+);
 
-const RABBIT_TV_PILL_ACTIVE_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg";
+const RABBIT_TV_PILL_ACTIVE_URL = resolveRepoAsset(
+  "rabbit-tv-pill-active-crimson.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-pill-active-crimson.jpg"
+);
 
-const RABBIT_TV_PLAYER_ACTION_ACTIVE_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-active.jpg";
+const RABBIT_TV_PLAYER_ACTION_ACTIVE_URL = resolveRepoAsset(
+  "rabbit-tv-player-button-action-active.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-active.jpg"
+);
 
-const RABBIT_TV_PLAYER_ACTION_DANGER_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-danger.jpg";
+const RABBIT_TV_PLAYER_ACTION_DANGER_URL = resolveRepoAsset(
+  "rabbit-tv-player-button-action-danger.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-danger.jpg"
+);
 
-const RABBIT_TV_PLAYER_ACTION_IDLE_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-idle.jpg";
+const RABBIT_TV_PLAYER_ACTION_IDLE_URL = resolveRepoAsset(
+  "rabbit-tv-player-button-action-idle.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-action-idle.jpg"
+);
 
-const RABBIT_TV_PLAYER_LIGHTS_OUT_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-lights-out.jpg";
+const RABBIT_TV_PLAYER_LIGHTS_OUT_URL = resolveRepoAsset(
+  "rabbit-tv-player-button-lights-out.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-button-lights-out.jpg"
+);
 
-const RABBIT_TV_PLAYER_CONTROL_DECK_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-control-deck-bg.jpg";
+const RABBIT_TV_PLAYER_CONTROL_DECK_URL = resolveRepoAsset(
+  "rabbit-tv-player-control-deck-bg.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-control-deck-bg.jpg"
+);
 
-const RABBIT_TV_PLAYER_METADATA_PANEL_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-metadata-panel-background.jpg";
+const RABBIT_TV_PLAYER_METADATA_PANEL_URL = resolveRepoAsset(
+  "rabbit-tv-player-metadata-panel-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-metadata-panel-background.jpg"
+);
 
-const RABBIT_TV_PLAYER_MIRROR_BAR_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-mirror-bar-background.jpg";
+const RABBIT_TV_PLAYER_MIRROR_BAR_URL = resolveRepoAsset(
+  "rabbit-tv-player-mirror-bar-background.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-mirror-bar-background.jpg"
+);
 
-const RABBIT_TV_PLAYER_OVERLAY_FRAME_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-overlay-frame.jpg";
+const RABBIT_TV_PLAYER_OVERLAY_FRAME_URL = resolveRepoAsset(
+  "rabbit-tv-player-overlay-frame.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-player-overlay-frame.jpg"
+);
 
-const RABBIT_TV_HOME_BTN_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-button-home-primary.jpg";
+const RABBIT_TV_HOME_BTN_URL = resolveRepoAsset(
+  "rabbit-tv-search-button-home-primary.jpg",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-search-button-home-primary.jpg"
+);
 
-const TV_DETAILS_BTN_URL =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/TvDetails.png";
+const TV_DETAILS_BTN_URL = resolveRepoAsset(
+  "TvDetails.png",
+  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/TvDetails.png"
+);
 
 const RABBIT_TV_LOADING_VIDEO_RAW_URL =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/gemini_generated_video_9e25e863.mp4";
@@ -1903,8 +1748,14 @@ export function PlayerPage() {
       syncRemoteAdblockToNativeBridge();
       void refreshRemoteRuntimeConfig(force).then(({ manifest, branding }) => {
         if (!active) return;
-        setRemoteManifest(manifest);
-        setRemoteBranding(branding);
+        setRemoteManifest((prev) =>
+          prev.version === manifest.version && prev.updatedAt === manifest.updatedAt
+            ? prev
+            : manifest
+        );
+        setRemoteBranding((prev) =>
+          prev.updatedAt === branding.updatedAt ? prev : branding
+        );
         syncRemoteAdblockToNativeBridge();
       });
     };
@@ -2371,24 +2222,12 @@ export function PlayerPage() {
   const healthyStayRewardedRef = useRef<string | null>(null);
   const longStayRewardedRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    let alive = true;
-    void syncCrowdProviderHealth().then((map) => {
-      if (alive) setProviderHealth(map);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  // Active enabled providers ordered by Admin Command Center priority + Crowd Self-Healing Score
-  // (Additive layer: keeps Admin enable/disable, Tier-1 panic mode, and sessionFailedStreams intact)
+  // Active enabled providers ordered by Admin Command Center priority + Local Self-Healing Score
   const activeProviders = useMemo<StreamProviderConfig[]>(() => {
     const base = getActiveProvidersForPlayer(remoteManifest, remoteBranding);
     return [...base].sort((a, b) => {
       const scoreA = getEffectiveProviderScore(providerHealth[a.id]);
       const scoreB = getEffectiveProviderScore(providerHealth[b.id]);
-      // Each health point shifts effective rank: refreshed providers sink down, healthy stays float back up
       const rankA = a.priority - scoreA * 0.75;
       const rankB = b.priority - scoreB * 0.75;
       if (rankA !== rankB) return rankA - rankB;
@@ -2419,21 +2258,14 @@ export function PlayerPage() {
   const isGloballyQuarantined =
     activeTitleOverride?.action === "quarantine_hide";
 
-  // Ensure activeStream always points to an enabled provider (and skips heavily-penalized ones before playback starts)
+  // Ensure activeStream always points to an Admin-enabled provider (NEVER interrupts an active stream!)
   useEffect(() => {
     if (activeProviders.length === 0) return;
     const isEnabled = activeProviders.some((p) => p.id === activeStream);
-    const curScore = getEffectiveProviderScore(providerHealth[activeStream]);
-    if (
-      !isEnabled ||
-      (streamPhase === "tuning" &&
-        !iframeLoadedRef.current &&
-        curScore <= -6 &&
-        activeProviders[0].id !== activeStream)
-    ) {
+    if (!isEnabled) {
       setActiveStream(activeProviders[0].id);
     }
-  }, [activeProviders, activeStream, providerHealth, streamPhase]);
+  }, [activeProviders, activeStream]);
 
   const getNextDynamicStream = useCallback(
     (current: CinemaStreamId, tried: Set<CinemaStreamId>): CinemaStreamId | null => {
@@ -2517,7 +2349,6 @@ export function PlayerPage() {
     triedStreamsRef.current.add(activeStream);
     const nextId = getNextDynamicStream(activeStream, triedStreamsRef.current);
     if (!nextId) {
-      // All streams checked — lift loading curtain cleanly
       setStreamPhase("ready");
       return;
     }
@@ -2527,9 +2358,16 @@ export function PlayerPage() {
     setActiveStream(nextId);
   }, [activeStream, getNextDynamicStream, isGloballyQuarantined, activeTitleOverride]);
 
-  // Silent background health watchdog behind the cinematic tuning curtain
+  // Keep latest callback & URL in refs so background updates NEVER re-trigger or drop a playing movie!
+  const silentHealStreamRef = useRef(silentHealStream);
+  silentHealStreamRef.current = silentHealStream;
+  const embedUrlRef = useRef(embedUrl);
+  embedUrlRef.current = embedUrl;
+  const playbackConfirmedRef = useRef<boolean>(false);
+
+  // Silent stream watchdog — ONLY runs on real stream/title/episode transitions (ZERO duplicate HTTP probes!)
   useEffect(() => {
-    if (!mediaId || loading) return;
+    if (!mediaId || loading || isGloballyQuarantined) return;
     let cancelled = false;
     streamLoadGenRef.current += 1;
     if (settleTimerRef.current) {
@@ -2537,49 +2375,61 @@ export function PlayerPage() {
       settleTimerRef.current = null;
     }
     iframeLoadedRef.current = false;
+    playbackConfirmedRef.current = false;
     setStreamPhase("tuning");
     triedStreamsRef.current.add(activeStream);
 
-    const probeController = new AbortController();
-    const probeTimer = window.setTimeout(
-      () => probeController.abort(),
-      SILENT_PROBE_TIMEOUT_MS
-    );
-
-    // 1. Fast silent 404 / soft-404 / dead-host probe (2.8s — jumps automatically behind loading curtain)
-    void probeEmbedHealthStatus(embedUrl, probeController.signal).then((status) => {
-      window.clearTimeout(probeTimer);
-      if (cancelled || iframeLoadedRef.current) return;
-      if (status === "dead_404") {
-        setProviderHealth(recordProviderHealthSignal(activeStream, "http_404"));
-        silentHealStream();
-      } else if (status === "unreachable") {
-        setProviderHealth(recordProviderHealthSignal(activeStream, "auto_fail"));
-        silentHealStream();
+    // 1. Native Android HTTP 404/410 event from MainActivity.onReceivedHttpError (ZERO extra network calls!)
+    //    Catches real 404 pages even after iframe.onLoad fires, only during initial load before playback starts.
+    let activeHost = "";
+    try {
+      activeHost = new URL(embedUrlRef.current).hostname.toLowerCase();
+    } catch {
+      activeHost = "";
+    }
+    const streamStartedAt = Date.now();
+    const onNativeEmbed404 = (ev: Event) => {
+      if (cancelled || playbackConfirmedRef.current) return;
+      if (Date.now() - streamStartedAt > 7500) return;
+      const errHost = String((ev as CustomEvent)?.detail?.host || "").toLowerCase();
+      if (!errHost || !activeHost) return;
+      if (errHost === activeHost || errHost.endsWith(`.${activeHost}`) || activeHost.endsWith(`.${errHost}`)) {
+        recordProviderHealthSignal(activeStream, "http_404");
+        silentHealStreamRef.current();
       }
-    });
+    };
+    window.addEventListener("rabtv_embed_http_404", onNativeEmbed404);
 
-    // 2. Silent iframe lock watchdog (5.6s)
+    // 2. Generous iframe lock watchdog (9s — only switches if iframe NEVER loads and NEVER reports playback)
     const iframeWatchdog = window.setTimeout(() => {
-      if (!cancelled && !iframeLoadedRef.current) {
-        setProviderHealth(recordProviderHealthSignal(activeStream, "auto_fail"));
-        silentHealStream();
+      if (!cancelled && !iframeLoadedRef.current && !playbackConfirmedRef.current) {
+        recordProviderHealthSignal(activeStream, "auto_fail");
+        silentHealStreamRef.current();
       }
     }, SILENT_IFRAME_TIMEOUT_MS);
 
     return () => {
       cancelled = true;
-      window.clearTimeout(probeTimer);
+      window.removeEventListener("rabtv_embed_http_404", onNativeEmbed404);
       window.clearTimeout(iframeWatchdog);
       if (settleTimerRef.current) {
         window.clearTimeout(settleTimerRef.current);
         settleTimerRef.current = null;
       }
-      probeController.abort();
     };
-  }, [embedUrl, activeStream, mediaId, loading, playerReloadNonce, silentHealStream]);
+  }, [
+    activeStream,
+    mediaId,
+    season,
+    episode,
+    inferredMediaType,
+    loading,
+    playerReloadNonce,
+    isGloballyQuarantined,
+    activeTitleOverride?.directUrl,
+  ]);
 
-  // Reward providers when users watch cleanly without refreshing (45s + 3m = moves recovered providers back up!)
+  // Reward providers locally when users watch cleanly (45s + 3m) — ZERO Gist calls & ZERO mid-movie re-renders!
   useEffect(() => {
     if (streamPhase !== "ready" || !mediaId || isGloballyQuarantined) return;
     const rewardKey = `${activeStream}:${mediaId}:${season}:${episode}`;
@@ -2589,7 +2439,7 @@ export function PlayerPage() {
         ? window.setTimeout(() => {
             if (document.hidden) return;
             healthyStayRewardedRef.current = rewardKey;
-            setProviderHealth(recordProviderHealthSignal(activeStream, "healthy_stay"));
+            recordProviderHealthSignal(activeStream, "healthy_stay");
           }, HEALTHY_STAY_REWARD_MS)
         : null;
 
@@ -2598,7 +2448,7 @@ export function PlayerPage() {
         ? window.setTimeout(() => {
             if (document.hidden) return;
             longStayRewardedRef.current = rewardKey;
-            setProviderHealth(recordProviderHealthSignal(activeStream, "long_stay"));
+            recordProviderHealthSignal(activeStream, "long_stay");
           }, LONG_STAY_REWARD_MS)
         : null;
 
@@ -2607,6 +2457,33 @@ export function PlayerPage() {
       if (longTimer !== null) window.clearTimeout(longTimer);
     };
   }, [streamPhase, activeStream, mediaId, season, episode, isGloballyQuarantined]);
+
+  // Keep native Android background session alive while watching so screen lock / app swap never resets the movie!
+  useEffect(() => {
+    if (typeof window === "undefined" || loading || !mediaId || isGloballyQuarantined) return;
+    const bridge = (window as any).RabbitBackgroundBridge;
+    if (!bridge) return;
+    const activeTitle = mediaDetails?.title || mediaDetails?.name || "Now Playing";
+    const sub =
+      inferredMediaType === "tv"
+        ? `S${season} • E${episode} — Tap to return to playback`
+        : "Movie session active — Tap to return";
+    try {
+      bridge.startBackgroundService?.(`🎬 ${activeTitle}`, sub, true);
+    } catch {
+      // ignore
+    }
+    return () => {
+      try {
+        // Only stop background keep-alive if lobby radio isn't playing
+        if (!bgAudio.getState().isPlaying) {
+          bridge.stopBackgroundService?.();
+        }
+      } catch {
+        // ignore
+      }
+    };
+  }, [loading, mediaId, mediaDetails?.title, mediaDetails?.name, inferredMediaType, season, episode, isGloballyQuarantined]);
 
   // Secure origin-verified postMessage telemetry bridge (syncs Watch History progress & Auto-Next)
   useEffect(() => {
@@ -2626,15 +2503,21 @@ export function PlayerPage() {
         setIframePausedByUser(false);
       }
 
-      if (normalized.status === "playing") {
+      if (
+        normalized.status === "playing" ||
+        normalized.status === "timeupdate" ||
+        normalized.status === "buffering"
+      ) {
         iframeLoadedRef.current = true;
+        playbackConfirmedRef.current = true;
         sessionFailedStreams.delete(activeStream);
         setStreamPhase("ready");
-        // Silently promote proven working stream for instant starts next time
-        try {
-          localStorage.setItem(PLAYER_SERVER_STORAGE_KEY, activeStream);
-        } catch {
-          // ignore storage errors
+        if (normalized.status === "playing") {
+          try {
+            localStorage.setItem(PLAYER_SERVER_STORAGE_KEY, activeStream);
+          } catch {
+            // ignore storage errors
+          }
         }
       }
 
@@ -2717,33 +2600,30 @@ export function PlayerPage() {
     dynamicTrustedOrigins,
   ]);
 
-  // Auto-play loading video while tuning & pause after fade-out to save GPU/RAM on TV sticks
+  // Auto-play loading video ONLY while tuning; unmount & free Android MediaCodec hardware decoder immediately on ready!
   useEffect(() => {
-    if (loading || loadingVideoFailed) return;
+    if (loading || loadingVideoFailed || streamPhase === "ready") return;
     const video = loadingVideoRef.current;
     if (!video) return;
 
-    if (streamPhase !== "ready") {
-      video.muted = true;
-      video.defaultMuted = true;
-      const playPromise = video.play();
-      if (playPromise && typeof playPromise.catch === "function") {
-        playPromise.catch(() => {
-          // Ignore WebView autoplay promise rejection; fallback backdrop/spinner stays visible
-        });
-      }
-      return;
+    video.muted = true;
+    video.defaultMuted = true;
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {
+        // Ignore WebView autoplay promise rejection
+      });
     }
 
-    const pauseTimer = window.setTimeout(() => {
+    return () => {
       try {
         video.pause();
+        video.removeAttribute("src");
+        video.load();
       } catch {
-        // ignore pause errors on unmount
+        // ignore cleanup errors
       }
-    }, 520);
-
-    return () => window.clearTimeout(pauseTimer);
+    };
   }, [streamPhase, loading, loadingVideoFailed]);
 
   // Countdown tick for Auto-Play Next Episode overlay
@@ -2857,6 +2737,7 @@ export function PlayerPage() {
       triedStreamsRef.current.add(nextId);
       setActiveStream(nextId);
     } else {
+      sessionFailedStreams.clear();
       const firstId = activeProviders[0]?.id || "rabbit-s1";
       triedStreamsRef.current = new Set([firstId]);
       setActiveStream(firstId);
@@ -3519,7 +3400,7 @@ export function PlayerPage() {
           </div>
         </div>
 
-        {/* Theater-Grade Video Player Container (Framed by rabbit-tv-player-overlay-frame.jpg) */}
+        {/* Theater-Grade Video Player Container (Stably mounted across fullscreen transitions so video NEVER resets) */}
         <div
           data-tour="video-player"
           className={`video-player-container ${
@@ -3530,14 +3411,15 @@ export function PlayerPage() {
             isFullscreen ? "" : glowOff ? "shadow-2xl" : themeTokens.playerGlow
           }`}
         >
-          {!isFullscreen && (
-            <div
-              className="rabtv-plr-video-frame-art"
-              aria-hidden="true"
-              style={{ backgroundImage: `url(${RABBIT_TV_PLAYER_OVERLAY_FRAME_URL})` }}
-            />
-          )}
-          {!isFullscreen && (
+          <div
+            className="rabtv-plr-video-frame-art"
+            aria-hidden="true"
+            style={{
+              backgroundImage: `url(${RABBIT_TV_PLAYER_OVERLAY_FRAME_URL})`,
+              display: isFullscreen ? "none" : undefined,
+            }}
+          />
+          <div style={{ display: isFullscreen ? "none" : undefined }}>
             <StreamStatusOverlay
               mediaKey={episodeMediaStatusKey}
               fallbackBaseKey={baseMediaStatusKey}
@@ -3548,7 +3430,7 @@ export function PlayerPage() {
                   : title
               }
             />
-          )}
+          </div>
           {isGloballyQuarantined ? (
             <div className="relative z-20 h-full w-full rounded-xl sm:rounded-2xl bg-[#0c0a09] flex flex-col items-center justify-center p-6 text-center gap-2.5">
               <span className="text-3xl">🛡️</span>
@@ -3567,7 +3449,7 @@ export function PlayerPage() {
             src={embedUrl}
             title={`${title} — Rabbit Cinema`}
             loading="eager"
-            referrerPolicy="origin"
+            referrerPolicy="no-referrer-when-downgrade"
             onLoad={() => {
               const loadGen = streamLoadGenRef.current;
               iframeLoadedRef.current = true;
@@ -3594,14 +3476,10 @@ export function PlayerPage() {
           ></iframe>
           )}
 
-          {/* Cute Looping Loading Video Curtain — fills 100% of the player viewport until locked onto a working stream */}
+          {/* Cute Looping Loading Video Curtain — unmounts immediately on ready to free GPU & video decoder */}
+          {streamPhase !== "ready" && !isGloballyQuarantined && (
           <div
-            aria-hidden={streamPhase === "ready" || isGloballyQuarantined}
-            className={`rabtv-vidsrc-protected rabtv-plr-loading-curtain rounded-xl sm:rounded-2xl transition-opacity duration-500 ${
-              streamPhase === "ready" || isGloballyQuarantined
-                ? "opacity-0 pointer-events-none"
-                : "opacity-100 pointer-events-auto"
-            }`}
+            className="rabtv-vidsrc-protected rabtv-plr-loading-curtain rounded-xl sm:rounded-2xl"
           >
             {backdropUrl && (!loadingVideoReady || loadingVideoFailed) && (
               <img
@@ -3649,6 +3527,7 @@ export function PlayerPage() {
               </div>
             )}
           </div>
+          )}
 
           {/* Auto-Play Next Episode Countdown Overlay (triggered by verified PLAYER_EVENT ended) */}
           {!isFullscreen && autoNextCountdown !== null && inferredMediaType === "tv" && canGoNextEpisode && (
