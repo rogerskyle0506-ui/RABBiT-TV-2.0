@@ -76,7 +76,7 @@ import {
   type StreamProviderConfig,
 } from "@/lib/admin-store";
 
-// === Rabbit Cinema Invisible Multi-Provider Auto-Lock Engine (17 Independent Sources) ===
+// === Rabbit Cinema Invisible Multi-Provider Auto-Lock Engine (15 Independent Sources) ===
 
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
 const DEFAULT_TMDB_TIMEOUT_MS = 8000;
@@ -97,7 +97,7 @@ interface CinemaStreamProfile {
 }
 
 /**
- * 17 Independent Click-and-Play TMDB Embed Providers.
+ * 15 Independent Click-and-Play TMDB Embed Providers.
  * Completely invisible to the viewer — the player quietly holds a clean
  * loading curtain until it locks onto a fast, working stream.
  */
@@ -112,7 +112,7 @@ const CINEMA_STREAMS: CinemaStreamProfile[] = [
   { id: "rabbit-s8", origin: "https://www.vidcore.org" },
   { id: "rabbit-s9", origin: "https://vidrock.net" },
   { id: "rabbit-s10", origin: "https://player.smashy.stream" },
-  { id: "rabbit-s11", origin: "https://vidsrcme.ru" },
+  { id: "rabbit-s12", origin: "https://vidsrc.to" },
   { id: "rabbit-s13", origin: "https://player.autoembed.cc" },
   { id: "rabbit-s14", origin: "https://embed.su" },
   { id: "rabbit-s15", origin: "https://multiembed.mov" },
@@ -469,10 +469,10 @@ function buildCinemaEmbedUrl(
         ? `https://player.smashy.stream/tv/${safeId}?s=${safeSeason}&e=${safeEpisode}`
         : `https://player.smashy.stream/movie/${safeId}`;
 
-    case "rabbit-s11": // VidSrc.me
+    case "rabbit-s12": // VidSrc.to
       return mediaType === "tv"
-        ? `https://vidsrcme.ru/embed/tv/${safeId}/${safeSeason}/${safeEpisode}`
-        : `https://vidsrcme.ru/embed/movie/${safeId}`;
+        ? `https://vidsrc.to/embed/tv/${safeId}/${safeSeason}/${safeEpisode}`
+        : `https://vidsrc.to/embed/movie/${safeId}`;
 
     case "rabbit-s13": // AutoEmbed
       return mediaType === "tv"
@@ -495,8 +495,8 @@ function buildCinemaEmbedUrl(
         : `https://moviesapi.club/movie/${safeId}`;
     default:
       return mediaType === "tv"
-        ? `https://www.2embed.cc/embedtv/${safeId}&s=${safeSeason}&e=${safeEpisode}`
-        : `https://www.2embed.cc/embed/${safeId}`;
+        ? `https://vidlink.pro/tv/${safeId}/${safeSeason}/${safeEpisode}?primaryColor=${accentHex}&autoplay=true&nextbutton=true`
+        : `https://vidlink.pro/movie/${safeId}?primaryColor=${accentHex}&autoplay=true`;
   }
 }
 
@@ -2293,9 +2293,15 @@ export function PlayerPage() {
 
   const themeTokens = useMemo(() => getPlayerThemeTokens(appTheme), [appTheme]);
 
+  // Snapshot local provider health once per title/episode so tapping Refresh Playback
+  // walks cleanly #1 -> #2 -> #3 -> ... without re-sorting the deck under your feet!
+  // (New skip/stay signals still persist to localStorage immediately for the next title.)
   const [providerHealth, setProviderHealth] = useState<ProviderHealthMap>(() =>
     loadLocalProviderHealth()
   );
+  useEffect(() => {
+    setProviderHealth(loadLocalProviderHealth());
+  }, [mediaId, season, episode]);
   const healthyStayRewardedRef = useRef<string | null>(null);
   const longStayRewardedRef = useRef<string | null>(null);
 
@@ -2819,8 +2825,8 @@ export function PlayerPage() {
       window.clearTimeout(settleTimerRef.current);
       settleTimerRef.current = null;
     }
-    // Track user refresh so providers users keep skipping slide farther down the list
-    setProviderHealth(recordProviderHealthSignal(activeStream, "refresh_skip"));
+    // Persist skip penalty to localStorage for future titles WITHOUT shuffling the live cycle index!
+    recordProviderHealthSignal(activeStream, "refresh_skip");
     sessionFailedStreams.add(activeStream);
     triedStreamsRef.current.add(activeStream);
     const nextId = getNextDynamicStream(activeStream, triedStreamsRef.current);
@@ -3416,26 +3422,6 @@ export function PlayerPage() {
             <span className="text-xs sm:text-sm font-black tracking-wide text-white truncate drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
               {streamPhase === "ready" ? "Rabbit Cinema HD" : "Rabbit Cinema"}
             </span>
-            {/* TEMP DIAGNOSTIC (remove after tonight): True active provider name & host */}
-            {(() => {
-              const idx = activeProviders.findIndex((p) => p.id === activeStream);
-              const matched = idx >= 0 ? activeProviders[idx] : null;
-              const fallbackOrigin =
-                CINEMA_STREAMS.find((s) => s.id === activeStream)?.origin || "";
-              const host = (matched?.origin || fallbackOrigin)
-                .replace(/^https?:\/\//i, "")
-                .replace(/^www\./i, "");
-              const label = matched?.name || host || activeStream;
-              return (
-                <span
-                  className="inline-flex items-center rounded-md border border-amber-400/55 bg-black/80 px-2 py-0.5 text-[10px] sm:text-[11px] font-mono font-bold text-amber-300 truncate max-w-[220px] sm:max-w-[340px]"
-                  title={`${activeStream} • ${label} (${host})`}
-                >
-                  #{idx >= 0 ? idx + 1 : "?"}/{activeProviders.length} [{activeStream}] • {label}
-                  {host ? ` (${host})` : ""}
-                </span>
-              );
-            })()}
             {liveProgressPct !== null && liveProgressPct > 0 && (
               <span
                 className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-extrabold shrink-0 ${themeTokens.subtleBadge}`}
@@ -3496,6 +3482,32 @@ export function PlayerPage() {
               <span className="rabtv-plr-btn-label">↻ Refresh Playback</span>
             </button>
           </div>
+
+          {/* TEMP DIAGNOSTIC (remove after tonight): Full unclipped active provider slot, name, host & ID */}
+          {(() => {
+            const idx = activeProviders.findIndex((p) => p.id === activeStream);
+            const matched = idx >= 0 ? activeProviders[idx] : null;
+            const fallbackOrigin =
+              CINEMA_STREAMS.find((s) => s.id === activeStream)?.origin || "";
+            const host = (matched?.origin || fallbackOrigin)
+              .replace(/^https?:\/\//i, "")
+              .replace(/^www\./i, "");
+            const label = matched?.name || host || activeStream;
+            return (
+              <div
+                className="relative z-10 w-full flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-amber-400/55 bg-black/80 px-2.5 py-1 text-[11px] font-mono font-bold text-amber-300"
+                title={`${activeStream} • ${label} (${host})`}
+              >
+                <span className="break-all">
+                  #{idx >= 0 ? idx + 1 : "?"}/{activeProviders.length} • {label}
+                  {host ? ` • ${host}` : ""}
+                </span>
+                <span className="text-[10px] text-amber-200/80 shrink-0">
+                  [{activeStream}]
+                </span>
+              </div>
+            );
+          })()}
 
           <div className="relative z-10 w-full flex items-center justify-between gap-2 pt-1.5 mt-0.5 border-t border-white/10 text-[10.5px] sm:text-xs font-bold text-amber-200/95">
             <span className="leading-snug">
