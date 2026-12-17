@@ -225,7 +225,7 @@ export interface FullAdminSnapshot {
 }
 
 // =============================================================================
-// BUILT-IN 15 RABBIT CINEMA PROVIDERS (EXACT MATCH WITH player.tsx — VidSrc.me & 2Embed permanently removed)
+// BUILT-IN 14 RABBIT CINEMA PROVIDERS (EXACT MATCH WITH cinema-engine.ts — VidRock, VidSrc.me & 2Embed permanently removed)
 // =============================================================================
 export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
   {
@@ -337,18 +337,6 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     healthStatus: "unknown",
   },
   {
-    id: "rabbit-s9",
-    name: "VidRock",
-    origin: "https://vidrock.net",
-    movieTemplate: "https://vidrock.net/movie/{id}",
-    tvTemplate: "https://vidrock.net/tv/{id}/{season}/{episode}",
-    enabled: true,
-    priority: 9,
-    tier: 2,
-    isBuiltIn: true,
-    healthStatus: "unknown",
-  },
-  {
     id: "rabbit-s10",
     name: "SmashyStream",
     origin: "https://player.smashy.stream",
@@ -356,7 +344,7 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     tvTemplate:
       "https://player.smashy.stream/tv/{id}?s={season}&e={episode}",
     enabled: true,
-    priority: 10,
+    priority: 9,
     tier: 2,
     isBuiltIn: true,
     healthStatus: "unknown",
@@ -368,7 +356,7 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     movieTemplate: "https://vidsrc.to/embed/movie/{id}",
     tvTemplate: "https://vidsrc.to/embed/tv/{id}/{season}/{episode}",
     enabled: true,
-    priority: 11,
+    priority: 10,
     tier: 1,
     isBuiltIn: true,
     healthStatus: "healthy",
@@ -381,7 +369,7 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     tvTemplate:
       "https://player.autoembed.cc/embed/tv/{id}/{season}/{episode}",
     enabled: true,
-    priority: 12,
+    priority: 11,
     tier: 2,
     isBuiltIn: true,
     healthStatus: "unknown",
@@ -393,7 +381,7 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     movieTemplate: "https://embed.su/embed/movie/{id}",
     tvTemplate: "https://embed.su/embed/tv/{id}/{season}/{episode}",
     enabled: true,
-    priority: 13,
+    priority: 12,
     tier: 2,
     isBuiltIn: true,
     healthStatus: "unknown",
@@ -406,7 +394,7 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     tvTemplate:
       "https://multiembed.mov/?video_id={id}&tmdb=1&s={season}&e={episode}",
     enabled: true,
-    priority: 14,
+    priority: 13,
     tier: 2,
     isBuiltIn: true,
     healthStatus: "unknown",
@@ -418,7 +406,7 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     movieTemplate: "https://moviesapi.club/movie/{id}",
     tvTemplate: "https://moviesapi.club/tv/{id}-{season}-{episode}",
     enabled: true,
-    priority: 15,
+    priority: 14,
     tier: 2,
     isBuiltIn: true,
     healthStatus: "unknown",
@@ -443,11 +431,13 @@ export const DEFAULT_BRANDING_CONFIG: BrandingAndFlagsConfig = {
 };
 
 export const REMOVED_PROVIDER_IDS = new Set<string>([
+  "rabbit-s9",  // VidRock (no fullscreen option)
   "rabbit-s11", // VidSrc.me (white screen)
   "rabbit-s17", // 2Embed (instant ad spam / google.com hijack)
 ]);
 
 const REMOVED_PROVIDER_HOST_SUBSTRINGS = [
+  "vidrock.net",
   "vidsrcme.ru",
   "2embed.cc",
 ];
@@ -465,7 +455,7 @@ export function isRemovedCinemaProvider(
 
 /**
  * Normalizes a Gist/cached provider list:
- *  - Strips permanently removed providers (VidSrc.me, 2Embed)
+ *  - Strips permanently removed providers (VidRock, VidSrc.me, 2Embed)
  *  - Appends any newly added built-in providers from DEFAULT_CINEMA_PROVIDERS
  *    that were missing from older 10-provider Gist manifests (while preserving
  *    any existing provider's enabled/priority/tier state set in /admin).
