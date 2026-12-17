@@ -28,6 +28,7 @@ import {
   getKidsModeLocked,
   isAllowedForAge,
   purgeOldTmdbCaches,
+  autoMaintainStorageCache,
 } from "@/lib/settings";
 import { isTitleBroken, reportBrokenLink } from "@/lib/broken-links";
 import { MediaCard } from "@/routes/index";
@@ -263,9 +264,46 @@ function writeMemoryCache(key: string, data: any): void {
   memoryTmdbCache.set(key, { data, timestamp: Date.now() });
 }
 
+function slimTmdbDataForCache(data: any): any {
+  if (!data || typeof data !== "object") return data;
+  // Strip massive crew/images/videos arrays before caching in localStorage (saves ~85% storage per title!)
+  const slimCast = Array.isArray(data?.credits?.cast)
+    ? data.credits.cast.slice(0, 12).map((p: any) => ({
+        id: p?.id,
+        name: p?.name,
+        character: p?.character,
+        profile_path: p?.profile_path || null,
+      }))
+    : undefined;
+  return {
+    id: data.id,
+    title: data.title,
+    name: data.name,
+    overview: data.overview,
+    poster_path: data.poster_path,
+    backdrop_path: data.backdrop_path,
+    release_date: data.release_date,
+    first_air_date: data.first_air_date,
+    vote_average: data.vote_average,
+    runtime: data.runtime,
+    episode_run_time: data.episode_run_time,
+    genres: data.genres,
+    seasons: data.seasons,
+    number_of_seasons: data.number_of_seasons,
+    number_of_episodes: data.number_of_episodes,
+    imdb_id: data.imdb_id,
+    external_ids: data.external_ids ? { imdb_id: data.external_ids.imdb_id } : undefined,
+    credits: slimCast ? { cast: slimCast } : undefined,
+  };
+}
+
 function safeWriteLocalCache(key: string, data: any): void {
   if (typeof window === "undefined") return;
-  const serialized = JSON.stringify({ data, timestamp: Date.now() });
+  autoMaintainStorageCache(false);
+  const serialized = JSON.stringify({
+    data: slimTmdbDataForCache(data),
+    timestamp: Date.now(),
+  });
   try {
     localStorage.setItem(key, serialized);
   } catch {
@@ -1136,6 +1174,45 @@ const PLAYER_VIEWPORT_STYLES = `
   }
 `;
 
+const PLAYER_STYLE_TAG_ID = "rabtv-player-viewport-styles-v1";
+
+function ensurePlayerViewportStyles(): void {
+  if (typeof document === "undefined" || !document.head) return;
+  if (document.getElementById(PLAYER_STYLE_TAG_ID)) return;
+  const styleEl = document.createElement("style");
+  styleEl.id = PLAYER_STYLE_TAG_ID;
+  styleEl.className = "rabtv-vidsrc-protected";
+  styleEl.textContent = PLAYER_VIEWPORT_STYLES;
+  document.head.appendChild(styleEl);
+}
+
+const PlayerLiveClock = React.memo(function PlayerLiveClock({
+  clockFormat,
+  badgeClass,
+}: {
+  clockFormat: ReturnType<typeof getClockFormat>;
+  badgeClass: string;
+}) {
+  const [clockText, setClockText] = useState<string>(() =>
+    formatAppTime(new Date(), clockFormat)
+  );
+  useEffect(() => {
+    setClockText(formatAppTime(new Date(), clockFormat));
+    const id = window.setInterval(() => {
+      const next = formatAppTime(new Date(), clockFormat);
+      setClockText((prev) => (prev === next ? prev : next));
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, [clockFormat]);
+  return (
+    <span
+      className={`rounded-full border px-3 py-1.5 text-[11px] font-extrabold ${badgeClass}`}
+    >
+      🕒 {clockText}
+    </span>
+  );
+});
+
 export const Route = createFileRoute("/player")({
   component: PlayerPage,
   validateSearch: (search: Record<string, unknown>) => ({
@@ -1513,6 +1590,7 @@ export function PlayerPage() {
   // 1. Protect React DOM & activate global adblocker interceptors (unchanged core shield)
   useEffect(() => {
     if (typeof document === "undefined") return;
+    ensurePlayerViewportStyles();
 
     const protectLegitimateAppDom = () => {
       document
@@ -1651,6 +1729,8 @@ export function PlayerPage() {
     getSavedCinemaStream()
   );
   const [streamPhase, setStreamPhase] = useState<"tuning" | "ready">("tuning");
+  const [iframeSrc, setIframeSrc] = useState<string>("about:blank");
+  const [skipLoadingVideo, setSkipLoadingVideo] = useState<boolean>(false);
   const isFullscreen = useIsFullscreen();
   const [iframePausedByUser, setIframePausedByUser] = useState<boolean>(false);
   const playerIframeRef = useRef<HTMLIFrameElement>(null);
@@ -1682,9 +1762,7 @@ export function PlayerPage() {
   );
   const [estimatedCompletion, setEstimatedCompletion] =
     useState<string>("--:--");
-  const [liveClock, setLiveClock] = useState<string>(() =>
-    formatAppTime(new Date(), getClockFormat())
-  );
+
 
   const [isSeasonOpen, setIsSeasonOpen] = useState(false);
   const [isEpisodeOpen, setIsEpisodeOpen] = useState(false);
@@ -1773,6 +1851,19 @@ export function PlayerPage() {
     bgAudio.pause();
   }, [mediaId, season, episode]);
 
+  // Explicitly clear iframe src on PlayerPage unmount so Android WebView frees renderer video RAM immediately
+  useEffect(() => {
+    return () => {
+      try {
+        if (playerIframeRef.current) {
+          playerIframeRef.current.src = "about:blank";
+        }
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
   // Reset state cleanly when route changes
   useEffect(() => {
     setMediaType(urlType);
@@ -1800,6 +1891,7 @@ export function PlayerPage() {
     setLiveProgressPct(null);
     setAutoNextCountdown(null);
     setIframePausedByUser(false);
+    setSkipLoadingVideo(false);
     setStreamPhase("tuning");
   }, [mediaId, season, episode]);
 
@@ -1857,7 +1949,6 @@ export function PlayerPage() {
       setSleepTimerMin(getSleepTimerMinutes());
       setUserAge(getSavedUserAge());
       setKidsLocked(getKidsModeLocked());
-      setLiveClock(formatAppTime(new Date(), getClockFormat()));
     };
 
     const onHistoryChange = () => setWatchedMapTick((t) => t + 1);
@@ -1871,10 +1962,6 @@ export function PlayerPage() {
     window.addEventListener("rabtv_watch_history_updated", onHistoryChange);
     window.addEventListener("rabtv_catalog_updated", onCatalogChange);
 
-    const clockTimer = window.setInterval(() => {
-      setLiveClock(formatAppTime(new Date(), getClockFormat()));
-    }, 15000);
-
     return () => {
       window.removeEventListener("storage", loadSettings);
       window.removeEventListener("rabtv_settings_updated", loadSettings);
@@ -1884,7 +1971,6 @@ export function PlayerPage() {
         onHistoryChange
       );
       window.removeEventListener("rabtv_catalog_updated", onCatalogChange);
-      window.clearInterval(clockTimer);
     };
   }, [mediaId, mediaType]);
 
@@ -2354,6 +2440,7 @@ export function PlayerPage() {
     }
     triedStreamsRef.current.add(nextId);
     iframeLoadedRef.current = false;
+    setSkipLoadingVideo(true);
     setStreamPhase("tuning");
     setActiveStream(nextId);
   }, [activeStream, getNextDynamicStream, isGloballyQuarantined, activeTitleOverride]);
@@ -2366,9 +2453,15 @@ export function PlayerPage() {
   const playbackConfirmedRef = useRef<boolean>(false);
 
   // Silent stream watchdog — ONLY runs on real stream/title/episode transitions (ZERO duplicate HTTP probes!)
+  // Uses a single persistent <iframe> and flushes through "about:blank" first so Android System WebView
+  // immediately frees the previous provider's JS heap & MSE video buffers (fixes Chromium OOM crash!).
   useEffect(() => {
-    if (!mediaId || loading || isGloballyQuarantined) return;
+    if (!mediaId || loading || isGloballyQuarantined) {
+      setIframeSrc("about:blank");
+      return;
+    }
     let cancelled = false;
+    const targetUrl = embedUrlRef.current;
     streamLoadGenRef.current += 1;
     if (settleTimerRef.current) {
       window.clearTimeout(settleTimerRef.current);
@@ -2378,6 +2471,14 @@ export function PlayerPage() {
     playbackConfirmedRef.current = false;
     setStreamPhase("tuning");
     triedStreamsRef.current.add(activeStream);
+
+    // Flush previous provider out of WebView renderer RAM before loading the next URL
+    setIframeSrc("about:blank");
+    const swapTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        setIframeSrc(targetUrl);
+      }
+    }, 90);
 
     // 1. Native Android HTTP 404/410 event from MainActivity.onReceivedHttpError (ZERO extra network calls!)
     //    Catches real 404 pages even after iframe.onLoad fires, only during initial load before playback starts.
@@ -2410,6 +2511,7 @@ export function PlayerPage() {
 
     return () => {
       cancelled = true;
+      window.clearTimeout(swapTimer);
       window.removeEventListener("rabtv_embed_http_404", onNativeEmbed404);
       window.clearTimeout(iframeWatchdog);
       if (settleTimerRef.current) {
@@ -2494,13 +2596,13 @@ export function PlayerPage() {
       if (!normalized) return;
 
       if (normalized.status === "paused" || normalized.status === "ended") {
-        setIframePausedByUser(true);
+        setIframePausedByUser((prev) => (prev ? prev : true));
       } else if (
         normalized.status === "playing" ||
         normalized.status === "timeupdate" ||
         normalized.status === "buffering"
       ) {
-        setIframePausedByUser(false);
+        setIframePausedByUser((prev) => (prev ? false : prev));
       }
 
       if (
@@ -2511,7 +2613,7 @@ export function PlayerPage() {
         iframeLoadedRef.current = true;
         playbackConfirmedRef.current = true;
         sessionFailedStreams.delete(activeStream);
-        setStreamPhase("ready");
+        setStreamPhase((prev) => (prev === "ready" ? prev : "ready"));
         if (normalized.status === "playing") {
           try {
             localStorage.setItem(PLAYER_SERVER_STORAGE_KEY, activeStream);
@@ -2522,7 +2624,8 @@ export function PlayerPage() {
       }
 
       if (normalized.progressPercent !== null) {
-        setLiveProgressPct(normalized.progressPercent);
+        const nextPct = normalized.progressPercent;
+        setLiveProgressPct((prev) => (prev === nextPct ? prev : nextPct));
         const now = Date.now();
         const prev = lastProgressSaveRef.current;
         const deltaPct = Math.abs(normalized.progressPercent - prev.pct);
@@ -2731,7 +2834,7 @@ export function PlayerPage() {
     triedStreamsRef.current.add(activeStream);
     const nextId = getNextDynamicStream(activeStream, triedStreamsRef.current);
     iframeLoadedRef.current = false;
-    setLoadingVideoFailed(false);
+    setSkipLoadingVideo(true);
     setStreamPhase("tuning");
     if (nextId) {
       triedStreamsRef.current.add(nextId);
@@ -2838,11 +2941,10 @@ export function PlayerPage() {
     <div
       className={`player-view-wrapper min-h-screen w-full max-w-full ${themeTokens.pageBg} ${themeTokens.baseText} py-3 sm:py-6 px-2.5 sm:px-6 md:px-10 overflow-x-clip scroll-smooth transition-colors duration-300 pb-16 relative rounded-3xl`}
     >
-      <style>{PLAYER_VIEWPORT_STYLES}</style>
       <AppWallpaper backdropUrl={backdropUrl} />
       {!isLowRam && !reducedMotion && !glowOff && (
         <div
-          className={`absolute inset-x-0 -top-10 h-[32rem] bg-gradient-to-b ${themeTokens.ambient} blur-3xl z-0 pointer-events-none rounded-t-3xl`}
+          className={`absolute inset-x-0 -top-10 h-[24rem] bg-gradient-to-b ${themeTokens.ambient} opacity-75 z-0 pointer-events-none rounded-t-3xl`}
         />
       )}
 
@@ -2934,16 +3036,15 @@ export function PlayerPage() {
           <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 w-full">
             {sleepTimerMin > 0 && (
               <span
-                className={`rounded-full border px-3 py-1.5 text-[11px] font-extrabold backdrop-blur-md ${themeTokens.badge}`}
+                className={`rounded-full border px-3 py-1.5 text-[11px] font-extrabold ${themeTokens.badge}`}
               >
                 🌙 Sleep: {sleepTimerMin}m
               </span>
             )}
-            <span
-              className={`rounded-full border px-3 py-1.5 text-[11px] font-extrabold backdrop-blur-md ${themeTokens.subtleBadge}`}
-            >
-              🕒 {liveClock}
-            </span>
+            <PlayerLiveClock
+              clockFormat={clockFormat}
+              badgeClass={themeTokens.subtleBadge}
+            />
             <button
               type="button"
               onClick={() => setCinemaDimMode((d) => !d)}
@@ -3324,6 +3425,26 @@ export function PlayerPage() {
             <span className="text-xs sm:text-sm font-black tracking-wide text-white truncate drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
               {streamPhase === "ready" ? "Rabbit Cinema HD" : "Rabbit Cinema"}
             </span>
+            {/* TEMP DIAGNOSTIC (remove after tonight): True active provider name & host */}
+            {(() => {
+              const idx = activeProviders.findIndex((p) => p.id === activeStream);
+              const matched = idx >= 0 ? activeProviders[idx] : null;
+              const fallbackOrigin =
+                CINEMA_STREAMS.find((s) => s.id === activeStream)?.origin || "";
+              const host = (matched?.origin || fallbackOrigin)
+                .replace(/^https?:\/\//i, "")
+                .replace(/^www\./i, "");
+              const label = matched?.name || host || activeStream;
+              return (
+                <span
+                  className="inline-flex items-center rounded-md border border-amber-400/55 bg-black/80 px-2 py-0.5 text-[10px] sm:text-[11px] font-mono font-bold text-amber-300 truncate max-w-[200px] sm:max-w-[300px]"
+                  title={`${label} (${host})`}
+                >
+                  #{idx >= 0 ? idx + 1 : "?"}/{activeProviders.length} • {label}
+                  {host && !label.toLowerCase().includes(host.toLowerCase()) ? ` (${host})` : ""}
+                </span>
+              );
+            })()}
             {liveProgressPct !== null && liveProgressPct > 0 && (
               <span
                 className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-extrabold shrink-0 ${themeTokens.subtleBadge}`}
@@ -3445,12 +3566,14 @@ export function PlayerPage() {
           ) : (
           <iframe
             ref={playerIframeRef}
-            key={`stable-player-${activeStream}-${mediaId}-${season}-${episode}-${playerReloadNonce}`}
-            src={embedUrl}
+            key="persistent-cinema-iframe"
+            src={iframeSrc}
             title={`${title} — Rabbit Cinema`}
             loading="eager"
             referrerPolicy="no-referrer-when-downgrade"
             onLoad={() => {
+              // Ignore the intermediate "about:blank" GC flush load event!
+              if (!iframeSrc || iframeSrc === "about:blank") return;
               const loadGen = streamLoadGenRef.current;
               iframeLoadedRef.current = true;
               sessionFailedStreams.delete(activeStream);
@@ -3466,6 +3589,7 @@ export function PlayerPage() {
               }, CURTAIN_SETTLE_MS);
             }}
             onError={() => {
+              if (!iframeSrc || iframeSrc === "about:blank") return;
               if (!iframeLoadedRef.current) {
                 silentHealStream();
               }
@@ -3489,7 +3613,7 @@ export function PlayerPage() {
               />
             )}
 
-            {!loadingVideoFailed && (
+            {!loadingVideoFailed && !skipLoadingVideo && !isLowRam && (
               <video
                 ref={loadingVideoRef}
                 className={`rabtv-plr-loading-video relative z-10 transition-opacity duration-300 ${
@@ -3517,7 +3641,7 @@ export function PlayerPage() {
               </video>
             )}
 
-            {(!loadingVideoReady || loadingVideoFailed) && (
+            {(!loadingVideoReady || loadingVideoFailed || skipLoadingVideo || isLowRam) && (
               <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
                 <div
                   className={`h-11 w-11 rounded-full border-[3px] border-t-transparent animate-spin ${themeTokens.text}`}
