@@ -91,7 +91,16 @@ public class RabbitBackgroundService extends Service {
         } else {
             releaseLocks();
         }
-        return START_STICKY;
+        // START_NOT_STICKY prevents Android from spawning an orphaned ghost service after swipe-close
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        releaseLocks();
+        stopForeground(true);
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
@@ -220,7 +229,7 @@ public class RabbitBackgroundService extends Service {
                 cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RabbitTV:BackgroundKeepAlive");
                 cpuWakeLock.setReferenceCounted(false);
                 // Safety timeout bounds battery use if the process is killed unexpectedly.
-                cpuWakeLock.acquire(8L * 60L * 60L * 1000L);
+                cpuWakeLock.acquire(4L * 60L * 60L * 1000L);
             }
         } catch (Exception ignored) {
         }
