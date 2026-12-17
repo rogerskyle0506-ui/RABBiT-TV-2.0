@@ -113,12 +113,10 @@ const CINEMA_STREAMS: CinemaStreamProfile[] = [
   { id: "rabbit-s9", origin: "https://vidrock.net" },
   { id: "rabbit-s10", origin: "https://player.smashy.stream" },
   { id: "rabbit-s11", origin: "https://vidsrcme.ru" },
-  { id: "rabbit-s12", origin: "https://vidsrc.to" },
   { id: "rabbit-s13", origin: "https://player.autoembed.cc" },
   { id: "rabbit-s14", origin: "https://embed.su" },
   { id: "rabbit-s15", origin: "https://multiembed.mov" },
   { id: "rabbit-s16", origin: "https://moviesapi.club" },
-  { id: "rabbit-s17", origin: "https://www.2embed.cc" },
 ];
 
 // Strict origin allowlist for postMessage telemetry (auto-progress & auto-next)
@@ -476,11 +474,6 @@ function buildCinemaEmbedUrl(
         ? `https://vidsrcme.ru/embed/tv/${safeId}/${safeSeason}/${safeEpisode}`
         : `https://vidsrcme.ru/embed/movie/${safeId}`;
 
-    case "rabbit-s12": // VidSrc.to
-      return mediaType === "tv"
-        ? `https://vidsrc.to/embed/tv/${safeId}/${safeSeason}/${safeEpisode}`
-        : `https://vidsrc.to/embed/movie/${safeId}`;
-
     case "rabbit-s13": // AutoEmbed
       return mediaType === "tv"
         ? `https://player.autoembed.cc/embed/tv/${safeId}/${safeSeason}/${safeEpisode}`
@@ -500,8 +493,6 @@ function buildCinemaEmbedUrl(
       return mediaType === "tv"
         ? `https://moviesapi.club/tv/${safeId}-${safeSeason}-${safeEpisode}`
         : `https://moviesapi.club/movie/${safeId}`;
-
-    case "rabbit-s17": // 2Embed
     default:
       return mediaType === "tv"
         ? `https://www.2embed.cc/embedtv/${safeId}&s=${safeSeason}&e=${safeEpisode}`
@@ -3437,11 +3428,11 @@ export function PlayerPage() {
               const label = matched?.name || host || activeStream;
               return (
                 <span
-                  className="inline-flex items-center rounded-md border border-amber-400/55 bg-black/80 px-2 py-0.5 text-[10px] sm:text-[11px] font-mono font-bold text-amber-300 truncate max-w-[200px] sm:max-w-[300px]"
-                  title={`${label} (${host})`}
+                  className="inline-flex items-center rounded-md border border-amber-400/55 bg-black/80 px-2 py-0.5 text-[10px] sm:text-[11px] font-mono font-bold text-amber-300 truncate max-w-[220px] sm:max-w-[340px]"
+                  title={`${activeStream} • ${label} (${host})`}
                 >
-                  #{idx >= 0 ? idx + 1 : "?"}/{activeProviders.length} • {label}
-                  {host && !label.toLowerCase().includes(host.toLowerCase()) ? ` (${host})` : ""}
+                  #{idx >= 0 ? idx + 1 : "?"}/{activeProviders.length} [{activeStream}] • {label}
+                  {host ? ` (${host})` : ""}
                 </span>
               );
             })()}
