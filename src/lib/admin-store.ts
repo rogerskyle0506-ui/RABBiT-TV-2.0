@@ -225,7 +225,7 @@ export interface FullAdminSnapshot {
 }
 
 // =============================================================================
-// BUILT-IN 17 RABBIT CINEMA PROVIDERS (EXACT MATCH WITH player.tsx)
+// BUILT-IN 15 RABBIT CINEMA PROVIDERS (EXACT MATCH WITH player.tsx — VidSrc.me & 2Embed permanently removed)
 // =============================================================================
 export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
   {
@@ -362,16 +362,16 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     healthStatus: "unknown",
   },
   {
-    id: "rabbit-s11",
-    name: "VidSrc.me",
-    origin: "https://vidsrcme.ru",
-    movieTemplate: "https://vidsrcme.ru/embed/movie/{id}",
-    tvTemplate: "https://vidsrcme.ru/embed/tv/{id}/{season}/{episode}",
+    id: "rabbit-s12",
+    name: "VidSrc.to",
+    origin: "https://vidsrc.to",
+    movieTemplate: "https://vidsrc.to/embed/movie/{id}",
+    tvTemplate: "https://vidsrc.to/embed/tv/{id}/{season}/{episode}",
     enabled: true,
     priority: 11,
-    tier: 2,
+    tier: 1,
     isBuiltIn: true,
-    healthStatus: "unknown",
+    healthStatus: "healthy",
   },
   {
     id: "rabbit-s13",
@@ -441,6 +441,70 @@ export const DEFAULT_BRANDING_CONFIG: BrandingAndFlagsConfig = {
   forceDefaultTheme: "",
   updatedAt: 0,
 };
+
+export const REMOVED_PROVIDER_IDS = new Set<string>([
+  "rabbit-s11", // VidSrc.me (white screen)
+  "rabbit-s17", // 2Embed (instant ad spam / google.com hijack)
+]);
+
+const REMOVED_PROVIDER_HOST_SUBSTRINGS = [
+  "vidsrcme.ru",
+  "2embed.cc",
+];
+
+export function isRemovedCinemaProvider(
+  p: Pick<StreamProviderConfig, "id" | "origin"> | null | undefined
+): boolean {
+  if (!p) return true;
+  if (REMOVED_PROVIDER_IDS.has(p.id)) return true;
+  const originLower = String(p.origin || "").toLowerCase();
+  return REMOVED_PROVIDER_HOST_SUBSTRINGS.some((bad) =>
+    originLower.includes(bad)
+  );
+}
+
+/**
+ * Normalizes a Gist/cached provider list:
+ *  - Strips permanently removed providers (VidSrc.me, 2Embed)
+ *  - Appends any newly added built-in providers from DEFAULT_CINEMA_PROVIDERS
+ *    that were missing from older 10-provider Gist manifests (while preserving
+ *    any existing provider's enabled/priority/tier state set in /admin).
+ */
+function normalizeAndMergeManifestProviders(
+  rawProviders: StreamProviderConfig[] | undefined
+): StreamProviderConfig[] {
+  if (!Array.isArray(rawProviders) || rawProviders.length === 0) {
+    return DEFAULT_CINEMA_PROVIDERS.map((p) => ({ ...p }));
+  }
+
+  const seenIds = new Set<string>();
+  const merged: StreamProviderConfig[] = [];
+
+  for (let idx = 0; idx < rawProviders.length; idx++) {
+    const p = rawProviders[idx];
+    if (!p || !p.id || isRemovedCinemaProvider(p)) continue;
+    if (seenIds.has(p.id)) continue;
+    seenIds.add(p.id);
+    merged.push({
+      ...p,
+      priority: Number(p.priority) || idx + 1,
+      tier: p.tier === 1 ? 1 : 2,
+      enabled: p.enabled !== false,
+    });
+  }
+
+  let nextPriority =
+    merged.reduce((max, p) => Math.max(max, p.priority || 0), 0) + 1;
+
+  for (const def of DEFAULT_CINEMA_PROVIDERS) {
+    if (!seenIds.has(def.id) && !isRemovedCinemaProvider(def)) {
+      seenIds.add(def.id);
+      merged.push({ ...def, priority: nextPriority++ });
+    }
+  }
+
+  return merged.sort((a, b) => a.priority - b.priority);
+}
 
 export function createDefaultSourcesManifest(): SourcesManifest {
   return {
@@ -729,18 +793,7 @@ export async function fetchFullAdminSnapshot(force = false): Promise<{
     const manifest: SourcesManifest = {
       version: Number(parsedManifest.version) || 1,
       updatedAt: Number(parsedManifest.updatedAt) || Date.now(),
-      providers:
-        Array.isArray(parsedManifest.providers) &&
-        parsedManifest.providers.length > 0
-          ? parsedManifest.providers
-              .map((p, idx) => ({
-                ...p,
-                priority: Number(p.priority) || idx + 1,
-                tier: p.tier === 1 ? 1 : 2,
-                enabled: p.enabled !== false,
-              }))
-              .sort((a, b) => a.priority - b.priority)
-          : DEFAULT_CINEMA_PROVIDERS.map((p) => ({ ...p })),
+      providers: normalizeAndMergeManifestProviders(parsedManifest.providers),
       overrides: Array.isArray(parsedManifest.overrides)
         ? parsedManifest.overrides
         : [],
@@ -959,7 +1012,10 @@ export async function commitAdminGistFiles(options: {
 export function getCachedSourcesManifest(): SourcesManifest {
   const hit = readLocalCache<SourcesManifest>(LOCAL_MANIFEST_CACHE_KEY);
   if (hit && hit.data && Array.isArray(hit.data.providers)) {
-    return hit.data;
+    return {
+      ...hit.data,
+      providers: normalizeAndMergeManifestProviders(hit.data.providers),
+    };
   }
   return createDefaultSourcesManifest();
 }
@@ -1010,17 +1066,7 @@ export async function refreshRemoteRuntimeConfig(
       const manifest: SourcesManifest = {
         version: Number(parsedManifest.version) || 1,
         updatedAt: Number(parsedManifest.updatedAt) || Date.now(),
-        providers:
-          Array.isArray(parsedManifest.providers) && parsedManifest.providers.length > 0
-            ? parsedManifest.providers
-                .map((p, idx) => ({
-                  ...p,
-                  priority: Number(p.priority) || idx + 1,
-                  tier: p.tier === 1 ? 1 : 2,
-                  enabled: p.enabled !== false,
-                }))
-                .sort((a, b) => a.priority - b.priority)
-            : DEFAULT_CINEMA_PROVIDERS.map((p) => ({ ...p })),
+        providers: normalizeAndMergeManifestProviders(parsedManifest.providers),
         overrides: Array.isArray(parsedManifest.overrides) ? parsedManifest.overrides : [],
         revisions: Array.isArray(parsedManifest.revisions)
           ? parsedManifest.revisions.slice(0, MAX_REVISIONS)
@@ -1142,29 +1188,18 @@ export function getActiveProvidersForPlayer(
   manifest: SourcesManifest,
   branding: BrandingAndFlagsConfig
 ): StreamProviderConfig[] {
-  const panicMode = branding.emergencyProviderPanic === true;
-  const disabledSet = new Set(branding.disabledProviderIds || []);
-  const filtered = (manifest.providers || [])
-    .filter((p) => {
-      if (!p || !p.enabled) return false;
-      const h = (p.origin || "").toLowerCase();
-      if (
-        p.id === "rabbit-s12" ||
-        p.id === "rabbit-s17" ||
-        h.includes("vidsrc.to") ||
-        h.includes("2embed.cc")
-      ) {
-        return false;
-      }
-      if (disabledSet.has(p.id)) return false;
-      if (panicMode && p.tier !== 1) return false;
-      return true;
-    })
+  const enabled = normalizeAndMergeManifestProviders(manifest.providers)
+    .filter((p) => p.enabled && !isRemovedCinemaProvider(p))
     .sort((a, b) => a.priority - b.priority);
 
-  return filtered.length > 0
-    ? filtered
-    : DEFAULT_CINEMA_PROVIDERS.filter((p) => p.enabled).slice(0, 1);
+  if (branding.panicStrictTier1Only) {
+    const tier1 = enabled.filter((p) => p.tier === 1);
+    if (tier1.length > 0) return tier1;
+  }
+
+  return enabled.length > 0
+    ? enabled
+    : DEFAULT_CINEMA_PROVIDERS.map((p) => ({ ...p }));
 }
 
 // =============================================================================
