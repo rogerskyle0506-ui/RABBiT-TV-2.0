@@ -68,6 +68,7 @@ public class MainActivity extends BridgeActivity {
     private Bitmap transparentPoster;
     private long lastHomeBackPressMs = 0L;
     private int orientationBeforeFullscreen = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+    private volatile boolean backgroundPlaybackActive = false;
 
     // Bundled offline HaGeZi popup/ad domain list loaded asynchronously from assets/adblock_domains.txt
     private static final AtomicBoolean BUNDLED_ADBLOCK_INIT = new AtomicBoolean(false);
@@ -153,7 +154,30 @@ public class MainActivity extends BridgeActivity {
         "translate.googleapis.com",
         "api.mymemory.translated.net",
         "archive.org",
-        "thesportsdb.com"
+        "thesportsdb.com",
+        "megacloud.tv",
+        "megacloud.blog",
+        "megacloud.club",
+        "rabbitstream.net",
+        "dokicloud.one",
+        "vizcloud.co",
+        "vidplay.online",
+        "vidplay.site",
+        "filemoon.sx",
+        "filemoon.to",
+        "streamwish.to",
+        "vidhide.com",
+        "vidhidepro.com",
+        "voe.sx",
+        "bunnycdn.com",
+        "b-cdn.net",
+        "jwplatform.com",
+        "jwpcdn.com",
+        "cdnjs.cloudflare.com",
+        "unpkg.com",
+        "gstatic.com",
+        "googleapis.com",
+        "hcaptcha.com"
     ));
 
     // Built-in baseline ad, popunder, clickunder, push-scam, and overlay networks
@@ -320,8 +344,6 @@ public class MainActivity extends BridgeActivity {
         "/afu.php",
         "/pop.php",
         "/click.php",
-        "/out.php",
-        "/go.php",
         "/redirect.php",
         "/interstitial",
         "/vast.xml",
@@ -331,8 +353,7 @@ public class MainActivity extends BridgeActivity {
         "clickid=",
         "aff_id=",
         "bannerid=",
-        "pop_id=",
-        "subid="
+        "pop_id="
     };
 
     // Known legitimate third-party embed player sub-hosts allowed for automatic (non-click) iframe hops
@@ -371,6 +392,20 @@ public class MainActivity extends BridgeActivity {
         "cloudflare",
         "turnstile",
         "hcaptcha",
+        "vidhide",
+        "streamwish",
+        "filelions",
+        "voe.",
+        "vidoza",
+        "upcloud",
+        "strcloud",
+        "abyss",
+        "bunny",
+        "b-cdn",
+        "jwplatform",
+        "jwpcdn",
+        "plyr",
+        "pstream",
         "archive.org",
         "youtube-nocookie",
         "youtube"
@@ -501,11 +536,7 @@ public class MainActivity extends BridgeActivity {
                     return createBlockedResponse(fullUrl);
                 }
 
-                // Block interactable third-party ad web pages trying to load as HTML inside player iframes
-                if (!isMainFrame && !isSafeEmbedSubhost(host) && isHtmlDocumentNavigation(request)) {
-                    recordInspectorEvent(uri.toString(), host, method, false, false, "BLOCKED_IFRAME_AD_PAGE", "Blocked non-player HTML page inside iframe");
-                    return createBlockedHtmlResponse();
-                }
+                // Allow non-ad nested player CDNs to load cleanly (known ad domains & ad paths are already blocked above!)
 
                 if (inspectorCaptureEnabled.get()) {
                     recordInspectorEvent(uri.toString(), host, method, isMainFrame, false, "ALLOWED_3P", "Third-party request");
@@ -553,11 +584,11 @@ public class MainActivity extends BridgeActivity {
                 }
 
                 // Sub-frames (player iframes):
-                // Only allow known whitelisted/embed player hosts inside iframes — block EVERY
-                // unknown external webpage navigation (click-hijack, JS redirect, or ad landing page)!
+                // Block user-click ad hijacks to unknown external sites, while allowing automatic
+                // non-gesture nested player CDN redirects (ad domains/paths are already blocked above!)
                 if (!request.isForMainFrame()) {
-                    if (!isHostWhitelisted(host) && !isSafeEmbedSubhost(host)) {
-                        recordInspectorEvent(rawUrl, host, "NAV", false, false, "BLOCKED_IFRAME_HIJACK", "Blocked non-player webpage inside iframe");
+                    if (request.hasGesture() && !isHostWhitelisted(host) && !isSafeEmbedSubhost(host)) {
+                        recordInspectorEvent(rawUrl, host, "NAV", false, false, "BLOCKED_IFRAME_HIJACK", "Blocked ad click hijack inside iframe");
                         return true;
                     }
                     return false;
@@ -565,6 +596,31 @@ public class MainActivity extends BridgeActivity {
 
                 // Main frame: block all unknown external escape redirects on TVs, boxes, and projectors
                 return true;
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                super.onReceivedHttpError(view, request, errorResponse);
+                if (request == null || errorResponse == null || request.getUrl() == null) return;
+                int statusCode = errorResponse.getStatusCode();
+                if (statusCode != 404 && statusCode != 410) return;
+                if (request.isForMainFrame()) return;
+                String errHost = request.getUrl().getHost() != null
+                    ? request.getUrl().getHost().toLowerCase(Locale.US)
+                    : "";
+                // Notify player.tsx ONLY when a real embed provider HTML page returns HTTP 404/410 (zero extra requests!)
+                if (!errHost.isEmpty() && isHostWhitelisted(errHost) && isHtmlDocumentNavigation(request)) {
+                    final String safeHost = errHost.replace("'", "");
+                    final int safeStatus = statusCode;
+                    runOnUiThread(() -> {
+                        if (view != null) {
+                            view.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('rabtv_embed_http_404',{detail:{host:'" + safeHost + "',status:" + safeStatus + "}}));",
+                                null
+                            );
+                        }
+                    });
+                }
             }
 
             @Override
@@ -731,6 +787,7 @@ public class MainActivity extends BridgeActivity {
                 fullscreenContainer = new FrameLayout(MainActivity.this);
                 fullscreenContainer.setBackgroundColor(Color.BLACK);
                 fullscreenContainer.setFitsSystemWindows(false);
+                fullscreenContainer.setClickable(true);
 
                 FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -738,12 +795,24 @@ public class MainActivity extends BridgeActivity {
                 );
                 fullscreenContainer.addView(customView, params);
 
-                addContentView(fullscreenContainer, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                ));
+                // Attach directly to DecorView and keep WebView VISIBLE underneath so Chromium's
+                // compositor & MSE video buffer feeder NEVER stall or drop the stream on fullscreen!
+                View decor = getWindow().getDecorView();
+                if (decor instanceof ViewGroup) {
+                    ((ViewGroup) decor).addView(
+                        fullscreenContainer,
+                        new ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    );
+                } else {
+                    addContentView(fullscreenContainer, new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    ));
+                }
 
-                webView.setVisibility(View.GONE);
                 updateAutoPipPreference(true);
             }
 
@@ -1218,9 +1287,10 @@ public class MainActivity extends BridgeActivity {
     private void keepWebViewActiveInBackground() {
         if (isFinishing() || isDestroyed()) return;
         if (this.bridge == null || this.bridge.getWebView() == null) return;
+        // Only keep WebView timers & audio decoding alive in background when radio or video playback is active!
+        if (!backgroundPlaybackActive && customView == null) return;
         try {
             WebView webView = this.bridge.getWebView();
-            // Counter Capacitor BridgeActivity pausing WebView JS timers & HTML5 audio when minimized
             webView.onResume();
             webView.resumeTimers();
         } catch (Exception ignored) {
@@ -1234,6 +1304,7 @@ public class MainActivity extends BridgeActivity {
         String subtitle,
         boolean radioActive
     ) {
+        backgroundPlaybackActive = radioActive;
         try {
             Intent svc = new Intent(getApplicationContext(), RabbitBackgroundService.class);
             svc.setAction(action);
@@ -1254,6 +1325,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void stopRabbitBackgroundService() {
+        backgroundPlaybackActive = false;
         try {
             Intent svc = new Intent(getApplicationContext(), RabbitBackgroundService.class);
             svc.setAction(RabbitBackgroundService.ACTION_STOP);
@@ -1377,8 +1449,10 @@ public class MainActivity extends BridgeActivity {
             pathOnly = pathOnly.substring(0, qIdx);
         }
         return pathOnly.endsWith(".m3u8") ||
+               pathOnly.endsWith(".m3u") ||
                pathOnly.endsWith(".mpd") ||
                pathOnly.endsWith(".ts") ||
+               pathOnly.endsWith(".mp2t") ||
                pathOnly.endsWith(".mp4") ||
                pathOnly.endsWith(".m4s") ||
                pathOnly.endsWith(".m4a") ||
@@ -1387,7 +1461,11 @@ public class MainActivity extends BridgeActivity {
                pathOnly.endsWith(".srt") ||
                pathOnly.endsWith(".aac") ||
                pathOnly.endsWith(".mp3") ||
-               pathOnly.endsWith(".key");
+               pathOnly.endsWith(".key") ||
+               pathOnly.contains("/hls/") ||
+               pathOnly.contains("/dash/") ||
+               pathOnly.contains("/chunk") ||
+               pathOnly.contains("/segment");
     }
 
     private static boolean hasBlockedScriptPath(String lowerUrl) {
@@ -1523,7 +1601,10 @@ public class MainActivity extends BridgeActivity {
         fullscreenContainer = null;
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
-            this.bridge.getWebView().setVisibility(View.VISIBLE);
+            WebView wv = this.bridge.getWebView();
+            if (wv.getVisibility() != View.VISIBLE) {
+                wv.setVisibility(View.VISIBLE);
+            }
         }
 
         if (customViewCallback != null) {
