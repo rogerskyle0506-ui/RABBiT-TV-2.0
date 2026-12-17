@@ -1,4 +1,4 @@
-// src/lib/settings.ts
+// patches/settings.ts
 
 // ==========================================
 // CORE & EXTENDED TYPES
@@ -475,6 +475,7 @@ export function getStorageUsageKB(): number {
 }
 
 export function getStorageHealth(): StorageHealthReport {
+  autoMaintainStorageCache(false);
   const usedKB = getStorageUsageKB();
   const maxEstimatedKB = 5120; // ~5 MB standard Android WebView cap
   const percentUsed = Math.min(100, Math.round((usedKB / maxEstimatedKB) * 100));
@@ -484,12 +485,7 @@ export function getStorageHealth(): StorageHealthReport {
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (
-          k &&
-          (k.startsWith("rabtv_cache_") ||
-            k.startsWith("rabtv_fast_live_health") ||
-            k.startsWith("rabtv_ublock_cached"))
-        ) {
+        if (k && isPurgeableCacheKey(k)) {
           cacheEntriesCount++;
         }
       }
@@ -514,6 +510,80 @@ export function getStorageHealth(): StorageHealthReport {
  * Safely deletes temporary TMDB / stream health caches without touching
  * License, PIN, Profile, My List, Favorites, or Watch History.
  */
+const STORAGE_AUTO_PURGE_THRESHOLD_PCT = 72;
+const STORAGE_MAX_CACHE_ENTRIES = 36;
+let lastAutoPurgeCheckMs = 0;
+
+const PROTECTED_USER_KEY_HINTS = [
+  "profile",
+  "watch_history",
+  "disliked",
+  "my_list",
+  "mylist",
+  "favorite",
+  "favs",
+  "shelf",
+  "shelves",
+  "license",
+  "activation",
+  "access_status",
+  "account",
+  "device_id",
+  "web_did",
+  "passcode",
+  "pin_",
+  "referral",
+  "payout",
+  "onboarding",
+  "theme",
+  "card_size",
+  "admin_pat",
+  "admin_master",
+  "is_admin",
+  "vault",
+  "friends",
+  "chat_logs",
+  "blocked",
+  "dm_policy",
+  "cloud_sync",
+  "user_age",
+  "kids_mode",
+  "disclaimer",
+];
+
+function isPurgeableCacheKey(k: string): boolean {
+  const lower = String(k || "").toLowerCase();
+  if (!lower) return false;
+  // Never purge personal data, profiles, watch history, lists, auth, or settings
+  if (PROTECTED_USER_KEY_HINTS.some((hint) => lower.includes(hint))) {
+    // Exception: explicitly temporary cache snapshots even if they include a feature name
+    if (!lower.includes("_cache") && !lower.includes("cached_")) {
+      return false;
+    }
+  }
+  return (
+    lower.includes("_cache") ||
+    lower.includes("cached_") ||
+    lower.startsWith("rabtv_fast_live_health") ||
+    lower.startsWith("rabtv_live_health") ||
+    lower.startsWith("rabtv_live_channels") ||
+    lower.startsWith("rabtv_epg") ||
+    lower.startsWith("rabtv_m3u") ||
+    lower.startsWith("rabtv_iptv") ||
+    lower.startsWith("rabtv_tmdb_") ||
+    lower.startsWith("rabtv_ublock") ||
+    lower.startsWith("tmdb_") ||
+    lower.startsWith("epg_") ||
+    lower.startsWith("m3u_") ||
+    lower === "rabtv_updater_releases_cache_v2" ||
+    lower === "rabtv_updater_releases_etag_v2"
+  );
+}
+
+/**
+ * Safely deletes temporary TMDB / stream health caches without touching
+ * License, PIN, Profile, My List, Favorites, or Watch History.
+ */
 export function purgeOldTmdbCaches(): number {
   if (typeof window === "undefined") return 0;
   let removed = 0;
@@ -521,12 +591,7 @@ export function purgeOldTmdbCaches(): number {
     const keysToDelete: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (
-        k &&
-        (k.startsWith("rabtv_cache_") ||
-          k.startsWith("rabtv_fast_live_health") ||
-          k.startsWith("rabtv_ublock_cached"))
-      ) {
+      if (k && isPurgeableCacheKey(k)) {
         keysToDelete.push(k);
       }
     }
@@ -539,6 +604,73 @@ export function purgeOldTmdbCaches(): number {
     // ignore
   }
   return removed;
+}
+
+/**
+ * Self-cleaning storage guard:
+ * Automatically purges stale/oldest temporary cache entries whenever localStorage
+ * reaches 72% capacity or accumulates >36 temp cache blobs so users NEVER have
+ * to manually press "Purge Cache" and storage never maxes out.
+ */
+export function autoMaintainStorageCache(force = false): number {
+  if (typeof window === "undefined") return 0;
+  const now = Date.now();
+  if (!force && now - lastAutoPurgeCheckMs < 30_000) return 0;
+  lastAutoPurgeCheckMs = now;
+
+  try {
+    let totalBytes = 0;
+    const cacheEntries: Array<{ key: string; bytes: number; ts: number }> = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      const v = localStorage.getItem(k) || "";
+      const bytes = (k.length + v.length) * 2;
+      totalBytes += bytes;
+      if (isPurgeableCacheKey(k)) {
+        let ts = 0;
+        // Fast timestamp peek without parsing massive JSON blobs unless small
+        const tsMatch = v.slice(-120).match(/"timestamp"\s*:\s*(\d+)/);
+        if (tsMatch?.[1]) ts = Number(tsMatch[1]) || 0;
+        cacheEntries.push({ key: k, bytes, ts });
+      }
+    }
+
+    const usedKB = totalBytes / 1024;
+    const pct = Math.round((usedKB / 5120) * 100);
+
+    if (pct < STORAGE_AUTO_PURGE_THRESHOLD_PCT && cacheEntries.length <= STORAGE_MAX_CACHE_ENTRIES) {
+      return 0;
+    }
+
+    // Remove oldest temporary cache entries first until well below 45% and <= 16 entries
+    cacheEntries.sort((a, b) => a.ts - b.ts);
+    const targetBytes = 5120 * 1024 * 0.45;
+    let removed = 0;
+    let remainingCount = cacheEntries.length;
+
+    for (const entry of cacheEntries) {
+      if (totalBytes <= targetBytes && remainingCount <= 16) break;
+      localStorage.removeItem(entry.key);
+      memoryCache.delete(entry.key);
+      totalBytes -= entry.bytes;
+      remainingCount--;
+      removed++;
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
+// Run a silent self-clean check shortly after app boot & on Android low-memory signals
+if (typeof window !== "undefined") {
+  window.setTimeout(() => {
+    autoMaintainStorageCache(true);
+  }, 4000);
+  window.addEventListener("rabtv_native_low_memory", () => {
+    purgeOldTmdbCaches();
+  });
 }
 
 // ==========================================
