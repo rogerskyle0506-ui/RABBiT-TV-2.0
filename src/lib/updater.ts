@@ -46,55 +46,87 @@ import {
 } from "./settings";
 import { readGistJsonFile, isGistConfigured } from "./gist-client";
 import { isNativeAndroidApp } from "./web-device-crypto";
-import { resolveRepoAsset } from "./assets";
+import {
+  resolveBundledAsset,
+  findBundledAssetByTokens,
+} from "./assets";
 
-// ─── 8K Punk-Neon Updater UI Assets (`assets/Updater/`) ──────────────────────
-const UPDATER_RAW_BASE =
-  "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/Updater";
+// ─── 100% Offline Locally Bundled Punk-Neon Updater UI Assets (`assets/Updater/`) ──
+// Strictly bundled inside the APK via Vite (`import.meta.glob`) — ZERO GitHub HTTP
+// image requests so the updater renders instantaneously even completely offline!
+function resolveOfflineUpdaterAsset(
+  primaryPath: string,
+  includeTokens: string[] = [],
+  excludeTokens: string[] = []
+): string {
+  const exactOrNormalized = resolveBundledAsset(primaryPath);
+  if (exactOrNormalized) return exactOrNormalized;
+  if (includeTokens.length > 0) {
+    const folderHit = findBundledAssetByTokens(
+      "updater/",
+      includeTokens,
+      excludeTokens
+    );
+    if (folderHit) return folderHit;
+  }
+  return "";
+}
 
-const IMG_UPDATER_BG = resolveRepoAsset(
+const IMG_UPDATER_BG = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-bg.jpg",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-bg.jpg`
+  ["bg", "background"],
+  ["bar", "btn", "badge", "header", "banner", "panel", "server"]
 );
-const IMG_UPDATER_HEADER = resolveRepoAsset(
+const IMG_UPDATER_HEADER = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-header.png",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-header.png`
+  ["header", "banner", "title", "top"],
+  ["bg", "background", "badge", "server", "plate", "panel", "frame", "bar", "fill", "rabbit", "btn", "button", "download", "changelog"]
 );
-const IMG_UPDATER_BADGE_NIGHTLY = resolveRepoAsset(
+const IMG_UPDATER_LOGO_FALLBACK = resolveBundledAsset("homelogo.png");
+const IMG_UPDATER_BADGE_NIGHTLY = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-badge-nightly.png",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-badge-nightly.png`
+  ["nightly"],
+  ["stable"]
 );
-const IMG_UPDATER_BADGE_STABLE = resolveRepoAsset(
+const IMG_UPDATER_BADGE_STABLE = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-badge-stable.png",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-badge-stable.png`
+  ["stable"],
+  ["nightly"]
 );
-const IMG_UPDATER_SERVER_PLATE = resolveRepoAsset(
+const IMG_UPDATER_SERVER_PLATE = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-server-plate.png",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-server-plate.png`
+  ["server", "plate"],
+  ["panel", "bar", "btn"]
 );
-const IMG_UPDATER_PANEL_FRAME = resolveRepoAsset(
+const IMG_UPDATER_PANEL_FRAME = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-panel-frame.png",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-panel-frame.png`
+  ["panel"],
+  ["bar", "server", "btn"]
 );
-const IMG_UPDATER_BAR_FRAME = resolveRepoAsset(
+const IMG_UPDATER_BAR_FRAME = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-bar-frame.png",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-bar-frame.png`
+  ["barframe"],
+  ["fill", "rabbit"]
 );
-const IMG_UPDATER_BAR_FILL = resolveRepoAsset(
+const IMG_UPDATER_BAR_FILL = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-bar-fill.jpg",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-bar-fill.jpg`
+  ["barfill", "fill"],
+  ["frame", "rabbit"]
 );
-const IMG_UPDATER_BAR_RABBIT = resolveRepoAsset(
+const IMG_UPDATER_BAR_RABBIT = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-bar-rabbit.png",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-bar-rabbit.png`
+  ["barrabbit"],
+  ["frame", "fill"]
 );
-const IMG_UPDATER_BTN_DOWNLOAD = resolveRepoAsset(
+const IMG_UPDATER_BTN_DOWNLOAD = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-btn-download.png",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-btn-download.png`
+  ["download"],
+  ["changelog"]
 );
-const IMG_UPDATER_BTN_CHANGELOG = resolveRepoAsset(
+const IMG_UPDATER_BTN_CHANGELOG = resolveOfflineUpdaterAsset(
   "Updater/rabbit-tv-updater-btn-changelog.png",
-  `${UPDATER_RAW_BASE}/rabbit-tv-updater-btn-changelog.png`
+  ["changelog"],
+  ["download"]
 );
 
 const GITHUB_REPO =
@@ -1301,7 +1333,7 @@ export async function downloadAndInstallApk(
 // Anti-Tamper Brickwall & 8K Punk-Neon Interactive Updater UI (XSS-Safe)
 // ──────────────────────────────────────────────────────────────
 
-const UPDATER_STYLE_ID = "rabtv-updater-punk-styles-v4";
+const UPDATER_STYLE_ID = "rabtv-updater-punk-styles-v5";
 
 function getThemeColors(theme: AppTheme) {
   switch (theme) {
@@ -1401,10 +1433,14 @@ function ensureUpdaterKeyframeStyles(): void {
     .rabtv-upd-img-btn:active:not(:disabled) {
       transform: scale(0.975);
     }
+    .rabtv-upd-img-btn:focus {
+      outline: none !important;
+      box-shadow: none !important;
+    }
     .rabtv-upd-img-btn:focus-visible {
-      outline: 2.5px solid #38bdf8;
-      outline-offset: 3px;
-      border-radius: 16px;
+      outline: none !important;
+      box-shadow: none !important;
+      filter: brightness(1.16) drop-shadow(0 0 10px rgba(56, 189, 248, 0.92));
       transform: scale(1.025);
     }
     .rabtv-upd-img-btn:disabled {
@@ -1578,11 +1614,13 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
           : colors.border
     }`,
     backgroundColor: "#090b10",
-    backgroundImage: `linear-gradient(180deg, rgba(7, 9, 15, 0.62) 0%, rgba(8, 10, 16, 0.84) 38%, rgba(6, 7, 12, 0.94) 100%), url("${IMG_UPDATER_BG}")`,
+    backgroundImage: IMG_UPDATER_BG
+      ? `linear-gradient(180deg, rgba(7, 9, 15, 0.16) 0%, rgba(8, 10, 16, 0.34) 48%, rgba(6, 7, 12, 0.54) 100%), url("${IMG_UPDATER_BG}")`
+      : "linear-gradient(180deg, #101420 0%, #090b12 100%)",
     backgroundSize: "cover",
-    backgroundPosition: "center top",
+    backgroundPosition: "center center",
     color: "#ffffff",
-    padding: largeButtons ? "16px 16px 18px" : "12px 14px 16px",
+    padding: largeButtons ? "12px 14px 14px" : "10px 12px 12px",
     boxShadow: glowOff
       ? "0 20px 55px rgba(0,0,0,0.95)"
       : `0 26px 80px rgba(0,0,0,0.96), 0 0 44px ${
@@ -1595,7 +1633,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     boxSizing: "border-box",
     display: "flex",
     flexDirection: "column",
-    gap: "10px",
+    gap: "7px",
   });
 
   // Cleanup & Event Teardown
@@ -1621,29 +1659,113 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     }
   };
 
-  // ── 1. HEADER BANNER (`rabbit-tv-updater-header.png`) + Close X ──────────
+  // ── 1. HEADER BANNER (`rabbit-tv-updater-header.*` with auto-fallback) + Close X ─
   const headerWrap = document.createElement("div");
   Object.assign(headerWrap.style as Record<string, string>, {
     position: "relative",
     width: "100%",
+    minHeight: "44px",
+    flexShrink: "0",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
   });
 
-  const headerImg = document.createElement("img");
-  headerImg.src = IMG_UPDATER_HEADER;
-  headerImg.alt = "RABBiT TV System Update Manager";
-  headerImg.draggable = false;
-  Object.assign(headerImg.style as Record<string, string>, {
+  // Cyberpunk styled fallback banner (hidden unless every header image candidate 404s)
+  const headerFallback = document.createElement("div");
+  Object.assign(headerFallback.style as Record<string, string>, {
+    display: "none",
     width: "100%",
-    maxHeight: "122px",
-    height: "auto",
-    objectFit: "contain",
-    display: "block",
-    filter: "drop-shadow(0 6px 18px rgba(0,0,0,0.85))",
+    alignItems: "center",
+    gap: "10px",
+    padding: isBrickwall ? "10px 14px" : "10px 44px 10px 12px",
+    borderRadius: "16px",
+    border: `1.5px solid ${colors.border}`,
+    background:
+      "linear-gradient(135deg, rgba(16, 18, 30, 0.94) 0%, rgba(28, 12, 22, 0.92) 55%, rgba(10, 14, 24, 0.96) 100%)",
+    boxShadow: `inset 0 0 18px rgba(0,0,0,0.75), 0 6px 18px rgba(0,0,0,0.72)`,
+    boxSizing: "border-box",
   });
-  headerWrap.appendChild(headerImg);
+
+  const fbLogo = document.createElement("img");
+  if (IMG_UPDATER_LOGO_FALLBACK) {
+    fbLogo.src = IMG_UPDATER_LOGO_FALLBACK;
+  } else {
+    fbLogo.style.display = "none";
+  }
+  fbLogo.alt = "";
+  fbLogo.draggable = false;
+  Object.assign(fbLogo.style as Record<string, string>, {
+    height: "36px",
+    width: "auto",
+    objectFit: "contain",
+    flexShrink: "0",
+    filter: "drop-shadow(0 0 8px rgba(239,68,68,0.55))",
+  });
+  fbLogo.onerror = () => {
+    fbLogo.style.display = "none";
+  };
+  headerFallback.appendChild(fbLogo);
+
+  const fbTextCol = document.createElement("div");
+  Object.assign(fbTextCol.style as Record<string, string>, {
+    display: "flex",
+    flexDirection: "column",
+    minWidth: "0",
+    gap: "1px",
+  });
+
+  const fbTitle = document.createElement("div");
+  fbTitle.textContent = "RABBiT TV";
+  Object.assign(fbTitle.style as Record<string, string>, {
+    fontSize: "clamp(15px, 4.4vw, 20px)",
+    fontWeight: "950",
+    letterSpacing: "0.06em",
+    lineHeight: "1.05",
+    color: "#ffffff",
+    textShadow: `0 0 12px ${colors.glow}, 0 2px 6px rgba(0,0,0,0.95)`,
+  });
+
+  const fbSub = document.createElement("div");
+  fbSub.textContent = "SYSTEM UPDATE MANAGER";
+  Object.assign(fbSub.style as Record<string, string>, {
+    fontSize: "clamp(9px, 2.5vw, 11px)",
+    fontWeight: "900",
+    letterSpacing: "0.14em",
+    lineHeight: "1.1",
+    color: "#67e8f9",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  });
+
+  fbTextCol.appendChild(fbTitle);
+  fbTextCol.appendChild(fbSub);
+  headerFallback.appendChild(fbTextCol);
+  headerWrap.appendChild(headerFallback);
+
+  if (IMG_UPDATER_HEADER) {
+    const headerImg = document.createElement("img");
+    headerImg.src = IMG_UPDATER_HEADER;
+    headerImg.alt = "";
+    headerImg.draggable = false;
+    Object.assign(headerImg.style as Record<string, string>, {
+      width: "100%",
+      minHeight: "44px",
+      maxHeight: "88px",
+      height: "auto",
+      objectFit: "contain",
+      display: "block",
+      filter: "drop-shadow(0 6px 18px rgba(0,0,0,0.85))",
+    });
+    headerImg.onerror = () => {
+      headerImg.style.display = "none";
+      headerFallback.style.display = "flex";
+    };
+    headerWrap.appendChild(headerImg);
+  } else {
+    headerFallback.style.display = "flex";
+  }
 
   if (!isBrickwall) {
     const closeBtn = document.createElement("button");
@@ -1653,8 +1775,8 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     closeBtn.className = "rabtv-upd-subtle-btn";
     Object.assign(closeBtn.style as Record<string, string>, {
       position: "absolute",
-      top: "2px",
-      right: "2px",
+      top: "4px",
+      right: "4px",
       width: largeButtons ? "38px" : "32px",
       height: largeButtons ? "38px" : "32px",
       borderRadius: "11px",
@@ -1676,6 +1798,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   const statusHeroRow = document.createElement("div");
   Object.assign(statusHeroRow.style as Record<string, string>, {
     display: "flex",
+    flexShrink: "0",
     alignItems: "center",
     gap: "10px",
     width: "100%",
@@ -1685,7 +1808,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   const badgeCol = document.createElement("div");
   Object.assign(badgeCol.style as Record<string, string>, {
     flex: "0 0 auto",
-    width: "clamp(84px, 24%, 116px)",
+    width: "clamp(68px, 20%, 92px)",
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
@@ -1758,6 +1881,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     position: "relative",
     flex: "1 1 0%",
     minWidth: "0",
+    maxHeight: "96px",
     aspectRatio: "3061 / 1312",
     display: "flex",
     alignItems: "center",
@@ -1781,10 +1905,10 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   const serverTextBay = document.createElement("div");
   Object.assign(serverTextBay.style as Record<string, string>, {
     position: "absolute",
-    left: "37.5%",
-    right: "13%",
-    top: "22%",
-    bottom: "21%",
+    left: "36.5%",
+    right: "9.5%",
+    top: "21%",
+    bottom: "20%",
     display: "flex",
     flexDirection: "column",
     justifyContent: "center",
@@ -1831,7 +1955,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
 
   const serverSubLine = document.createElement("div");
   Object.assign(serverSubLine.style as Record<string, string>, {
-    fontSize: "clamp(7.5px, 1.95vw, 9.5px)",
+    fontSize: "clamp(7px, 1.8vw, 9.5px)",
     fontWeight: "700",
     color: "#94a3b8",
     letterSpacing: "0.03em",
@@ -1856,8 +1980,8 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
       serverStatusLine.style.textShadow = "0 0 12px rgba(74, 222, 128, 0.55)";
       serverPulseDot.style.backgroundColor = "#4ade80";
       serverSubLine.textContent = result.sha256
-        ? `GITHUB HTTPS • SHA-256 VERIFIED`
-        : `GITHUB RELEASES • ${result.channel.toUpperCase()} LINK`;
+        ? `GITHUB HTTPS • SHA-256 ✓`
+        : `GITHUB • ${result.channel.toUpperCase()} FEED`;
     } else if (state === "checking") {
       serverPlateImg.style.filter =
         "hue-rotate(25deg) brightness(1.08) drop-shadow(0 4px 12px rgba(0,0,0,0.75))";
@@ -1883,18 +2007,22 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   Object.assign(infoPanel.style as Record<string, string>, {
     position: "relative",
     width: "100%",
+    flexShrink: "0",
     borderRadius: "16px",
-    backgroundColor: "rgba(7, 10, 18, 0.92)",
-    backgroundImage: `linear-gradient(180deg, rgba(6, 9, 16, 0.45), rgba(6, 9, 16, 0.62)), url("${IMG_UPDATER_PANEL_FRAME}")`,
-    backgroundSize: "108.5% 124.5%",
+    backgroundColor: "rgba(7, 10, 18, 0.78)",
+    backgroundImage: IMG_UPDATER_PANEL_FRAME
+      ? `linear-gradient(180deg, rgba(6, 9, 16, 0.24), rgba(6, 9, 16, 0.38)), url("${IMG_UPDATER_PANEL_FRAME}")`
+      : "linear-gradient(180deg, rgba(12, 18, 32, 0.92), rgba(7, 10, 18, 0.96))",
+    backgroundSize: "100% 100%",
     backgroundPosition: "center",
     backgroundRepeat: "no-repeat",
-    padding: "16px 20px",
+    border: IMG_UPDATER_PANEL_FRAME ? "none" : `1px solid ${colors.border}`,
+    padding: "13px 16px",
     boxSizing: "border-box",
     boxShadow: "0 10px 28px rgba(0,0,0,0.78)",
     display: "flex",
     flexDirection: "column",
-    gap: "8px",
+    gap: "6px",
   });
 
   // Brickwall or Warning Zone Alert Strip inside the armored panel
@@ -1973,9 +2101,9 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     const p = document.createElement("span");
     p.textContent = text;
     Object.assign(p.style as Record<string, string>, {
-      fontSize: "10px",
+      fontSize: "9.5px",
       fontWeight: "800",
-      padding: "2px 7px",
+      padding: "2px 6px",
       borderRadius: "999px",
       border: `1px solid ${borderCol}`,
       background: bgCol,
@@ -2090,6 +2218,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   const progressSection = document.createElement("div");
   Object.assign(progressSection.style as Record<string, string>, {
     width: "100%",
+    flexShrink: "0",
     display: "flex",
     flexDirection: "column",
     gap: "4px",
@@ -2121,23 +2250,29 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   });
   barStageWrap.appendChild(barFrameImg);
 
-  // Top-Left Stage Label Bay (measured x=9.5%..33.5%, y=27.5%..36%)
+  const compactMb = (bytes?: number) => {
+    if (!bytes || bytes <= 0) return "";
+    return `${(bytes / (1024 * 1024)).toFixed(1)}`;
+  };
+  const compactTotalMb = compactMb(result.fileSizeBytes);
+
+  // Top-Left Stage Label Bay (measured x=9.5%..33%, y=27.5%..36%)
   const barTopStage = document.createElement("div");
   barTopStage.textContent = isError
-    ? "CONNECTION OFFLINE"
+    ? "OFFLINE"
     : isUpdate
-      ? "READY TO PATCH"
-      : "SYSTEM CURRENT";
+      ? "READY"
+      : "CURRENT";
   Object.assign(barTopStage.style as Record<string, string>, {
     position: "absolute",
     left: "9.5%",
-    width: "24%",
-    top: "27.8%",
-    height: "8.2%",
-    zIndex: "4",
+    width: "23%",
+    top: "27.4%",
+    height: "8.8%",
+    zIndex: "6",
     display: "flex",
     alignItems: "center",
-    fontSize: "clamp(7px, 1.85vw, 9.5px)",
+    fontSize: "clamp(6.8px, 1.8vw, 9.5px)",
     fontWeight: "900",
     letterSpacing: "0.06em",
     color: isError ? "#fca5a5" : "#67e8f9",
@@ -2148,22 +2283,22 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   });
   barStageWrap.appendChild(barTopStage);
 
-  // Top-Center Telemetry Bay (measured x=35%..62%, y=27.5%..36%)
+  // Top-Center Telemetry Bay (measured x=33%..68%, y=27.5%..36%)
   const barTopMetrics = document.createElement("div");
   barTopMetrics.textContent = isUpdate
-    ? `0% • 0.0 / ${sizeLabel || "-- MB"}`
+    ? (compactTotalMb ? `0% • 0/${compactTotalMb} MB` : "0% READY")
     : `100% • v${result.currentVersion}`;
   Object.assign(barTopMetrics.style as Record<string, string>, {
     position: "absolute",
-    left: "35%",
-    width: "27%",
-    top: "27.8%",
-    height: "8.2%",
-    zIndex: "4",
+    left: "33%",
+    width: "35%",
+    top: "27.4%",
+    height: "8.8%",
+    zIndex: "6",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    fontSize: "clamp(7px, 1.8vw, 9.5px)",
+    fontSize: "clamp(6.5px, 1.72vw, 9.2px)",
     fontWeight: "800",
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     color: "#e2e8f0",
@@ -2174,22 +2309,22 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   });
   barStageWrap.appendChild(barTopMetrics);
 
-  // Top-Right Speed / Patch Target Bay (measured x=64.5%..91.5%, y=27.5%..36%)
+  // Top-Right Speed / Patch Target Bay (measured x=68.5%..91.5%, y=27.5%..36%)
   const barTopRight = document.createElement("div");
   barTopRight.textContent = isUpdate
-    ? `TARGET: v${result.latestVersion}`
+    ? `v${result.latestVersion}`
     : "VERIFIED";
   Object.assign(barTopRight.style as Record<string, string>, {
     position: "absolute",
-    left: "64.5%",
-    width: "27%",
-    top: "27.8%",
-    height: "8.2%",
-    zIndex: "4",
+    left: "68.5%",
+    width: "23%",
+    top: "27.4%",
+    height: "8.8%",
+    zIndex: "6",
     display: "flex",
     alignItems: "center",
     justifyContent: "flex-end",
-    fontSize: "clamp(7px, 1.8vw, 9.5px)",
+    fontSize: "clamp(6.8px, 1.75vw, 9.2px)",
     fontWeight: "800",
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     color: "#fcd34d",
@@ -2243,8 +2378,8 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   Object.assign(barRabbit.style as Record<string, string>, {
     position: "absolute",
     left: isUpdate || isError ? "9.5%" : "90.5%",
-    top: "50.5%",
-    height: "46%",
+    top: "52%",
+    height: "41%",
     width: "auto",
     transform: "translate(-54%, -52%)",
     zIndex: "5",
@@ -2358,18 +2493,20 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
           : "";
 
     const stageLabels: Record<UpdateDownloadProgress["stage"], string> = {
-      preparing: "CONNECTING...",
-      downloading: "INJECTING PATCH",
-      verifying: "VERIFY SHA-256",
-      permission: "ALLOW INSTALL",
-      installing: "INSTALLING APK",
-      fallback: "CHROME HANDOFF",
-      error: "UPDATE FAILED",
+      preparing: "CONNECTING",
+      downloading: "PATCHING",
+      verifying: "VERIFYING",
+      permission: "ALLOW APK",
+      installing: "INSTALLING",
+      fallback: "BROWSER",
+      error: "FAILED",
     };
+    const loadedShort = compactMb(p.loadedBytes);
+    const totalShort = compactMb(totalBytes);
     barTopStage.textContent = stageLabels[p.stage] || "UPDATING";
     barTopMetrics.textContent =
-      loadedMb && totalMb
-        ? `${clampedPct}% • ${loadedMb} / ${totalMb}`
+      loadedShort && totalShort
+        ? `${clampedPct}% • ${loadedShort}/${totalShort} MB`
         : `${clampedPct}%`;
     barTopRight.textContent =
       speedStr || (p.stage === "installing" ? "READY!" : `v${result.latestVersion}`);
@@ -2410,7 +2547,8 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   const imgButtonsGrid = document.createElement("div");
   Object.assign(imgButtonsGrid.style as Record<string, string>, {
     display: "grid",
-    gridTemplateColumns: isUpdate ? "1.18fr 1fr" : "1fr 1fr",
+    flexShrink: "0",
+    gridTemplateColumns: "1fr 1fr",
     gap: "8px",
     alignItems: "center",
     width: "100%",
@@ -2439,14 +2577,14 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   });
   dlBtn.appendChild(dlImg);
 
-  // Exact measured blank bay inside btn-download.png: left 26%, right 20%, top 25%, bottom 25%
+  // Exact measured blank bay inside btn-download.png: centered & zero border collision
   const dlTextBay = document.createElement("div");
   Object.assign(dlTextBay.style as Record<string, string>, {
     position: "absolute",
-    left: "26%",
-    right: "20%",
-    top: "25%",
-    bottom: "25%",
+    left: "23.5%",
+    right: "18%",
+    top: "21%",
+    bottom: "21%",
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
@@ -2454,34 +2592,38 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     textAlign: "center",
     pointerEvents: "none",
     overflow: "hidden",
-    lineHeight: "1.12",
+    lineHeight: "1.08",
+    gap: "2px",
   });
 
   const dlMainText = document.createElement("span");
   dlMainText.textContent = isError
-    ? "RETRY SERVER"
+    ? "RETRY"
     : isUpdate
-      ? "DOWNLOAD & INSTALL"
+      ? "UPDATE NOW"
       : "CHECK AGAIN";
   Object.assign(dlMainText.style as Record<string, string>, {
-    fontSize: "clamp(9.5px, 2.75vw, 14px)",
+    fontSize: "clamp(8.5px, 2.4vw, 13px)",
     fontWeight: "950",
     color: "#ffffff",
     letterSpacing: "0.03em",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    maxWidth: "100%",
     textShadow: "0 1px 6px rgba(0,0,0,0.95)",
   });
 
   const dlSubText = document.createElement("span");
   dlSubText.textContent = isError
-    ? "RECONNECT TO GITHUB"
+    ? "RECONNECT"
     : isUpdate
-      ? `v${result.latestVersion} ${result.channel.toUpperCase()}${sizeLabel ? ` • ${sizeLabel}` : ""}`
-      : `INSTALLED v${result.currentVersion}`;
+      ? `v${result.latestVersion} • ${result.channel.toUpperCase()}`
+      : `v${result.currentVersion} OK`;
   Object.assign(dlSubText.style as Record<string, string>, {
-    fontSize: "clamp(7px, 1.9vw, 9.5px)",
+    fontSize: "clamp(6.5px, 1.75vw, 9px)",
     fontWeight: "800",
     color: isError ? "#fca5a5" : "#67e8f9",
-    marginTop: "2px",
     whiteSpace: "nowrap",
     overflow: "hidden",
     textOverflow: "ellipsis",
@@ -2515,7 +2657,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     smoothedSpeedBps = 0;
 
     dlMainText.textContent = "DOWNLOADING...";
-    dlSubText.textContent = `v${result.latestVersion} • DO NOT CLOSE`;
+    dlSubText.textContent = "DO NOT CLOSE APP";
 
     setProgressVisuals({
       stage: "preparing",
@@ -2551,8 +2693,8 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
       window.setTimeout(() => cleanupModal(), 1800);
     } else {
       dlBtn.disabled = false;
-      dlMainText.textContent = "DOWNLOAD & INSTALL";
-      dlSubText.textContent = `v${result.latestVersion} ${result.channel.toUpperCase()}${sizeLabel ? ` • ${sizeLabel}` : ""}`;
+      dlMainText.textContent = "UPDATE NOW";
+      dlSubText.textContent = `v${result.latestVersion} • ${result.channel.toUpperCase()}`;
     }
   };
   imgButtonsGrid.appendChild(dlBtn);
@@ -2579,14 +2721,14 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   });
   clBtn.appendChild(clImg);
 
-  // Exact measured blank bay inside btn-changelog.png: left 29%, right 13%, top 26%, bottom 26%
+  // Exact measured blank bay inside btn-changelog.png: single-line centered & clear of bottom frame
   const clTextBay = document.createElement("div");
   Object.assign(clTextBay.style as Record<string, string>, {
     position: "absolute",
-    left: "29%",
-    right: "13%",
-    top: "26%",
-    bottom: "26%",
+    left: "26.5%",
+    right: "10.5%",
+    top: "21%",
+    bottom: "21%",
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
@@ -2594,26 +2736,30 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     textAlign: "center",
     pointerEvents: "none",
     overflow: "hidden",
-    lineHeight: "1.12",
+    lineHeight: "1.08",
+    gap: "2px",
   });
 
   const clMainText = document.createElement("span");
-  clMainText.textContent = "VIEW CHANGELOG";
+  clMainText.textContent = "CHANGELOG";
   Object.assign(clMainText.style as Record<string, string>, {
-    fontSize: "clamp(9px, 2.5vw, 13px)",
+    fontSize: "clamp(8.5px, 2.35vw, 13px)",
     fontWeight: "950",
     color: "#ffffff",
     letterSpacing: "0.03em",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    maxWidth: "100%",
     textShadow: "0 1px 6px rgba(0,0,0,0.95)",
   });
 
   const clSubText = document.createElement("span");
-  clSubText.textContent = "BUILD NOTES & FIXES";
+  clSubText.textContent = "RELEASE NOTES";
   Object.assign(clSubText.style as Record<string, string>, {
-    fontSize: "clamp(6.8px, 1.8vw, 9px)",
+    fontSize: "clamp(6.5px, 1.7vw, 8.8px)",
     fontWeight: "800",
     color: "#c4b5fd",
-    marginTop: "2px",
     whiteSpace: "nowrap",
     overflow: "hidden",
     textOverflow: "ellipsis",
@@ -2627,7 +2773,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   clBtn.onclick = () => {
     changelogOpen = !changelogOpen;
     changelogDrawer.style.display = changelogOpen ? "block" : "none";
-    clMainText.textContent = changelogOpen ? "HIDE CHANGELOG" : "VIEW CHANGELOG";
+    clMainText.textContent = changelogOpen ? "HIDE NOTES" : "CHANGELOG";
     if (changelogOpen) {
       changelogDrawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
@@ -2639,6 +2785,7 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
   const utilityRow = document.createElement("div");
   Object.assign(utilityRow.style as Record<string, string>, {
     display: "flex",
+    flexShrink: "0",
     flexWrap: "wrap",
     gap: "6px",
     width: "100%",
@@ -2788,7 +2935,15 @@ function showCrystalUpdateModal(result: UpdateCheckResult): void {
     brickwallObserver.observe(document.body, { childList: true });
   }
 
-  primaryBtn?.focus();
+  // Keep top of modal (Header Banner + Mascot Badge + Server Radar Plate) 100% visible on open!
+  card.scrollTop = 0;
+  try {
+    primaryBtn?.focus({ preventScroll: true });
+  } catch {
+    // Fallback for older WebViews without preventScroll support
+    primaryBtn?.focus();
+    card.scrollTop = 0;
+  }
 }
 
 // ──────────────────────────────────────────────────────────────
