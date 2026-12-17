@@ -374,18 +374,6 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     healthStatus: "unknown",
   },
   {
-    id: "rabbit-s12",
-    name: "VidSrc.to",
-    origin: "https://vidsrc.to",
-    movieTemplate: "https://vidsrc.to/embed/movie/{id}",
-    tvTemplate: "https://vidsrc.to/embed/tv/{id}/{season}/{episode}",
-    enabled: true,
-    priority: 12,
-    tier: 1,
-    isBuiltIn: true,
-    healthStatus: "healthy",
-  },
-  {
     id: "rabbit-s13",
     name: "AutoEmbed",
     origin: "https://player.autoembed.cc",
@@ -393,7 +381,7 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     tvTemplate:
       "https://player.autoembed.cc/embed/tv/{id}/{season}/{episode}",
     enabled: true,
-    priority: 13,
+    priority: 12,
     tier: 2,
     isBuiltIn: true,
     healthStatus: "unknown",
@@ -405,7 +393,7 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     movieTemplate: "https://embed.su/embed/movie/{id}",
     tvTemplate: "https://embed.su/embed/tv/{id}/{season}/{episode}",
     enabled: true,
-    priority: 14,
+    priority: 13,
     tier: 2,
     isBuiltIn: true,
     healthStatus: "unknown",
@@ -418,7 +406,7 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     tvTemplate:
       "https://multiembed.mov/?video_id={id}&tmdb=1&s={season}&e={episode}",
     enabled: true,
-    priority: 15,
+    priority: 14,
     tier: 2,
     isBuiltIn: true,
     healthStatus: "unknown",
@@ -430,20 +418,7 @@ export const DEFAULT_CINEMA_PROVIDERS: StreamProviderConfig[] = [
     movieTemplate: "https://moviesapi.club/movie/{id}",
     tvTemplate: "https://moviesapi.club/tv/{id}-{season}-{episode}",
     enabled: true,
-    priority: 16,
-    tier: 2,
-    isBuiltIn: true,
-    healthStatus: "unknown",
-  },
-  {
-    id: "rabbit-s17",
-    name: "2Embed",
-    origin: "https://www.2embed.cc",
-    movieTemplate: "https://www.2embed.cc/embed/{id}",
-    tvTemplate:
-      "https://www.2embed.cc/embedtv/{id}&s={season}&e={episode}",
-    enabled: true,
-    priority: 17,
+    priority: 15,
     tier: 2,
     isBuiltIn: true,
     healthStatus: "unknown",
@@ -1167,18 +1142,29 @@ export function getActiveProvidersForPlayer(
   manifest: SourcesManifest,
   branding: BrandingAndFlagsConfig
 ): StreamProviderConfig[] {
-  const enabled = (manifest.providers || DEFAULT_CINEMA_PROVIDERS)
-    .filter((p) => p.enabled)
+  const panicMode = branding.emergencyProviderPanic === true;
+  const disabledSet = new Set(branding.disabledProviderIds || []);
+  const filtered = (manifest.providers || [])
+    .filter((p) => {
+      if (!p || !p.enabled) return false;
+      const h = (p.origin || "").toLowerCase();
+      if (
+        p.id === "rabbit-s12" ||
+        p.id === "rabbit-s17" ||
+        h.includes("vidsrc.to") ||
+        h.includes("2embed.cc")
+      ) {
+        return false;
+      }
+      if (disabledSet.has(p.id)) return false;
+      if (panicMode && p.tier !== 1) return false;
+      return true;
+    })
     .sort((a, b) => a.priority - b.priority);
 
-  if (branding.panicStrictTier1Only) {
-    const tier1 = enabled.filter((p) => p.tier === 1);
-    if (tier1.length > 0) return tier1;
-  }
-
-  return enabled.length > 0
-    ? enabled
-    : DEFAULT_CINEMA_PROVIDERS.map((p) => ({ ...p }));
+  return filtered.length > 0
+    ? filtered
+    : DEFAULT_CINEMA_PROVIDERS.filter((p) => p.enabled).slice(0, 1);
 }
 
 // =============================================================================
