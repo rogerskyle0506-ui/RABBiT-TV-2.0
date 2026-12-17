@@ -84,7 +84,6 @@ import {
   PROGRESS_SAVE_THROTTLE_MS,
   HEALTHY_STAY_REWARD_MS,
   LONG_STAY_REWARD_MS,
-  CINEMA_STREAMS,
   sessionFailedStreams,
   loadLocalProviderHealth,
   getEffectiveProviderScore,
@@ -1438,10 +1437,19 @@ export function PlayerPage() {
       setActiveStream(nextId);
     } else {
       sessionFailedStreams.clear();
-      const firstId = activeProviders[0]?.id || "rabbit-s1";
-      triedStreamsRef.current = new Set([firstId]);
-      setActiveStream(firstId);
-      setPlayerReloadNonce((n) => n + 1);
+      const curIdx = activeProviders.findIndex((p) => p.id === activeStream);
+      const wrapId =
+        activeProviders.length > 1
+          ? activeProviders[
+              ((curIdx >= 0 ? curIdx : -1) + 1) % activeProviders.length
+            ].id
+          : activeProviders[0]?.id || "rabbit-s1";
+      triedStreamsRef.current = new Set([wrapId]);
+      if (wrapId === activeStream) {
+        setPlayerReloadNonce((n) => n + 1);
+      } else {
+        setActiveStream(wrapId);
+      }
     }
   }, [activeStream, activeProviders, getNextDynamicStream]);
 
@@ -1582,20 +1590,10 @@ export function PlayerPage() {
     setPlayerReloadNonce((n) => n + 1);
   }, []);
 
-  const activeProviderIndex = activeProviders.findIndex(
-    (p) => p.id === activeStream
+  const activeProviderObj = useMemo(
+    () => activeProviders.find((p) => p.id === activeStream) ?? null,
+    [activeProviders, activeStream]
   );
-  const activeProviderObj =
-    activeProviderIndex >= 0 ? activeProviders[activeProviderIndex] : null;
-  const activeProviderFallbackOrigin =
-    CINEMA_STREAMS.find((s) => s.id === activeStream)?.origin || "";
-  const activeProviderHost = (
-    activeProviderObj?.origin || activeProviderFallbackOrigin
-  )
-    .replace(/^https?:\/\//i, "")
-    .replace(/^www\./i, "");
-  const activeProviderLabel =
-    activeProviderObj?.name || activeProviderHost || activeStream;
 
   if (loading) {
     return (
@@ -1872,21 +1870,6 @@ export function PlayerPage() {
               <span className="rabtv-plr-btn-scrim" aria-hidden="true" />
               <span className="rabtv-plr-btn-label">↻ Refresh Playback</span>
             </button>
-          </div>
-
-          {/* TEMP DIAGNOSTIC (remove after tonight): Full unclipped active provider slot, name, host & ID */}
-          <div
-            className="relative z-10 w-full flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-amber-400/55 bg-black/80 px-2.5 py-1 text-[11px] font-mono font-bold text-amber-300"
-            title={`${activeStream} • ${activeProviderLabel} (${activeProviderHost})`}
-          >
-            <span className="break-all">
-              #{activeProviderIndex >= 0 ? activeProviderIndex + 1 : "?"}/
-              {activeProviders.length} • {activeProviderLabel}
-              {activeProviderHost ? ` • ${activeProviderHost}` : ""}
-            </span>
-            <span className="text-[10px] text-amber-200/80 shrink-0">
-              [{activeStream}]
-            </span>
           </div>
 
           <div className="relative z-10 w-full flex items-center justify-between gap-2 pt-1.5 mt-0.5 border-t border-white/10 text-[10.5px] sm:text-xs font-bold text-amber-200/95">
