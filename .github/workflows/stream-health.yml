@@ -134,7 +134,8 @@ jobs:
           headers = {
               "Authorization": f"Bearer {gh_pat}",
               "Accept": "application/vnd.github+json",
-              "User-Agent": "RabbitTV-HealthMonitor/2.1",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "RabbitTV-HealthMonitor/2.2",
           }
 
           def fetch_gist(target_id):
@@ -147,7 +148,7 @@ jobs:
               if not fobj:
                   return None
               if (fobj.get("truncated") or not isinstance(fobj.get("content"), str)) and fobj.get("raw_url"):
-                  rreq = urllib.request.Request(fobj["raw_url"], headers={"User-Agent": "RabbitTV-HealthMonitor/2.1"})
+                  rreq = urllib.request.Request(fobj["raw_url"], headers={"User-Agent": "RabbitTV-HealthMonitor/2.2"})
                   with urllib.request.urlopen(rreq, timeout=20) as rresp:
                       return rresp.read().decode("utf-8")
               return fobj.get("content")
@@ -184,43 +185,76 @@ jobs:
               print("No providers listed in sources_manifest.json.")
               raise SystemExit(0)
 
+          BROWSER_UA = (
+              "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+          )
+
+          def try_http_probe(origin, method):
+              preq = urllib.request.Request(
+                  origin,
+                  headers={
+                      "User-Agent": BROWSER_UA,
+                      "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                  },
+                  method=method,
+              )
+              with urllib.request.urlopen(preq, timeout=7) as r:
+                  code = getattr(r, "status", 200)
+                  if method == "GET":
+                      # Read tiny chunk only so we don't download full pages
+                      r.read(512)
+                  return code
+
           def probe(p):
               origin = str(p.get("origin", "")).strip()
               if not origin.startswith("https://"):
                   return p
               start = time.monotonic()
               status = "down"
-              try:
-                  preq = urllib.request.Request(
-                      origin,
-                      headers={"User-Agent": "Mozilla/5.0 (compatible; RabbitTV-Health/2.0)"},
-                      method="HEAD",
-                  )
-                  with urllib.request.urlopen(preq, timeout=6) as r:
-                      code = getattr(r, "status", 200)
+              detail = ""
+
+              # Try HEAD first; fall back to lightweight GET if host rejects HEAD or Cloudflare blocks bot HEAD
+              for method in ("HEAD", "GET"):
+                  try:
+                      code = try_http_probe(origin, method)
                       latency = int((time.monotonic() - start) * 1000)
                       if code < 500:
                           status = "degraded" if latency > 2500 else "healthy"
-              except urllib.error.HTTPError as he:
-                  latency = int((time.monotonic() - start) * 1000)
-                  # 401/403/404/405 on HEAD still proves origin TLS & edge are alive
-                  if he.code in (401, 403, 404, 405):
-                      status = "degraded" if latency > 2500 else "healthy"
-                  else:
-                      status = "down"
-              except Exception:
-                  latency = int((time.monotonic() - start) * 1000)
-                  status = "down"
+                          detail = f"HTTP {code}"
+                          break
+                      detail = f"HTTP {code}"
+                  except urllib.error.HTTPError as he:
+                      latency = int((time.monotonic() - start) * 1000)
+                      detail = f"HTTP {he.code}"
+                      # 401/403/404/405 proves TLS + edge server are alive (403 is common on Cloudflare root)
+                      if he.code in (401, 403, 404, 405):
+                          status = "degraded" if latency > 2500 else "healthy"
+                          break
+                      if method == "GET":
+                          status = "down"
+                  except Exception as exc:
+                      latency = int((time.monotonic() - start) * 1000)
+                      detail = type(exc).__name__
+                      if method == "GET":
+                          status = "down"
 
               p["healthStatus"] = status
               p["lastLatencyMs"] = latency
               p["lastCheckedAt"] = int(time.time() * 1000)
-              print(f"  [{status.upper():8s}] {p.get('name', p.get('id')):<16s} {latency:4d}ms  ({origin})")
+              enabled_tag = "ON " if p.get("enabled", True) else "OFF"
+              print(f"  [{status.upper():8s}] [{enabled_tag}] {p.get('name', p.get('id')):<16s} {latency:4d}ms  ({origin})  [{detail}]")
               return p
 
           print(f"Probing {len(providers)} providers from sources_manifest.json...")
           with ThreadPoolExecutor(max_workers=6) as pool:
               updated_providers = list(pool.map(probe, providers))
+
+          healthy_cnt = sum(1 for p in updated_providers if p.get("healthStatus") == "healthy")
+          degraded_cnt = sum(1 for p in updated_providers if p.get("healthStatus") == "degraded")
+          down_cnt = sum(1 for p in updated_providers if p.get("healthStatus") == "down")
+          enabled_cnt = sum(1 for p in updated_providers if p.get("enabled", True))
+          print(f"Summary: {healthy_cnt} healthy, {degraded_cnt} degraded, {down_cnt} down ({enabled_cnt}/{len(updated_providers)} enabled)")
 
           manifest["providers"] = updated_providers
           manifest["updatedAt"] = int(time.time() * 1000)
@@ -239,8 +273,37 @@ jobs:
               headers={**headers, "Content-Type": "application/json"},
               method="PATCH",
           )
-          with urllib.request.urlopen(patch_req, timeout=20) as presp:
-              print(f"Updated sources_manifest.json cleanly (HTTP {presp.status}).")
+          # Retry up to 2 times on transient GitHub 403/429 secondary rate limits (honoring Retry-After)
+          for attempt in range(1, 4):
+              try:
+                  with urllib.request.urlopen(patch_req, timeout=20) as presp:
+                      print(f"Updated sources_manifest.json cleanly (HTTP {presp.status}).")
+                      break
+              except urllib.error.HTTPError as he:
+                  err_body = ""
+                  try:
+                      err_body = he.read().decode("utf-8", errors="replace")
+                  except Exception:
+                      pass
+                  retry_after_hdr = he.headers.get("Retry-After", "") if he.headers else ""
+                  rem_hdr = he.headers.get("X-RateLimit-Remaining", "") if he.headers else ""
+                  is_rate_limit = (
+                      he.code == 429
+                      or (he.code == 403 and (bool(retry_after_hdr) or rem_hdr == "0" or "rate limit" in err_body.lower()))
+                  )
+                  if is_rate_limit and attempt < 3:
+                      wait_sec = min(90, max(15, int(retry_after_hdr) if retry_after_hdr.isdigit() else 35 * attempt))
+                      print(f"GitHub Gist rate limit hit (HTTP {he.code}); waiting {wait_sec}s before retry {attempt + 1}/3...")
+                      time.sleep(wait_sec)
+                      continue
+                  if he.code == 403:
+                      print("::error::GitHub Gist PATCH returned HTTP 403 Forbidden!")
+                      print(f"  Target Gist ID : {target_gist_id}")
+                      print(f"  Rate Limit Rem : {rem_hdr or '?'} (Retry-After={retry_after_hdr or 'none'})")
+                      print(f"  GitHub Message : {err_body[:400]}")
+                  else:
+                      print(f"::error::GitHub Gist PATCH failed (HTTP {he.code}): {err_body[:400]}")
+                  raise SystemExit(1)
           PYEOF
 
   # ---------------------------------------------------------------------------
@@ -249,7 +312,7 @@ jobs:
   # ---------------------------------------------------------------------------
   livetv-pipeline:
     needs: [plan, provider-health]
-    if: always() && needs.plan.outputs.run_livetv == 'true' && (needs.provider-health.result == 'success' || needs.provider-health.result == 'skipped')
+    if: always() && needs.plan.outputs.run_livetv == 'true' && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
