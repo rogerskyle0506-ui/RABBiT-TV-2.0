@@ -225,6 +225,7 @@ function Home() {
     useState<SportsOnDemandItem | null>(null);
   const [activeAlertIndex, setActiveAlertIndex] = useState(0);
   const [affinityTick, setAffinityTick] = useState(0);
+  const [dislikedTick, setDislikedTick] = useState(0);
 
   // Lightweight Modal Triggers (All modal logic lives inside HomeModals.tsx!)
   const [movieNightOpen, setMovieNightOpen] = useState(false);
@@ -448,8 +449,13 @@ function Home() {
       setEpgTick(Date.now());
     };
 
+    const onDislikedChanged = () => {
+      setDislikedTick((t) => t + 1);
+      loadSavedListsAndTheme();
+    };
     window.addEventListener("rabtv_catalog_updated", loadSavedListsAndTheme);
     window.addEventListener("rabtv_watch_history_updated", loadSavedListsAndTheme);
+    window.addEventListener("rabtv_disliked_updated", onDislikedChanged);
     window.addEventListener("rabtv_settings_updated", loadSavedListsAndTheme);
     window.addEventListener("rabtv_ram_mode_updated", loadSavedListsAndTheme);
     window.addEventListener(ADMIN_STORE_UPDATED_EVENT, loadSavedListsAndTheme);
@@ -461,6 +467,7 @@ function Home() {
     return () => {
       window.removeEventListener("rabtv_catalog_updated", loadSavedListsAndTheme);
       window.removeEventListener("rabtv_watch_history_updated", loadSavedListsAndTheme);
+      window.removeEventListener("rabtv_disliked_updated", onDislikedChanged);
       window.removeEventListener("rabtv_settings_updated", loadSavedListsAndTheme);
       window.removeEventListener("rabtv_ram_mode_updated", loadSavedListsAndTheme);
       window.removeEventListener(ADMIN_STORE_UPDATED_EVENT, loadSavedListsAndTheme);
@@ -821,6 +828,7 @@ function Home() {
   );
 
   const savedCatalogItems = useMemo(() => {
+    void dislikedTick;
     let rawList: MediaItem[] = [];
     if (myListSubTab === "mylist") rawList = savedMyList;
     else if (myListSubTab === "favorites") rawList = savedFavorites;
@@ -847,7 +855,7 @@ function Home() {
       if (!map.has(uniqueKey)) map.set(uniqueKey, item);
     }
     return Array.from(map.values());
-  }, [myListSubTab, savedMyList, savedFavorites, inProgressHistory, userAge]);
+  }, [myListSubTab, savedMyList, savedFavorites, inProgressHistory, userAge, dislikedTick]);
 
   const filteredItems = useMemo(() => {
     const baseList =
@@ -860,8 +868,17 @@ function Home() {
     const oneWeekMs = 7 * 24 * 60 * 60 * 1000;
     const q = quickFilter.trim().toLowerCase();
 
+    void dislikedTick;
     const clean = baseList.filter((item) => {
-      if (isTitleDisliked(item.id) || isTitleBroken(item.id)) return false;
+      const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
+      if (
+        isTitleDisliked(item.id) ||
+        isTitleDisliked(cleanId) ||
+        isTitleBroken(item.id) ||
+        isTitleBroken(cleanId)
+      ) {
+        return false;
+      }
       if (!isAllowedForAge((item as any).certification, item.genre, userAge)) return false;
 
       const itemKind = getDetailsSearch(item).type;
@@ -895,7 +912,7 @@ function Home() {
       return [...clean].sort((a, b) => a.title.localeCompare(b.title));
     }
     return clean;
-  }, [items, moodPreset, moodItems, activeTab, savedCatalogItems, userAge, quickFilter, catalogSort]);
+  }, [items, moodPreset, moodItems, activeTab, savedCatalogItems, userAge, quickFilter, catalogSort, dislikedTick]);
 
   const heroSourceList = useMemo(() => {
     if (moodPreset !== "none" && moodItems.length > 0) return moodItems;
@@ -903,6 +920,7 @@ function Home() {
   }, [moodPreset, moodItems, items]);
 
   const heroItems = useMemo(() => {
+    void dislikedTick;
     const now = Date.now();
     const oneWeekMs = 7 * 24 * 60 * 60 * 1000;
 
@@ -927,7 +945,7 @@ function Home() {
       }
       return true;
     });
-  }, [heroSourceList, watchedIdSet, activeTab, userAge]);
+  }, [heroSourceList, watchedIdSet, activeTab, userAge, dislikedTick]);
 
   const carouselSlides = useMemo<HeroCarouselSlide[]>(() => {
     const liveSlides: HeroCarouselSlide[] = sportsCarousel.liveMatches.map((match) => ({
@@ -1001,10 +1019,16 @@ function Home() {
         (item) => getDetailsSearch(item).type === "tv"
       ) as FeaturedMediaItem[];
 
-      const algoMovies =
-        homeFeatured && homeFeatured.movies.length > 0 ? homeFeatured.movies : fallbackMovies;
-      const algoTv =
-        homeFeatured && homeFeatured.tvShows.length > 0 ? homeFeatured.tvShows : fallbackTv;
+      const notDisliked = (m: MediaItem) => {
+        const cid = String(m.id).replace(/^(movie|tv)-/i, "");
+        return !isTitleDisliked(m.id) && !isTitleDisliked(cid) && !isTitleBroken(m.id) && !isTitleBroken(cid);
+      };
+      const algoMovies = (
+        homeFeatured && homeFeatured.movies.length > 0 ? homeFeatured.movies : fallbackMovies
+      ).filter(notDisliked);
+      const algoTv = (
+        homeFeatured && homeFeatured.tvShows.length > 0 ? homeFeatured.tvShows : fallbackTv
+      ).filter(notDisliked);
 
       return buildBalancedFeaturedMix({
         mode: "home",
@@ -1036,7 +1060,7 @@ function Home() {
       key: `media-${entry.value.id}`,
       item: entry.value as MediaItem,
     }));
-  }, [heroItems, homeFeatured, sportsCarousel, activeTab]);
+  }, [heroItems, homeFeatured, sportsCarousel, activeTab, dislikedTick]);
 
   const gridColsClass = useMemo(() => {
     if (cardSize === "small") return "rabtv-idx-grid rabtv-idx-grid--small";
