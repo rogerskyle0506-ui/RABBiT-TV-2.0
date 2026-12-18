@@ -18,7 +18,8 @@ import {
   IMG_IDX_BTN_IDLE,
   IMG_IDX_BTN_ACTIVE,
 } from "./home-constants";
-import { getDetailsSearch, getHeroBackdropUrl } from "./MediaCard";
+import { getDetailsSearch, getPlayerSearch, getHeroBackdropUrl } from "./MediaCard";
+import { bgAudio } from "@/lib/background-audio";
 
 interface HeroCarouselProps {
   carouselSlides: HeroCarouselSlide[];
@@ -31,6 +32,7 @@ interface HeroCarouselProps {
   largeButtons: boolean;
   themeStyles: IndexThemeStyles;
   myListIdSet: Set<string>;
+  directToPlayer?: boolean;
   onOpenQuickPreview: (item: MediaItem) => void;
   onQuickToggleList: (item: MediaItem) => void;
   onOpenSportReplay: (item: SportsOnDemandItem) => void;
@@ -47,6 +49,7 @@ export const HeroCarousel = memo(function HeroCarousel({
   largeButtons,
   themeStyles,
   myListIdSet,
+  directToPlayer = false,
   onOpenQuickPreview,
   onQuickToggleList,
   onOpenSportReplay,
@@ -82,14 +85,19 @@ export const HeroCarousel = memo(function HeroCarousel({
             {/* WRAPPER 1: STANDALONE FULL-SIZE PRISTINE HERO BANNER (ZERO OVERLAYS!) */}
             <section className="w-full" aria-label="Featured Cover Art">
               <Link
-                to="/details"
-                search={getDetailsSearch(activeSlide.item)}
-                onClick={() =>
+                to={directToPlayer ? "/player" : "/details"}
+                search={
+                  directToPlayer
+                    ? (getPlayerSearch(activeSlide.item) as any)
+                    : getDetailsSearch(activeSlide.item)
+                }
+                onClick={() => {
+                  if (directToPlayer) bgAudio.pause();
                   recordSportsFromTitle(
                     `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
                     1.5
-                  )
-                }
+                  );
+                }}
                 className="rabtv-idx-hero-banner-wrap group focus:outline-none"
                 aria-label={`Watch ${activeSlide.item.title}`}
               >
@@ -203,14 +211,19 @@ export const HeroCarousel = memo(function HeroCarousel({
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <Link
-                      to="/details"
-                      search={getDetailsSearch(activeSlide.item)}
-                      onClick={() =>
+                      to={directToPlayer ? "/player" : "/details"}
+                      search={
+                        directToPlayer
+                          ? (getPlayerSearch(activeSlide.item) as any)
+                          : getDetailsSearch(activeSlide.item)
+                      }
+                      onClick={() => {
+                        if (directToPlayer) bgAudio.pause();
                         recordSportsFromTitle(
                           `${activeSlide.item.title} ${activeSlide.item.genre || ""}`,
                           1.5
-                        )
-                      }
+                        );
+                      }}
                       className={`rabtv-idx-art-btn inline-flex items-center justify-center gap-2 rounded-2xl px-6 sm:px-7 ${
                         largeButtons ? "py-3 text-sm" : "py-2.5 text-xs sm:text-sm"
                       } font-black uppercase tracking-wider text-white`}
