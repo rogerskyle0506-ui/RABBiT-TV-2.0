@@ -77,7 +77,8 @@ const DELETED_KEYS_STORE_KEY = "rabtv_cloud_sync_deleted_keys_v1";
 const DELETED_ITEMS_STORE_KEY = "rabtv_cloud_sync_deleted_items_v1";
 const SYNC_META_STORE_KEY = "rabtv_cloud_sync_meta_v1";
 
-const NORMAL_DEBOUNCE_MS = 6_000;
+const NORMAL_DEBOUNCE_MS = 8_000;
+const COLLECTION_DEBOUNCE_MS = 25_000;
 const PLAYBACK_DEBOUNCE_MS = 25_000;
 const HEARTBEAT_PULL_MS = 15 * 60_000;
 const MAX_VALUE_CHARS = 95_000;
@@ -611,10 +612,26 @@ function detectAndRecordRemovedCollectionItems(
       if (ik && !nextKeys.has(ik)) removed.push(ik);
     }
 
-    if (removed.length > 0) {
-      const allDel = loadLocalDeletedItems();
-      const bucket = { ...(allDel[key] || {}) };
-      for (const rk of removed) bucket[rk] = ts;
+    const allDel = loadLocalDeletedItems();
+    const existingBucket = allDel[key] || {};
+    let bucketChanged = false;
+    const bucket = { ...existingBucket };
+
+    // Record newly removed items as tombstones
+    for (const rk of removed) {
+      bucket[rk] = ts;
+      bucketChanged = true;
+    }
+
+    // Clear stale tombstones for items that the user explicitly re-added (re-watched / re-disliked / re-saved)
+    for (const nk of nextKeys) {
+      if (Object.prototype.hasOwnProperty.call(bucket, nk)) {
+        delete bucket[nk];
+        bucketChanged = true;
+      }
+    }
+
+    if (bucketChanged) {
       allDel[key] = pruneTimestampMap(bucket, ts);
       saveLocalDeletedItems(allDel);
     }
@@ -1451,7 +1468,10 @@ export async function runCloudProfileSync(options?: {
 
     try {
       // STEP 1 (STRICT PULL-BEFORE-PUSH): Always read remote vault FIRST before writing anything!
-      const readRes = await readCloudSyncVault(Boolean(options?.force));
+      // Reuse ETag cache on debounced background mutations to conserve GitHub Gist API quota!
+      const forceVaultRead =
+        Boolean(options?.force) && options?.reason !== "debounced_mutation";
+      const readRes = await readCloudSyncVault(forceVaultRead);
       if (!readRes.ok) {
         currentStatus = {
           ...currentStatus,
@@ -1651,7 +1671,11 @@ function installStorageMutationHook(): void {
           detectAndRecordRemovedCollectionItems(key, prevVal, String(value), now);
           recordLocalKeyMutation(key, now);
           scheduleDebouncedPush(
-            isPlaybackProgressKey(key) ? PLAYBACK_DEBOUNCE_MS : NORMAL_DEBOUNCE_MS
+            isPlaybackProgressKey(key)
+              ? PLAYBACK_DEBOUNCE_MS
+              : isCollectionListKey(key)
+                ? COLLECTION_DEBOUNCE_MS
+                : NORMAL_DEBOUNCE_MS
           );
         } else {
           // Pre-hydration boot default write: tag with timestamp 1 so cloud ALWAYS wins!
