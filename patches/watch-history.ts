@@ -119,16 +119,20 @@ const TMDB_GENRE_NAMES: Record<number, string> = {
   10765: "Sci-Fi & Fantasy",
 };
 
-// In-memory cache layer to eliminate redundant JSON parsing on every route check
+// In-memory cache layer (including O(1) Sets) to eliminate redundant JSON parsing & scans
 let rawHistoryCache: WatchHistoryItem[] | null = null;
 let watchHistoryMapCache: Record<string, ShowWatchHistory> | null = null;
 let dislikedCache: DislikedTitle[] | null = null;
+let dislikedIdSetCache: Set<string> | null = null;
+let watchedIdSetCache: Set<string> | null = null;
 let recentLiveCache: RecentLiveChannel[] | null = null;
 
 export function invalidateWatchHistoryCaches(): void {
   rawHistoryCache = null;
   watchHistoryMapCache = null;
   dislikedCache = null;
+  dislikedIdSetCache = null;
+  watchedIdSetCache = null;
   recentLiveCache = null;
 }
 
@@ -156,6 +160,59 @@ function recordWatchHistoryTombstones(ids: string[], ts = Date.now()): void {
           )
         : map;
     localStorage.setItem(WATCH_HISTORY_TOMBSTONES_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearWatchHistoryTombstones(ids: string[], cleanId?: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (ids.length > 0) {
+      const raw = localStorage.getItem(WATCH_HISTORY_TOMBSTONES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          let mutated = false;
+          for (const id of ids) {
+            if (id && Object.prototype.hasOwnProperty.call(parsed, id)) {
+              delete parsed[id];
+              mutated = true;
+            }
+          }
+          if (mutated) {
+            localStorage.setItem(WATCH_HISTORY_TOMBSTONES_KEY, JSON.stringify(parsed));
+          }
+        }
+      }
+    }
+    // Also clear matching item tombstones in cloud-profile-sync so re-watched/re-disliked items stay synced!
+    if (cleanId) {
+      const delRaw = localStorage.getItem("rabtv_cloud_sync_deleted_items_v1");
+      if (delRaw) {
+        const delObj = JSON.parse(delRaw);
+        if (delObj && typeof delObj === "object" && !Array.isArray(delObj)) {
+          let mutated = false;
+          for (const bucketKey of [WATCH_HISTORY_KEY, DISLIKED_TITLES_KEY]) {
+            const bucket = delObj[bucketKey];
+            if (!bucket || typeof bucket !== "object") continue;
+            for (const itemKey of Object.keys(bucket)) {
+              if (
+                itemKey.includes(`:${cleanId}:`) ||
+                itemKey.includes(`movie-${cleanId}`) ||
+                itemKey.includes(`tv-${cleanId}`)
+              ) {
+                delete bucket[itemKey];
+                mutated = true;
+              }
+            }
+          }
+          if (mutated) {
+            localStorage.setItem("rabtv_cloud_sync_deleted_items_v1", JSON.stringify(delObj));
+          }
+        }
+      }
+    }
   } catch {
     // ignore storage errors
   }
@@ -540,8 +597,154 @@ export function saveWatchProgress(
   }
   history.unshift(updatedItem);
 
+  clearWatchHistoryTombstones([`wh:${cleanId}`, `wh_id:${canonicalId}`], cleanId);
   const cappedHistory = history.slice(0, getHistoryCap());
   safeWriteJson(WATCH_HISTORY_KEY, cappedHistory);
+  invalidateCaches();
+  window.dispatchEvent(new Event("rabtv_watch_history_updated"));
+}
+
+/**
+ * O(1) cached check for whether a movie or TV show has been marked Watched/Completed.
+ */
+export function isTitleWatched(id: string | number): boolean {
+  if (!id) return false;
+  const cleanId = cleanMediaId(id);
+  if (!cleanId) return false;
+  if (!watchedIdSetCache) {
+    const nextSet = new Set<string>();
+    const map = getWatchHistory();
+    for (const [showId, show] of Object.entries(map)) {
+      if (show.mediaType === "movie") {
+        const ep = Object.values(show.episodes)[0];
+        if (ep && (ep.confirmedCompleted || (ep.progressPercent ?? 0) >= 100)) {
+          nextSet.add(showId);
+        }
+      } else {
+        const eps = Object.values(show.episodes);
+        if (eps.length > 0 && eps.every((e) => e.confirmedCompleted || (e.progressPercent ?? 0) >= 100)) {
+          nextSet.add(showId);
+        }
+      }
+    }
+    watchedIdSetCache = nextSet;
+  }
+  return watchedIdSetCache.has(cleanId);
+}
+
+/**
+ * Universal "I have seen this Title." / Watched toggle used across Details, My Page & History.
+ * Upserts complete metadata so unwatched titles never turn into "Unknown Title" ghosts,
+ * clears stale deletion tombstones, and emits a single watch-history event (zero Gist spam).
+ */
+export function setTitleWatchedStatus(
+  item: {
+    id: string | number;
+    mediaId?: string | number;
+    title?: string;
+    name?: string;
+    mediaType?: "movie" | "tv";
+    posterPath?: string | null;
+    backdropPath?: string | null;
+    image?: string | null;
+    seasonNumber?: number;
+    episodeNumber?: number;
+    totalEpisodes?: number;
+    genreIds?: number[];
+  },
+  completed: boolean
+): void {
+  if (typeof window === "undefined") return;
+  const cleanId = cleanMediaId(item.mediaId ?? item.id);
+  if (!cleanId) return;
+
+  const resolvedType: "movie" | "tv" =
+    item.mediaType === "tv" || String(item.id).toLowerCase().startsWith("tv-")
+      ? "tv"
+      : "movie";
+  const seasonNum =
+    resolvedType === "tv" ? Math.max(1, Number(item.seasonNumber ?? 1) || 1) : undefined;
+  const episodeNum =
+    resolvedType === "tv" ? Math.max(1, Number(item.episodeNumber ?? 1) || 1) : undefined;
+  const canonicalId =
+    resolvedType === "tv"
+      ? `tv-${cleanId}-s${seasonNum}-e${episodeNum}`
+      : `movie-${cleanId}`;
+
+  const history = [...getRawWatchHistory()];
+  const now = Date.now();
+  const safeTitle = sanitizeLabel(item.title ?? item.name, "Unknown Title");
+  const safePoster = sanitizeAssetUrl(item.posterPath ?? item.image);
+  const safeBackdrop = sanitizeAssetUrl(item.backdropPath);
+
+  let matchedAny = false;
+  for (const h of history) {
+    if (cleanMediaId(h.mediaId ?? h.id) === cleanId) {
+      h.confirmedCompleted = completed;
+      h.completed = completed;
+      h.progressPercent = completed ? 100 : 0;
+      h.updatedAt = now;
+      h.lastWatchedAt = new Date(now).toISOString();
+      if ((h.title === "Unknown Title" || !h.title) && safeTitle !== "Unknown Title") {
+        h.title = safeTitle;
+      }
+      if (!h.posterPath && safePoster) {
+        h.posterPath = safePoster;
+        h.poster_path = safePoster;
+        h.image = safePoster;
+      }
+      if (!h.backdropPath && safeBackdrop) {
+        h.backdropPath = safeBackdrop;
+        h.backdrop_path = safeBackdrop;
+      }
+      if ((!h.genreIds || h.genreIds.length === 0) && Array.isArray(item.genreIds) && item.genreIds.length > 0) {
+        h.genreIds = item.genreIds;
+      }
+      if (resolvedType === "tv" && item.totalEpisodes && (!h.totalEpisodes || item.totalEpisodes > h.totalEpisodes)) {
+        h.totalEpisodes = item.totalEpisodes;
+      }
+      matchedAny = true;
+    }
+  }
+
+  if (!matchedAny && completed) {
+    history.unshift({
+      id: canonicalId,
+      mediaId: cleanId,
+      title: safeTitle,
+      mediaType: resolvedType,
+      media_type: resolvedType,
+      posterPath: safePoster,
+      poster_path: safePoster,
+      backdropPath: safeBackdrop,
+      backdrop_path: safeBackdrop,
+      image: safePoster,
+      seasonNumber: seasonNum,
+      episodeNumber: episodeNum,
+      totalEpisodes: resolvedType === "tv" ? item.totalEpisodes || 1 : 1,
+      progressPercent: 100,
+      confirmedCompleted: true,
+      completed: true,
+      lastWatchedAt: new Date(now).toISOString(),
+      updatedAt: now,
+      genreIds: Array.isArray(item.genreIds) ? item.genreIds : [],
+    });
+  }
+
+  if (completed) {
+    clearWatchHistoryTombstones([`wh:${cleanId}`, `wh_id:${canonicalId}`], cleanId);
+  }
+
+  // Move most recently updated entry to front so it appears at top of Watched & Recent Activity
+  if (matchedAny && completed) {
+    const idx = history.findIndex((h) => cleanMediaId(h.mediaId ?? h.id) === cleanId);
+    if (idx > 0) {
+      const [moved] = history.splice(idx, 1);
+      history.unshift(moved);
+    }
+  }
+
+  safeWriteJson(WATCH_HISTORY_KEY, history.slice(0, getHistoryCap()));
   invalidateCaches();
   window.dispatchEvent(new Event("rabtv_watch_history_updated"));
 }
@@ -807,8 +1010,38 @@ export function getDislikedTitles(): DislikedTitle[] {
 export function isTitleDisliked(id: string | number): boolean {
   if (!id) return false;
   const cleanId = cleanMediaId(id);
-  const disliked = getDislikedTitles();
-  return disliked.some((item) => cleanMediaId(item.id) === cleanId);
+  if (!cleanId) return false;
+  if (!dislikedIdSetCache) {
+    dislikedIdSetCache = new Set(
+      getDislikedTitles()
+        .map((item) => cleanMediaId(item.id))
+        .filter(Boolean)
+    );
+  }
+  return dislikedIdSetCache.has(cleanId);
+}
+
+function purgeFromSavedCatalogLists(cleanId: string): boolean {
+  if (typeof window === "undefined" || !cleanId) return false;
+  let removedAny = false;
+  for (const listKey of ["rabtv_my_list", "rabtv_favorites"]) {
+    try {
+      const raw = localStorage.getItem(listKey);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) continue;
+      const filtered = parsed.filter(
+        (entry: any) => cleanMediaId(entry?.mediaId ?? entry?.id) !== cleanId
+      );
+      if (filtered.length !== parsed.length) {
+        safeWriteJson(listKey, filtered);
+        removedAny = true;
+      }
+    } catch {
+      // ignore malformed list
+    }
+  }
+  return removedAny;
 }
 
 export function dislikeTitle(item: {
@@ -821,8 +1054,32 @@ export function dislikeTitle(item: {
   if (typeof window === "undefined") return;
 
   const cleanId = cleanMediaId(item.id);
-  removeFromWatchHistory(cleanId);
+  if (!cleanId) return;
 
+  // 1. Silently remove from Watch History (single batched event below — no duplicate event spam!)
+  const currentHistory = getRawWatchHistory();
+  const removedKeys: string[] = [];
+  const nextHistory = currentHistory.filter((h) => {
+    const isMatch =
+      String(h.id) === String(item.id) ||
+      cleanMediaId(h.mediaId ?? h.id) === cleanId;
+    if (isMatch) {
+      removedKeys.push(`wh:${cleanMediaId(h.mediaId ?? h.id)}`);
+      removedKeys.push(`wh_id:${String(h.id)}`);
+    }
+    return !isMatch;
+  });
+  if (nextHistory.length !== currentHistory.length) {
+    removedKeys.push(`wh:${cleanId}`);
+    recordWatchHistoryTombstones(removedKeys);
+    safeWriteJson(WATCH_HISTORY_KEY, nextHistory.slice(0, getHistoryCap()));
+  }
+
+  // 2. Also remove from Watch Later & Favorites so disliked titles stay gone everywhere
+  const removedFromLists = purgeFromSavedCatalogLists(cleanId);
+
+  // 3. Clear any stale dislike-undo tombstone & prepend to Disliked list
+  clearWatchHistoryTombstones([`disliked:${cleanId}`], cleanId);
   const disliked = [...getDislikedTitles()];
   const exists = disliked.some((d) => cleanMediaId(d.id) === cleanId);
 
@@ -835,11 +1092,14 @@ export function dislikeTitle(item: {
       dislikedAt: Date.now(),
     });
     safeWriteJson(DISLIKED_TITLES_KEY, disliked.slice(0, MAX_DISLIKED_ITEMS));
-    invalidateCaches();
   }
 
+  invalidateCaches();
   window.dispatchEvent(new Event("rabtv_watch_history_updated"));
   window.dispatchEvent(new Event("rabtv_disliked_updated"));
+  if (removedFromLists) {
+    window.dispatchEvent(new Event("rabtv_catalog_updated"));
+  }
 }
 
 export function removeDislikedTitle(id: number | string): void {
