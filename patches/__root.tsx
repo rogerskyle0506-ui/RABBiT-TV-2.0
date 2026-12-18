@@ -4,7 +4,6 @@ import { BugReportModal } from "@/components/BugReportModal";
 import { PublicBugFeedModal } from "@/components/PublicBugFeedModal";
 import { UserNotifier } from "@/components/UserNotifier";
 import { GlobalSportsTrackerOverlay } from "@/components/GlobalSportsTrackerOverlay";
-import { EndlessMovieOverlay } from "@/components/EndlessMovieOverlay";
 import { GlobalRemoteControlOverlay } from "@/components/GlobalRemoteControlOverlay";
 import { installSingleBackButtonAuthority } from "@/lib/remote-media-controller";
 import { Screensaver } from "@/components/Screensaver";
@@ -1701,12 +1700,6 @@ function RootComponent() {
             appTheme={appTheme}
             isPlayerRoute={isPlayerRoute}
             hideLauncher={!webAuthenticated || showFirstStartModal || showSplashIntro}
-          />
-
-          {/* GLOBAL ENDLESS MOVIE PLAYBACK, SIMILARITY MATCHER & STRICT UNMUTED AUTOPLAY */}
-          <EndlessMovieOverlay
-            appTheme={appTheme}
-            disabled={!webAuthenticated || showFirstStartModal || showSplashIntro}
           />
 
           {/* GLOBAL TV REMOTE, XBOX, PLAYSTATION, iOS MEDIA & SMART REFERRING BACK OVERLAY */}
