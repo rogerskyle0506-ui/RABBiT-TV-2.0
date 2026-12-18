@@ -520,24 +520,38 @@ export function buildLocalWatchActivitySnapshot(): {
       return { moviesWatchedCount: 0, showsWatchedCount: 0, recentWatches: [] };
     }
 
-    let movies = 0;
-    let shows = 0;
+    const uniqueMovies = new Set<string>();
+    const uniqueShows = new Set<string>();
     const recent: ProfileWatchedItem[] = [];
-    const seen = new Set<string>();
+    const seenRecent = new Set<string>();
 
-    for (const h of raw as any[]) {
+    // Sort newest & confirmed-watched items first so "I have seen this Title." updates immediately
+    const sortedRaw = [...(raw as any[])].sort((a, b) => {
+      const aTs = Number(a?.updatedAt || 0) || (a?.lastWatchedAt ? Date.parse(a.lastWatchedAt) || 0 : 0);
+      const bTs = Number(b?.updatedAt || 0) || (b?.lastWatchedAt ? Date.parse(b.lastWatchedAt) || 0 : 0);
+      return bTs - aTs;
+    });
+
+    for (const h of sortedRaw) {
       if (!h) continue;
       const mType: "movie" | "tv" =
         h.mediaType === "tv" || h.media_type === "tv" || String(h.id || "").startsWith("tv-")
           ? "tv"
           : "movie";
-      if (mType === "tv") shows++;
-      else movies++;
-
+      const cleanId = String(h.mediaId ?? h.id ?? "")
+        .replace(/^(movie|tv)-/i, "")
+        .replace(/-s\d+-e\d+$/i, "")
+        .trim();
       const title = String(h.title || "").trim();
-      const key = `${mType}:${title.toLowerCase()}`;
-      if (!title || seen.has(key)) continue;
-      seen.add(key);
+      const dedupeKey = cleanId || title.toLowerCase();
+      if (!dedupeKey) continue;
+
+      if (mType === "tv") uniqueShows.add(dedupeKey);
+      else uniqueMovies.add(dedupeKey);
+
+      const recentKey = `${mType}:${dedupeKey}`;
+      if (!title || title === "Unknown Title" || seenRecent.has(recentKey)) continue;
+      seenRecent.add(recentKey);
 
       if (recent.length < 12) {
         const imgPath = h.posterPath ?? h.poster_path ?? h.image;
@@ -548,19 +562,22 @@ export function buildLocalWatchActivitySnapshot(): {
               ? `https://image.tmdb.org/t/p/w342${imgPath}`
               : undefined;
         recent.push({
-          id: String(h.mediaId ?? h.id ?? key),
+          id: cleanId || String(h.id ?? recentKey),
           title: title.slice(0, 80),
           mediaType: mType,
           posterUrl,
           progressPercent:
-            typeof h.progressPercent === "number"
-              ? Math.round(h.progressPercent)
-              : h.confirmedCompleted
-                ? 100
+            h.confirmedCompleted
+              ? 100
+              : typeof h.progressPercent === "number"
+                ? Math.round(h.progressPercent)
                 : undefined,
         });
       }
     }
+
+    const movies = uniqueMovies.size;
+    const shows = uniqueShows.size;
 
     return {
       moviesWatchedCount: movies,
@@ -1410,9 +1427,11 @@ export async function respondToMessageRequest(
 // ─── Automatic Watched-History & Mascot Cloud Sync (Gist-API-Friendly) ───────
 
 const LAST_SYNCED_WATCH_COUNTS_KEY = "rabtv_last_synced_watch_counts_v1";
-const WATCH_SYNC_DEBOUNCE_MS = 20_000;
+const WATCH_SYNC_DEBOUNCE_MS = 30_000;
+const WATCH_SYNC_MIN_COOLDOWN_MS = 45_000;
 let watchSyncDebounceTimer: number | null = null;
 let watchSyncInFlight = false;
+let lastWatchSyncPushAt = 0;
 
 function resolveCurrentMemberCloudIdentity(): {
   userId: string;
@@ -1460,10 +1479,14 @@ export async function syncWatchedCountsToCloudProfile(force = false): Promise<bo
     // ignore storage errors
   }
 
+  if (!force && Date.now() - lastWatchSyncPushAt < WATCH_SYNC_MIN_COOLDOWN_MS) {
+    return false;
+  }
+
   watchSyncInFlight = true;
   try {
     const ok = await runSerializedGistTransaction(async () => {
-      const doc = await fetchMemberProfilesDoc(true);
+      const doc = await fetchMemberProfilesDoc(force);
       const prev = doc.profiles[identity.userId];
       const now = Date.now();
       const nextMovies = Math.max(prev?.moviesWatchedCount || 0, snap.moviesWatchedCount);
@@ -1505,6 +1528,7 @@ export async function syncWatchedCountsToCloudProfile(force = false): Promise<bo
     });
 
     if (ok) {
+      lastWatchSyncPushAt = Date.now();
       try {
         localStorage.setItem(LAST_SYNCED_WATCH_COUNTS_KEY, sig);
       } catch {
