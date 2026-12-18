@@ -21,7 +21,21 @@ import {
   getFavoriteChannelIds,
   toggleFavoriteChannel,
 } from "@/lib/settings";
-import { getRawWatchHistory, isTitleDisliked } from "@/lib/watch-history";
+import {
+  getWatchHistory,
+  getNextUnwatchedEpisode,
+  calculateSeriesProgress,
+  isTitleDisliked,
+  isTitleWatched,
+  setTitleWatchedStatus,
+  removeFromWatchHistory,
+  dislikeTitle,
+  getDislikedTitles,
+  removeDislikedTitle,
+  clearWatchHistoryScope,
+  type DislikedTitle,
+} from "@/lib/watch-history";
+import { bgAudio } from "@/lib/background-audio";
 import { isTitleBroken } from "@/lib/broken-links";
 import {
   getSavedRouteScrollPosition,
@@ -80,24 +94,32 @@ import {
   readSavedIndexViewState,
 } from "@/components/home/home-constants";
 import { PuzzleNavBar, ArmoredTabBar } from "@/components/home/HomeNavBars";
-import { MemoizedMediaCard, getDetailsSearch } from "@/components/home/MediaCard";
+import {
+  MemoizedMediaCard,
+  getDetailsSearch,
+  getPlayerSearch,
+} from "@/components/home/MediaCard";
 import { HeroCarousel } from "@/components/home/HeroCarousel";
 import { QuickPreviewModal } from "@/components/home/HomeModals";
 
 type MyPageSection =
   | "all"
   | "in_progress"
+  | "watched"
   | "watchlist"
   | "favorites"
   | "shelves"
+  | "disliked"
   | "channels";
 
 const VALID_SECTIONS: readonly MyPageSection[] = [
   "all",
   "in_progress",
+  "watched",
   "watchlist",
   "favorites",
   "shelves",
+  "disliked",
   "channels",
 ] as const;
 
@@ -179,6 +201,7 @@ function MyPage() {
   const [savedMyList, setSavedMyList] = useState<MediaItem[]>([]);
   const [savedFavorites, setSavedFavorites] = useState<MediaItem[]>([]);
   const [historyItems, setHistoryItems] = useState<MediaItem[]>([]);
+  const [dislikedTitles, setDislikedTitles] = useState<DislikedTitle[]>([]);
   const [customShelves, setCustomShelves] = useState<CustomShelf[]>(() =>
     getCustomShelves()
   );
@@ -247,37 +270,47 @@ function MyPage() {
       setSavedMyList(readStoredList(MY_LIST_STORAGE_KEY));
       setSavedFavorites(readStoredList(FAVORITES_STORAGE_KEY));
 
-      const rawHistory = getRawWatchHistory();
-      const mappedHistory: MediaItem[] = rawHistory.map((h) => {
-        const type =
-          h.mediaType ?? h.media_type ?? (String(h.id).startsWith("tv-") ? "tv" : "movie");
-        const cleanId = String(h.mediaId ?? h.id).replace(/^(movie|tv)-/, "");
-        const imagePath = h.posterPath ?? h.poster_path ?? h.image;
+      // Deduplicate by show/movie so TV shows with multiple episodes appear once with exact next S/E
+      const groupedHistory = Object.values(getWatchHistory()).sort(
+        (a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0)
+      );
+      const mappedHistory: MediaItem[] = groupedHistory.map((show) => {
+        const type = show.mediaType;
+        const cleanId = show.showId;
+        const imagePath = show.posterPath;
         const imageUrl = imagePath?.startsWith("http")
           ? imagePath
           : imagePath
             ? `https://image.tmdb.org/t/p/w500${imagePath}`
             : "/placeholder.png";
+        const pct = calculateSeriesProgress(show);
+        const isDone = pct >= 100;
+        const nextEp = type === "tv" ? getNextUnwatchedEpisode(show) : null;
 
         return {
-          id: String(h.id),
-          title: h.title ?? "Unknown Title",
+          id: `${type}-${cleanId}`,
+          title: show.title || "Unknown Title",
           image: imageUrl,
-          href: `/details?id=${cleanId}&type=${type}`,
-          genre: type.toUpperCase(),
-          mediaType: type as "movie" | "tv",
-          progressPercent: h.progressPercent ?? (h.confirmedCompleted ? 100 : 0),
-          confirmedCompleted: h.confirmedCompleted ?? false,
-          genreIds: (h as any).genreIds || [],
+          href: `/player?id=${cleanId}&type=${type}`,
+          genre: nextEp && !isDone ? `TV • ${nextEp.label}` : type.toUpperCase(),
+          mediaType: type,
+          progressPercent: pct,
+          confirmedCompleted: isDone,
+          seasonNumber: nextEp ? nextEp.seasonNumber : 1,
+          episodeNumber: nextEp ? nextEp.episodeNumber : 1,
+          episodeLabel: nextEp ? nextEp.label : undefined,
         } as MediaItem & {
           progressPercent?: number;
           confirmedCompleted?: boolean;
           mediaType?: "movie" | "tv";
-          genreIds?: number[];
+          seasonNumber?: number;
+          episodeNumber?: number;
+          episodeLabel?: string;
         };
       });
 
       setHistoryItems(mappedHistory);
+      setDislikedTitles([...getDislikedTitles()]);
       const shelves = getCustomShelves();
       setCustomShelves(shelves);
       setActiveShelfId((prev) =>
@@ -482,12 +515,26 @@ function MyPage() {
     [historyItems]
   );
 
-  const completedHistoryCount = useMemo(
+  const completedHistoryItems = useMemo(
     () =>
       historyItems.filter(
         (i: any) => i.confirmedCompleted || (i.progressPercent ?? 0) >= 100
-      ).length,
+      ),
     [historyItems]
+  );
+
+  const completedHistoryCount = completedHistoryItems.length;
+
+  const watchedIdSet = useMemo(
+    () =>
+      new Set(
+        completedHistoryItems.map((i) =>
+          String(i.id)
+            .replace(/^(movie|tv)-/i, "")
+            .replace(/-s\d+-e\d+$/i, "")
+        )
+      ),
+    [completedHistoryItems]
   );
 
   const pinnedChannels = useMemo(() => {
@@ -574,6 +621,64 @@ function MyPage() {
     flashToast(`📚 Created shelf "${res.shelf.name}"!`);
   };
 
+  const handleToggleWatchedItem = useCallback(
+    (item: MediaItem) => {
+      tapClick();
+      const details = getDetailsSearch(item);
+      const currentlyWatched = isTitleWatched(details.id);
+      const nextWatched = !currentlyWatched;
+      const anyItem = item as any;
+      setTitleWatchedStatus(
+        {
+          id: `${details.type}-${details.id}`,
+          mediaId: details.id,
+          title: item.title,
+          mediaType: details.type,
+          posterPath: item.image || null,
+          seasonNumber: anyItem.seasonNumber,
+          episodeNumber: anyItem.episodeNumber,
+        },
+        nextWatched
+      );
+      flashToast(
+        nextWatched
+          ? `✓ Marked "${item.title}" as Watched!`
+          : `Moved "${item.title}" back to In Progress.`
+      );
+    },
+    [flashToast, tapClick]
+  );
+
+  const handleDislikeItem = useCallback(
+    (item: MediaItem) => {
+      tapClick();
+      const details = getDetailsSearch(item);
+      dislikeTitle({
+        id: details.id,
+        title: item.title,
+        mediaType: details.type,
+        posterPath: item.image || null,
+      });
+      flashToast(`👎 Hidden "${item.title}" from all catalogs. Manage in Disliked tab.`);
+    },
+    [flashToast, tapClick]
+  );
+
+  const handleRestoreDislikedItem = useCallback(
+    (item: DislikedTitle) => {
+      tapClick();
+      removeDislikedTitle(item.id);
+      flashToast(`↺ Restored "${item.title || "Title"}" back to all catalogs!`);
+    },
+    [flashToast, tapClick]
+  );
+
+  const handleRestoreAllDisliked = useCallback(() => {
+    tapClick();
+    clearWatchHistoryScope("disliked");
+    flashToast("↺ Restored all disliked titles back to catalogs!");
+  }, [flashToast, tapClick]);
+
   const handleRemoveFromActiveShelf = useCallback(
     (item: MediaItem) => {
       if (!activeShelf) return;
@@ -595,6 +700,54 @@ function MyPage() {
       flashToast(`Removed "${item.title}" from "${activeShelf.name}".`);
     },
     [activeShelf, flashToast, tapClick]
+  );
+
+  const handleRemoveCardFromCurrentSection = useCallback(
+    (item: MediaItem) => {
+      tapClick();
+      const details = getDetailsSearch(item);
+      if (section === "shelves" && activeShelf) {
+        handleRemoveFromActiveShelf(item);
+        return;
+      }
+      if (section === "watchlist") {
+        const res = toggleItemInStorageList(MY_LIST_STORAGE_KEY, item);
+        setSavedMyList(res.list);
+        flashToast(`Removed "${item.title}" from Watch Later.`);
+        return;
+      }
+      if (section === "favorites") {
+        const res = toggleItemInStorageList(FAVORITES_STORAGE_KEY, item);
+        setSavedFavorites(res.list);
+        flashToast(`Removed "${item.title}" from Favorites.`);
+        return;
+      }
+      if (section === "in_progress" || section === "watched") {
+        removeFromWatchHistory(details.id);
+        flashToast(`Removed "${item.title}" from Watch History.`);
+        return;
+      }
+      // On "all": remove from Watch History, Watch Later & Favorites cleanly
+      removeFromWatchHistory(details.id);
+      if (myListIdSet.has(details.id)) {
+        const res = toggleItemInStorageList(MY_LIST_STORAGE_KEY, item);
+        setSavedMyList(res.list);
+      }
+      if (favIdSet.has(details.id)) {
+        const res = toggleItemInStorageList(FAVORITES_STORAGE_KEY, item);
+        setSavedFavorites(res.list);
+      }
+      flashToast(`Removed "${item.title}" from My Page.`);
+    },
+    [
+      section,
+      activeShelf,
+      handleRemoveFromActiveShelf,
+      myListIdSet,
+      favIdSet,
+      flashToast,
+      tapClick,
+    ]
   );
 
   const handleUnpinChannel = useCallback(
@@ -655,6 +808,7 @@ function MyPage() {
     if (section === "watchlist") return dedupeAndFilter(savedMyList);
     if (section === "favorites") return dedupeAndFilter(savedFavorites);
     if (section === "in_progress") return dedupeAndFilter(inProgressHistory);
+    if (section === "watched") return dedupeAndFilter(completedHistoryItems);
     if (section === "shelves") {
       if (!activeShelf) return [];
       const mapped: MediaItem[] = activeShelf.items.map((si: any) => ({
@@ -676,10 +830,18 @@ function MyPage() {
     savedMyList,
     savedFavorites,
     inProgressHistory,
+    completedHistoryItems,
     activeShelf,
     allSavedCombined,
     dedupeAndFilter,
   ]);
+
+  const filteredDislikedItems = useMemo(() => {
+    const q = quickFilter.trim().toLowerCase();
+    return dislikedTitles.filter((d) =>
+      q ? `${d.title || ""} ${d.mediaType || ""}`.toLowerCase().includes(q) : true
+    );
+  }, [dislikedTitles, quickFilter]);
 
   const gridColsClass = useMemo(() => {
     if (cardSize === "small") return "rabtv-idx-grid rabtv-idx-grid--small";
@@ -693,9 +855,11 @@ function MyPage() {
     () => [
       { id: "all", label: `All Saved (${allSavedCombined.length})`, icon: "✨" },
       { id: "in_progress", label: `In Progress (${inProgressHistory.length})`, icon: "⏳" },
+      { id: "watched", label: `Watched (${completedHistoryCount})`, icon: "✓" },
       { id: "watchlist", label: `Watch Later (${savedMyList.length})`, icon: "🔖" },
       { id: "favorites", label: `Favorites (${savedFavorites.length})`, icon: "⭐" },
       { id: "shelves", label: `Shelves (${customShelves.length})`, icon: "📚" },
+      { id: "disliked", label: `Disliked (${dislikedTitles.length})`, icon: "👎" },
       ...(remoteBranding.liveTvEnabled !== false
         ? [{ id: "channels", label: `Channels (${pinnedChannels.length})`, icon: "📡" }]
         : []),
@@ -703,9 +867,11 @@ function MyPage() {
     [
       allSavedCombined.length,
       inProgressHistory.length,
+      completedHistoryCount,
       savedMyList.length,
       savedFavorites.length,
       customShelves.length,
+      dislikedTitles.length,
       pinnedChannels.length,
       remoteBranding.liveTvEnabled,
     ]
@@ -714,17 +880,21 @@ function MyPage() {
   const sectionHeading =
     section === "in_progress"
       ? "⏳ Continue Watching"
-      : section === "watchlist"
-        ? "🔖 Watch Later"
-        : section === "favorites"
-          ? "⭐ Favorites"
-          : section === "shelves"
-            ? activeShelf
-              ? `${activeShelf.icon} ${activeShelf.name}`
-              : "📚 Custom Shelves"
-            : section === "channels"
-              ? "📡 Pinned Live TV Channels"
-              : "⭐ My Page — All Saved";
+      : section === "watched"
+        ? "✓ Watched Titles"
+        : section === "watchlist"
+          ? "🔖 Watch Later"
+          : section === "favorites"
+            ? "⭐ Favorites"
+            : section === "shelves"
+              ? activeShelf
+                ? `${activeShelf.icon} ${activeShelf.name}`
+                : "📚 Custom Shelves"
+              : section === "disliked"
+                ? "👎 Disliked / Hidden Titles"
+                : section === "channels"
+                  ? "📡 Pinned Live TV Channels"
+                  : "⭐ My Page — All Saved";
 
   const psychProfile = psychBundle?.profile || null;
 
@@ -774,6 +944,7 @@ function MyPage() {
               largeButtons={largeButtons}
               themeStyles={themeStyles}
               myListIdSet={myListIdSet}
+              directToPlayer={true}
               onOpenQuickPreview={handleOpenQuickPreview}
               onQuickToggleList={handleQuickToggleList}
               onOpenSportReplay={handleNoopSportReplay}
@@ -996,16 +1167,16 @@ function MyPage() {
                   type="button"
                   onClick={() => {
                     tapClick();
-                    setSection("shelves");
+                    setSection("watched");
                   }}
                   className={`rounded-2xl border ${themeStyles.borderGlow} bg-black/75 hover:bg-black/90 px-3 py-2.5 text-left transition cursor-pointer`}
                 >
                   <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                    ✓ Completed / Shelves
+                    ✓ Watched / Hidden
                   </span>
                   <span className="text-lg font-black text-white tabular-nums">
                     {completedHistoryCount}{" "}
-                    <span className="text-xs text-zinc-400">/ {customShelves.length}</span>
+                    <span className="text-xs text-zinc-400">/ {dislikedTitles.length} 👎</span>
                   </span>
                 </button>
               </div>
@@ -1034,8 +1205,103 @@ function MyPage() {
             </div>
           </section>
 
-          {/* SECTION VIEW: PINNED LIVE TV CHANNELS */}
-          {section === "channels" ? (
+          {/* SECTION VIEW: DISLIKED / HIDDEN TITLES (RESTORE TO CATALOGS) */}
+          {section === "disliked" ? (
+            <section
+              className={`rabtv-idx-vault ${
+                isLowRam ? "" : "rabtv-idx-vault--rich"
+              } w-full space-y-4`}
+            >
+              {!isLowRam && (
+                <div
+                  className="rabtv-idx-vault-art-top"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url(${IMG_IDX_CATALOG_VAULT})` }}
+                />
+              )}
+
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 px-2 sm:px-6">
+                <div className="text-left">
+                  <h2 className="text-base sm:text-xl font-black text-white">
+                    👎 Disliked / Hidden Titles ({filteredDislikedItems.length})
+                  </h2>
+                  <p className="text-[11px] text-zinc-300">
+                    These titles are hidden from every catalog across RABBiT TV. Tap Restore to bring any title back.
+                  </p>
+                </div>
+                {dislikedTitles.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleRestoreAllDisliked}
+                    className={`rounded-xl px-3.5 py-2 text-xs font-black text-white cursor-pointer ${themeStyles.btnActive}`}
+                  >
+                    ↺ Restore All ({dislikedTitles.length})
+                  </button>
+                )}
+              </div>
+
+              {filteredDislikedItems.length > 0 ? (
+                <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {filteredDislikedItems.map((item) => {
+                    const imgPath = item.posterPath;
+                    const posterUrl = imgPath?.startsWith("http")
+                      ? imgPath
+                      : imgPath
+                        ? `https://image.tmdb.org/t/p/w342${imgPath}`
+                        : null;
+                    return (
+                      <div
+                        key={`mp-dis-${item.id}`}
+                        className={`rounded-2xl border ${themeStyles.borderGlow} bg-black/84 p-3 flex items-center justify-between gap-3`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1 text-left">
+                          <div className="h-16 w-11 shrink-0 rounded-lg overflow-hidden bg-zinc-900 border border-white/15 flex items-center justify-center">
+                            {posterUrl ? (
+                              <img
+                                src={posterUrl}
+                                alt={item.title || "Hidden title"}
+                                loading="lazy"
+                                decoding="async"
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <span className="text-sm">👎</span>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <span className="inline-block rounded-full bg-red-950/80 border border-red-500/40 px-2 py-0.5 text-[9px] font-black uppercase text-red-200">
+                              {item.mediaType || "Media"}
+                            </span>
+                            <p className="text-xs sm:text-sm font-black text-white truncate">
+                              {item.title || "Untitled"}
+                            </p>
+                            <p className="text-[10px] text-zinc-400">
+                              Hidden across all catalogs
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreDislikedItem(item)}
+                          className="shrink-0 rounded-xl border border-emerald-400/50 bg-emerald-950/75 hover:bg-emerald-700 px-3 py-2 text-[11px] font-black text-emerald-100 hover:text-white cursor-pointer transition"
+                        >
+                          ↺ Remove Dislike
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  className={`relative z-10 rounded-2xl bg-gradient-to-r ${themeStyles.cardGradient} border ${themeStyles.borderGlow} p-6 text-center space-y-2`}
+                >
+                  <p className="text-sm text-slate-200">
+                    No disliked titles yet. Tapping 👎 on any card hides it from every catalog and lists it here so you can undo it anytime.
+                  </p>
+                </div>
+              )}
+            </section>
+          ) : section === "channels" ? (
             <section
               className={`rabtv-idx-vault ${
                 isLowRam ? "" : "rabtv-idx-vault--rich"
@@ -1305,58 +1571,108 @@ function MyPage() {
                 </div>
               </div>
 
-              {/* Continue Watching Progress Cards when specifically on In Progress */}
+              {/* Continue Watching Progress Cards — Direct-to-Player + Watched / Remove / Dislike Controls */}
               {section === "in_progress" && displayedItems.length > 0 ? (
                 <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {displayedItems.map((h: any) => {
                     const pct = Math.max(4, Math.min(99, Number(h.progressPercent) || 12));
+                    const playerSearch = getPlayerSearch(h);
                     return (
-                      <Link
+                      <div
                         key={`mp-cw-${h.id}`}
-                        to="/details"
-                        search={getDetailsSearch(h)}
-                        className={`group rounded-2xl border ${themeStyles.borderGlow} bg-black/85 overflow-hidden shadow-xl transition hover:-translate-y-0.5 flex items-center gap-3 p-2.5`}
+                        className={`group rounded-2xl border ${themeStyles.borderGlow} bg-black/85 overflow-hidden shadow-xl transition hover:-translate-y-0.5 flex flex-col gap-2.5 p-2.5`}
                       >
-                        <div className="relative h-24 w-16 shrink-0 rounded-xl overflow-hidden bg-black">
-                          <img
-                            src={h.image}
-                            alt={h.title}
-                            loading="lazy"
-                            className="h-full w-full object-cover"
-                          />
-                        </div>
-                        <div className="min-w-0 flex-1 space-y-2 text-left">
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="text-sm font-black text-white truncate">
-                              {h.title}
-                            </p>
-                            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-black text-white tabular-nums shrink-0">
-                              {pct}%
-                            </span>
-                          </div>
-                          <div className="h-2 w-full rounded-full bg-white/15 overflow-hidden">
-                            <div
-                              className="h-full rounded-full"
-                              style={{
-                                width: `${pct}%`,
-                                background: "var(--idx-accent-grad)",
-                              }}
-                            />
-                          </div>
-                          <span
-                            className={`inline-flex items-center gap-1 text-[11px] font-extrabold ${themeStyles.accentText}`}
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Link
+                            to="/player"
+                            search={playerSearch as any}
+                            onClick={() => bgAudio.pause()}
+                            className="relative h-24 w-16 shrink-0 rounded-xl overflow-hidden bg-black focus:outline-none"
+                            title={`Play ${h.title}`}
                           >
-                            ▶ Resume Watching →
-                          </span>
+                            <img
+                              src={h.image}
+                              alt={h.title}
+                              loading="lazy"
+                              decoding="async"
+                              className="h-full w-full object-cover"
+                            />
+                          </Link>
+                          <div className="min-w-0 flex-1 space-y-1.5 text-left">
+                            <div className="flex items-center justify-between gap-2">
+                              <Link
+                                to="/details"
+                                search={getDetailsSearch(h)}
+                                className="text-sm font-black text-white truncate hover:underline"
+                              >
+                                {h.title}
+                              </Link>
+                              <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-black text-white tabular-nums shrink-0">
+                                {pct}%
+                              </span>
+                            </div>
+                            {h.episodeLabel && (
+                              <span className="inline-block rounded-md bg-white/10 border border-white/15 px-1.5 py-0.5 text-[9.5px] font-extrabold text-zinc-200">
+                                {h.episodeLabel}
+                              </span>
+                            )}
+                            <div className="h-2 w-full rounded-full bg-white/15 overflow-hidden">
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${pct}%`,
+                                  background: "var(--idx-accent-grad)",
+                                }}
+                              />
+                            </div>
+                            <Link
+                              to="/player"
+                              search={playerSearch as any}
+                              onClick={() => bgAudio.pause()}
+                              className={`inline-flex items-center gap-1 text-[11px] font-extrabold hover:underline ${themeStyles.accentText}`}
+                            >
+                              ▶ Resume Watching →
+                            </Link>
+                          </div>
                         </div>
-                      </Link>
+
+                        {/* Restored Management Controls: Watched, Remove (-), Dislike (👎) */}
+                        <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-white/10">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleWatchedItem(h)}
+                            className="rounded-xl border border-emerald-400/40 bg-emerald-950/65 hover:bg-emerald-700 py-1.5 px-2 text-[10.5px] font-black text-emerald-100 hover:text-white cursor-pointer transition"
+                            title="Mark as Watched"
+                          >
+                            ✓ Watched
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCardFromCurrentSection(h)}
+                            className="rounded-xl border border-white/20 bg-white/10 hover:bg-amber-700/80 py-1.5 px-2 text-[10.5px] font-black text-zinc-100 hover:text-white cursor-pointer transition"
+                            title="Remove from Continue Watching"
+                          >
+                            − Remove
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDislikeItem(h)}
+                            className="rounded-xl border border-red-500/45 bg-red-950/70 hover:bg-red-700 py-1.5 px-2 text-[10.5px] font-black text-red-100 hover:text-white cursor-pointer transition"
+                            title="Dislike & hide from all catalogs"
+                          >
+                            👎 Dislike
+                          </button>
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
               ) : displayedItems.length > 0 ? (
                 <div className={`relative z-10 ${gridColsClass}`}>
                   {displayedItems.map((item) => {
-                    const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
+                    const cleanId = String(item.id)
+                      .replace(/^(movie|tv)-/i, "")
+                      .replace(/-s\d+-e\d+$/i, "");
                     return (
                       <div key={item.id} className="flex flex-col gap-1.5 w-full min-w-0">
                         <MemoizedMediaCard
@@ -1365,19 +1681,15 @@ function MyPage() {
                           appTheme={appTheme}
                           inMyList={myListIdSet.has(cleanId)}
                           inFavorites={favIdSet.has(cleanId)}
+                          isWatched={watchedIdSet.has(cleanId)}
+                          directToPlayer={true}
                           onQuickToggleList={handleQuickToggleList}
                           onQuickToggleFav={handleQuickToggleFav}
                           onQuickPreview={handleOpenQuickPreview}
+                          onToggleWatched={handleToggleWatchedItem}
+                          onRemoveItem={handleRemoveCardFromCurrentSection}
+                          onDislikeItem={handleDislikeItem}
                         />
-                        {section === "shelves" && activeShelf && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveFromActiveShelf(item)}
-                            className="w-full rounded-xl border border-white/15 bg-black/75 hover:bg-red-900/70 py-1 text-[10px] font-bold text-zinc-300 hover:text-white cursor-pointer transition"
-                          >
-                            ✕ Remove from {activeShelf.name}
-                          </button>
-                        )}
                       </div>
                     );
                   })}
@@ -1439,7 +1751,9 @@ function MyPage() {
 
               <div className={gridColsClass}>
                 {suggestedItems.map((item) => {
-                  const cleanId = String(item.id).replace(/^(movie|tv)-/i, "");
+                  const cleanId = String(item.id)
+                    .replace(/^(movie|tv)-/i, "")
+                    .replace(/-s\d+-e\d+$/i, "");
                   return (
                     <MemoizedMediaCard
                       key={`mp-sugg-${item.id}`}
@@ -1448,9 +1762,13 @@ function MyPage() {
                       appTheme={appTheme}
                       inMyList={myListIdSet.has(cleanId)}
                       inFavorites={favIdSet.has(cleanId)}
+                      isWatched={watchedIdSet.has(cleanId)}
+                      directToPlayer={true}
                       onQuickToggleList={handleQuickToggleList}
                       onQuickToggleFav={handleQuickToggleFav}
                       onQuickPreview={handleOpenQuickPreview}
+                      onToggleWatched={handleToggleWatchedItem}
+                      onDislikeItem={handleDislikeItem}
                     />
                   );
                 })}
