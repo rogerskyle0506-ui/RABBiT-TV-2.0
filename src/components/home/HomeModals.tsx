@@ -152,10 +152,17 @@ export const MovieNightModal = memo(function MovieNightModal({
           } as MediaItem);
         }
 
+        const safeFallback = items
+          .filter((x) => !isTitleDisliked(x.id) && !isTitleBroken(x.id))
+          .slice(0, 3);
         const shuffled = cleanPool.sort(() => Math.random() - 0.5).slice(0, 3);
-        setMnLineup(shuffled.length > 0 ? shuffled : items.slice(0, 3));
+        setMnLineup(shuffled.length > 0 ? shuffled : safeFallback);
       } catch {
-        setMnLineup(items.slice(0, 3));
+        setMnLineup(
+          items
+            .filter((x) => !isTitleDisliked(x.id) && !isTitleBroken(x.id))
+            .slice(0, 3)
+        );
       } finally {
         setMnLoading(false);
       }
@@ -575,7 +582,8 @@ export const SurpriseMeModal = memo(function SurpriseMeModal({
         }
         setSurprisePick(chosen);
       } catch {
-        const fallback = items[Math.floor(Math.random() * Math.max(1, items.length))] || null;
+        const safeItems = items.filter((i) => !isTitleDisliked(i.id) && !isTitleBroken(i.id));
+        const fallback = safeItems[Math.floor(Math.random() * Math.max(1, safeItems.length))] || null;
         setSurprisePick(fallback);
       } finally {
         setSurpriseSpinning(false);
