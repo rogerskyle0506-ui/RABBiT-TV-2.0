@@ -1,4 +1,4 @@
-// src/routes/details.tsx
+// patches/details.tsx
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
@@ -36,6 +36,8 @@ import {
   saveWatchProgress,
   getRawWatchHistory,
   isTitleDisliked,
+  isTitleWatched,
+  setTitleWatchedStatus,
 } from "@/lib/watch-history";
 import { AppWallpaper } from "@/components/AppWallpaper";
 import { TitleCommunitySection } from "@/components/TitleCommunitySection";
@@ -162,6 +164,8 @@ export function DetailsPage() {
   // Cover Art Flip & Trailer State
   const [isFlipped, setIsFlipped] = useState(false);
   const [trailerKey, setTrailerKey] = useState<string | null>(null);
+  const [trailerLoaded, setTrailerLoaded] = useState(false);
+  const [historyTick, setHistoryTick] = useState(0);
 
   // Franchise Collection, Custom Shelves & New Episode Radar state
   const [franchiseCollection, setFranchiseCollection] =
@@ -189,6 +193,7 @@ export function DetailsPage() {
     setLoading(true);
     setIsFlipped(false);
     setTrailerKey(null);
+    setTrailerLoaded(false);
     setFranchiseCollection(null);
     setShowShelfModal(false);
   }, [mediaId, urlType]);
@@ -247,15 +252,21 @@ export function DetailsPage() {
   }, [isFlipped]);
 
   useEffect(() => {
+    let rafPending = false;
     const checkVerticalScroll = () => {
-      const scrollTop = window.scrollY || document.documentElement.scrollTop;
-      const scrollHeight = document.documentElement.scrollHeight;
-      const clientHeight = window.innerHeight;
-      setCanScrollDown(scrollTop + clientHeight < scrollHeight - 100);
+      if (rafPending) return;
+      rafPending = true;
+      window.requestAnimationFrame(() => {
+        rafPending = false;
+        const scrollTop = window.scrollY || document.documentElement.scrollTop;
+        const scrollHeight = document.documentElement.scrollHeight;
+        const clientHeight = window.innerHeight;
+        setCanScrollDown(scrollTop + clientHeight < scrollHeight - 100);
+      });
     };
     checkVerticalScroll();
     window.addEventListener("scroll", checkVerticalScroll, { passive: true });
-    window.addEventListener("resize", checkVerticalScroll);
+    window.addEventListener("resize", checkVerticalScroll, { passive: true });
     return () => {
       window.removeEventListener("scroll", checkVerticalScroll);
       window.removeEventListener("resize", checkVerticalScroll);
@@ -321,14 +332,19 @@ export function DetailsPage() {
       setIsLowRam(getHardwareLimits().effectiveMode === "low");
       setClockFormat(getClockFormat());
     };
+    const onHistorySync = () => setHistoryTick((t) => t + 1);
     loadSettings();
     window.addEventListener("storage", loadSettings);
     window.addEventListener("rabtv_settings_updated", loadSettings);
     window.addEventListener("rabtv_ram_mode_updated", loadSettings);
+    window.addEventListener("rabtv_watch_history_updated", onHistorySync);
+    window.addEventListener("rabtv_disliked_updated", onHistorySync);
     return () => {
       window.removeEventListener("storage", loadSettings);
       window.removeEventListener("rabtv_settings_updated", loadSettings);
       window.removeEventListener("rabtv_ram_mode_updated", loadSettings);
+      window.removeEventListener("rabtv_watch_history_updated", onHistorySync);
+      window.removeEventListener("rabtv_disliked_updated", onHistorySync);
     };
   }, []);
 
@@ -338,15 +354,29 @@ export function DetailsPage() {
     };
   }, []);
 
-  // Fetch Trailer from TMDB API (only if not already supplied by on-device details cache)
+  // Fallback TMDB /videos fetch ONLY when details loaded from legacy cache without videos
   useEffect(() => {
+    if (!mediaId || trailerKey || trailerLoaded || loading) return;
+    if (Array.isArray(mediaDetails?.videos?.results)) {
+      const vids = mediaDetails.videos.results;
+      const tr =
+        vids.find((v: any) => v.type === "Trailer" && v.site === "YouTube") ||
+        vids.find((v: any) => v.site === "YouTube") ||
+        vids[0];
+      if (tr?.key) setTrailerKey(String(tr.key));
+      setTrailerLoaded(true);
+      return;
+    }
+
     let active = true;
+    const controller = new AbortController();
     async function fetchTrailer() {
-      if (!mediaId || trailerKey) return;
       try {
         const apiKey = import.meta.env.VITE_TMDB_API_KEY as string;
+        if (!apiKey) return;
         const res = await fetch(
-          `https://api.themoviedb.org/3/${mediaType}/${mediaId}/videos?api_key=${apiKey}&language=en-US`
+          `https://api.themoviedb.org/3/${mediaType}/${mediaId}/videos?api_key=${apiKey}&language=en-US`,
+          { signal: controller.signal }
         );
         const data = await res.json();
         if (!active) return;
@@ -359,17 +389,22 @@ export function DetailsPage() {
           videos[0];
 
         if (trailer && trailer.key) {
-          setTrailerKey(trailer.key);
+          setTrailerKey(String(trailer.key));
         }
-      } catch (err) {
-        console.error("Failed to fetch trailer from TMDB", err);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.error("Failed to fetch trailer from TMDB", err);
+        }
+      } finally {
+        if (active) setTrailerLoaded(true);
       }
     }
     void fetchTrailer();
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [mediaId, mediaType, trailerKey]);
+  }, [mediaId, mediaType, trailerKey, trailerLoaded, loading, mediaDetails]);
 
   useEffect(() => {
     let active = true;
@@ -401,14 +436,20 @@ export function DetailsPage() {
   );
   const prefixedId = `${mediaType}-${mediaId}`;
 
+  const isSeenTitle = useMemo(() => {
+    void historyTick;
+    return mediaId ? isTitleWatched(mediaId) : false;
+  }, [mediaId, historyTick]);
+
   const mediaStatusBadge = useMemo(() => {
+    void historyTick;
     if (!mediaId) return null;
     const cleanId = String(mediaId);
     const prefId = `${mediaType}-${cleanId}`;
 
     if (isTitleBroken(cleanId) || isTitleBroken(prefId)) {
       return (
-        <span className="absolute top-3.5 left-3.5 z-20 rounded-xl bg-red-600/90 backdrop-blur-md px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-widest text-white border border-red-400/40 shadow-lg">
+        <span className="absolute top-3.5 left-3.5 z-20 rounded-xl bg-red-700/95 px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-widest text-white border border-red-400/50 shadow-lg">
           ⚠️ Reported Broken
         </span>
       );
@@ -416,7 +457,7 @@ export function DetailsPage() {
 
     if (isTitleDisliked(cleanId) || isTitleDisliked(prefId)) {
       return (
-        <span className="absolute top-3.5 left-3.5 z-20 rounded-xl bg-black/85 backdrop-blur-md px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-widest text-white border border-white/20 shadow-lg">
+        <span className="absolute top-3.5 left-3.5 z-20 rounded-xl bg-black/90 px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-widest text-white border border-white/25 shadow-lg">
           👎 Disliked
         </span>
       );
@@ -434,7 +475,7 @@ export function DetailsPage() {
       if (match) {
         if (match.confirmedCompleted || (match.progressPercent ?? 0) >= 100) {
           return (
-            <span className="absolute top-3.5 left-3.5 z-20 rounded-xl bg-emerald-600/90 backdrop-blur-md px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-widest text-white border border-emerald-400/40 shadow-lg">
+            <span className="absolute top-3.5 left-3.5 z-20 rounded-xl bg-emerald-600/95 px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-widest text-white border border-emerald-300/50 shadow-lg">
               ✓ Completed
             </span>
           );
@@ -442,7 +483,7 @@ export function DetailsPage() {
         if ((match.progressPercent ?? 0) > 0) {
           return (
             <span
-              className={`absolute top-3.5 left-3.5 z-20 rounded-xl backdrop-blur-md px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-widest border shadow-lg animate-pulse ${activeTheme.badge}`}
+              className={`absolute top-3.5 left-3.5 z-20 rounded-xl px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-widest border shadow-lg ${activeTheme.badge}`}
             >
               ⏳ In Progress ({match.progressPercent}%)
             </span>
@@ -454,7 +495,7 @@ export function DetailsPage() {
     }
 
     return null;
-  }, [mediaId, mediaType, activeTheme.badge]);
+  }, [mediaId, mediaType, activeTheme.badge, historyTick]);
 
   useEffect(() => {
     if (!mediaId || !mediaDetails) return;
@@ -530,6 +571,7 @@ export function DetailsPage() {
             setMediaDetails(diskBundle.details);
             setRecommendations(filterRecs(diskBundle.recommendations, resolvedType));
             if (diskBundle.trailerKey) setTrailerKey(diskBundle.trailerKey);
+            setTrailerLoaded(true);
             setLoading(false);
           }
           // Ensure indexed + cover art queued even if artwork was pruned earlier
@@ -596,6 +638,7 @@ export function DetailsPage() {
             extractedTrailer = String(tr.key);
             setTrailerKey(extractedTrailer);
           }
+          setTrailerLoaded(true);
 
           try {
             localStorage.setItem(
@@ -870,14 +913,25 @@ export function DetailsPage() {
   }, [cardSize]);
 
   const mappedRecommendations: MediaItem[] = useMemo(() => {
+    void historyTick;
     return recommendations
-      .filter((rec: any) =>
-        isAllowedForAge(
+      .filter((rec: any) => {
+        const recId = String(rec.id);
+        const recType = rec.media_type === "tv" || rec.name || !rec.title ? "tv" : "movie";
+        if (
+          isTitleDisliked(recId) ||
+          isTitleDisliked(`${recType}-${recId}`) ||
+          isTitleBroken(recId) ||
+          isTitleBroken(`${recType}-${recId}`)
+        ) {
+          return false;
+        }
+        return isAllowedForAge(
           rec.adult ? "R" : undefined,
-          rec.media_type === "tv" ? "TV SHOW" : "MOVIE",
+          recType === "tv" ? "TV SHOW" : "MOVIE",
           userAge
-        )
-      )
+        );
+      })
       .map((rec: any) => {
         const recId = String(rec.id);
         const recTitle = rec.title || rec.name || "Untitled";
@@ -1022,6 +1076,35 @@ export function DetailsPage() {
     }
   };
 
+  const handleToggleSeenTitle = () => {
+    if (!mediaDetails || !mediaId) return;
+    const nextWatched = !isSeenTitle;
+    const titleLabel = mediaDetails?.title || mediaDetails?.name || "Title";
+    setTitleWatchedStatus(
+      {
+        id: `${inferredMediaType}-${mediaId}`,
+        mediaId: String(mediaId),
+        title: titleLabel,
+        mediaType: inferredMediaType,
+        posterPath: mediaDetails?.poster_path || null,
+        backdropPath: mediaDetails?.backdrop_path || null,
+        seasonNumber: inferredMediaType === "tv" ? season : undefined,
+        episodeNumber: inferredMediaType === "tv" ? episode : undefined,
+        totalEpisodes:
+          inferredMediaType === "tv"
+            ? mediaDetails?.number_of_episodes || undefined
+            : 1,
+        genreIds: mediaDetails?.genres?.map((g: any) => g.id) || [],
+      },
+      nextWatched
+    );
+    triggerFeedback(
+      nextWatched
+        ? `✓ Marked "${titleLabel}" as Watched — updated My Page & Movie Club stats!`
+        : `Removed "${titleLabel}" from Watched.`
+    );
+  };
+
   const handleReportBroken = () => {
     if (!mediaId) return;
     const result = reportBrokenLink(String(mediaId));
@@ -1048,6 +1131,7 @@ export function DetailsPage() {
 
   // Compute chronological franchise progress against Watch History
   const franchiseShelfData = useMemo(() => {
+    void historyTick;
     if (!franchiseCollection || !franchiseCollection.parts.length) return null;
 
     const history = getRawWatchHistory();
@@ -1091,7 +1175,7 @@ export function DetailsPage() {
       totalCount: filteredParts.length,
       progressPct,
     };
-  }, [franchiseCollection, mediaId, userAge, kidsLocked]);
+  }, [franchiseCollection, mediaId, userAge, kidsLocked, historyTick]);
 
   // Also detect freshly aired TV episode directly from already-fetched TMDB details (0 extra API calls!)
   const liveTvFreshBadge = useMemo(() => {
@@ -1312,6 +1396,7 @@ export function DetailsPage() {
             activeTheme={activeTheme}
             isFlipped={isFlipped}
             trailerKey={trailerKey}
+            trailerLoaded={trailerLoaded}
             onSetFlipped={setIsFlipped}
           />
 
@@ -1409,6 +1494,48 @@ export function DetailsPage() {
                   </span>
                 </>
               )}
+
+              {/* Replaces Endless Continuous Playback: Universal "I have seen this Title." toggle */}
+              <button
+                type="button"
+                data-tour="details-seen-title"
+                onClick={handleToggleSeenTitle}
+                aria-pressed={isSeenTitle}
+                className={`${
+                  isSeenTitle ? "rabtv-dtl-play-cta" : "rabtv-dtl-sec-cta"
+                } ml-auto inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[11px] sm:text-xs font-black text-white transition-transform hover:scale-[1.03] active:scale-95 cursor-pointer focus:outline-none focus:ring-2 ${
+                  activeTheme.ring
+                }`}
+                title={
+                  isSeenTitle
+                    ? "Marked as Watched — tap to undo"
+                    : "Mark as Watched across My Page, History & Movie Club stats"
+                }
+              >
+                <span
+                  className={
+                    isSeenTitle ? "rabtv-dtl-play-cta-art" : "rabtv-dtl-sec-cta-art"
+                  }
+                  aria-hidden="true"
+                  style={{
+                    backgroundImage: `url(${
+                      isSeenTitle
+                        ? RABBIT_TV_PILL_ACTIVE_URL
+                        : RABBIT_TV_PILL_INACTIVE_URL
+                    })`,
+                  }}
+                />
+                <span
+                  className={
+                    isSeenTitle ? "rabtv-dtl-play-cta-scrim" : "rabtv-dtl-sec-cta-scrim"
+                  }
+                  aria-hidden="true"
+                />
+                <span className="rabtv-dtl-cta-content whitespace-nowrap">
+                  <span>{isSeenTitle ? "✓" : "👁️"}</span>
+                  <span>I have seen this Title.</span>
+                </span>
+              </button>
             </div>
 
             {/* Overview Paragraph */}
