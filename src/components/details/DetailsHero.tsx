@@ -10,7 +10,6 @@ import {
   RABBIT_TV_HOME_BTN_URL,
   RABBIT_TV_ACTION_SECONDARY_URL,
   RABBIT_TV_TRAILER_BADGE_URL,
-  RABBIT_TV_DETAILS_PANEL_URL,
 } from "./details-theme";
 
 export const DetailsTopUtilityBar = memo(function DetailsTopUtilityBar({
@@ -86,6 +85,7 @@ export const DetailsHeroCard = memo(function DetailsHeroCard({
   activeTheme,
   isFlipped,
   trailerKey,
+  trailerLoaded = false,
   onSetFlipped,
 }: {
   mediaId: string;
@@ -106,28 +106,26 @@ export const DetailsHeroCard = memo(function DetailsHeroCard({
   activeTheme: DetailsThemeTokens;
   isFlipped: boolean;
   trailerKey: string | null;
+  trailerLoaded?: boolean;
   onSetFlipped: (flipped: boolean) => void;
 }) {
   return (
     <div
       data-tour="card-flip"
-      className="rabtv-dtl-hero-stage cursor-pointer select-none"
-      style={{ perspective: "1500px" }}
+      className="rabtv-dtl-hero-stage rabtv-flip-scene select-none"
       onClick={() => !isFlipped && onSetFlipped(true)}
     >
       <div
-        className={`relative h-full w-full ${heroPosterRadius} transition-all duration-700 ease-out`}
-        style={{
-          transformStyle: "preserve-3d",
-          transform: isFlipped ? "rotateY(180deg)" : "rotateY(0deg)",
-        }}
+        className={`rabtv-flip-card ${
+          isFlipped ? "rabtv-flip-card--flipped" : ""
+        } ${heroPosterRadius}`}
       >
-        {/* Front: Full-Width Widescreen Backdrop (sm+) + Portrait Poster (mobile) */}
+        {/* Front Face: Cover Art & Metadata (Zero backdrop-blur inside preserve-3d so Blink never bleeds through!) */}
         <div
-          className={`absolute inset-0 h-full w-full ${heroPosterRadius} overflow-hidden border bg-black ${
+          aria-hidden={isFlipped}
+          className={`rabtv-flip-face rabtv-flip-face--front ${heroPosterRadius} border bg-black cursor-pointer ${
             glowOff ? "shadow-2xl" : activeTheme.posterShadow
           }`}
-          style={{ backfaceVisibility: "hidden" }}
         >
           <img
             src={backdropUrl || poster}
@@ -167,10 +165,10 @@ export const DetailsHeroCard = memo(function DetailsHeroCard({
           <div className="absolute inset-0 bg-gradient-to-t from-black/92 via-black/18 to-transparent pointer-events-none" />
           {mediaStatusBadge}
 
-          {/* Bottom Overlay Bar — elevated on portrait (bottom-14) so it NEVER collides with Endless Video Playback pill */}
-          <div className="absolute inset-x-3 bottom-14 sm:bottom-3 z-20 flex items-end justify-between gap-2 pointer-events-none">
+          {/* Clean Bottom Overlay Bar */}
+          <div className="absolute inset-x-3 bottom-3 z-20 flex items-end justify-between gap-2 pointer-events-none">
             <div
-              className={`inline-flex items-center flex-wrap gap-1.5 rounded-full backdrop-blur-xl border px-3 py-1.5 text-[10px] sm:text-[11px] font-bold shadow-xl min-w-0 max-w-[calc(100%-90px)] sm:max-w-[75%] ${activeTheme.subtleBadge}`}
+              className={`inline-flex items-center flex-wrap gap-1.5 rounded-full bg-black/88 border px-3 py-1.5 text-[10px] sm:text-[11px] font-bold shadow-xl min-w-0 max-w-[calc(100%-90px)] sm:max-w-[75%] ${activeTheme.subtleBadge}`}
             >
               {rating !== "N/A" && (
                 <>
@@ -202,7 +200,7 @@ export const DetailsHeroCard = memo(function DetailsHeroCard({
                 e.stopPropagation();
                 onSetFlipped(true);
               }}
-              className={`pointer-events-auto rabtv-dtl-trailer-badge group flex flex-col items-center justify-center gap-1 px-2 py-2 text-white transition-all duration-300 transform hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 shrink-0 ${
+              className={`pointer-events-auto rabtv-dtl-trailer-badge group flex flex-col items-center justify-center gap-1 px-2 py-2 text-white transition-transform duration-300 hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 shrink-0 ${
                 activeTheme.ring
               } ${reducedMotion ? "" : "animate-heartbeat-slow"}`}
             >
@@ -226,61 +224,78 @@ export const DetailsHeroCard = memo(function DetailsHeroCard({
           </div>
         </div>
 
-        {/* Back: Trailer Player inside Transparent Rabbit Alternate Panel Wrapper */}
+        {/* Back Face: Dedicated Clean Solid Cinema Trailer Stage (Zero Front Bleed, Never Reversed!) */}
         <div
-          className={`absolute inset-0 h-full w-full ${heroPosterRadius} overflow-hidden flex flex-col border ${activeTheme.border}/40 bg-black/95 shadow-2xl`}
-          style={{
-            backfaceVisibility: "hidden",
-            transform: "rotateY(180deg)",
-          }}
+          aria-hidden={!isFlipped}
+          onClick={(e) => e.stopPropagation()}
+          className={`rabtv-flip-face rabtv-flip-face--back ${heroPosterRadius} flex flex-col border ${activeTheme.border}/55 bg-[#06060a] shadow-2xl`}
         >
           <div
-            className="rabtv-dtl-panel-bg"
-            aria-hidden="true"
-            style={{
-              backgroundImage: `url(${RABBIT_TV_DETAILS_PANEL_URL})`,
-              opacity: 0.62,
-            }}
-          />
-          <div
-            className={`absolute inset-0 bg-gradient-to-br ${activeTheme.trailerBackBg} opacity-50 pointer-events-none z-0`}
-          />
-
-          <div
-            className={`relative z-10 flex items-center justify-between gap-2 p-3 border-b bg-black/75 backdrop-blur-md ${activeTheme.dividerBorder}`}
+            className={`relative z-10 flex items-center justify-between gap-2.5 px-3.5 py-2.5 border-b bg-[#0c0c12] shrink-0 ${activeTheme.dividerBorder}`}
           >
-            <span className={`text-xs font-bold truncate ${activeTheme.text}`}>
-              Official Trailer • {title}
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`inline-flex h-2 w-2 rounded-full shrink-0 ${activeTheme.accentBar}`}
+                aria-hidden="true"
+              />
+              <span className={`text-xs sm:text-sm font-black truncate ${activeTheme.text}`}>
+                🎬 Official Trailer — {title}
+              </span>
+            </div>
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 onSetFlipped(false);
               }}
-              className={`w-8 h-8 shrink-0 rounded-full flex items-center justify-center text-xs font-bold border hover:scale-105 active:scale-95 transition cursor-pointer shadow-md ${activeTheme.btnSecondary}`}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 shrink-0 text-[11px] font-extrabold border hover:scale-105 active:scale-95 transition cursor-pointer shadow-md ${activeTheme.btnSecondary}`}
               title="Close Trailer & Return to Cover"
               aria-label="Close Trailer"
             >
-              ✕
+              <span>✕</span>
+              <span className="hidden sm:inline">Back to Cover</span>
             </button>
           </div>
 
-          <div className="relative z-10 flex-1 w-full h-full flex items-center justify-center bg-black/95">
-            {trailerKey && isFlipped ? (
+          <div className="relative z-10 flex-1 w-full h-full flex items-center justify-center bg-black">
+            {isFlipped && trailerKey ? (
               <iframe
-                src={`https://www.youtube-nocookie.com/embed/${trailerKey}?autoplay=1&controls=1&modestbranding=1&rel=0`}
-                className="w-full h-full border-0"
+                key={trailerKey}
+                src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(
+                  trailerKey
+                )}?autoplay=1&controls=1&modestbranding=1&rel=0`}
+                title={`${title} Official Trailer`}
+                className="w-full h-full border-0 bg-black"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                 allowFullScreen
               />
+            ) : isFlipped && trailerLoaded ? (
+              <div className="flex flex-col items-center justify-center p-6 text-center gap-3 max-w-sm">
+                <span className="text-3xl">🎞️</span>
+                <p className="text-sm font-black text-white">
+                  No Official Trailer Available
+                </p>
+                <p className={`text-xs leading-relaxed ${activeTheme.subMutedText}`}>
+                  TMDB does not have a YouTube trailer listed for &ldquo;{title}&rdquo; right now.
+                </p>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSetFlipped(false);
+                  }}
+                  className={`rounded-xl border px-4 py-2 text-xs font-extrabold cursor-pointer transition ${activeTheme.btnSecondary}`}
+                >
+                  ← Return to Cover Art
+                </button>
+              </div>
             ) : (
-              <div className="flex flex-col items-center justify-center p-4 text-center gap-2">
+              <div className="flex flex-col items-center justify-center p-4 text-center gap-2.5">
                 <div
                   className={`w-8 h-8 rounded-full border-2 border-t-transparent ${activeTheme.border} animate-spin`}
                 />
-                <span className={`text-xs ${activeTheme.subMutedText}`}>
-                  Loading official trailer from TMDB...
+                <span className={`text-xs font-bold ${activeTheme.subMutedText}`}>
+                  Loading official trailer...
                 </span>
               </div>
             )}
