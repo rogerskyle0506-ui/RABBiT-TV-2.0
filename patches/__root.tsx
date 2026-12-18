@@ -1,4 +1,4 @@
-// src/routes/__root.tsx
+// patches/__root.tsx
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { BugReportModal } from "@/components/BugReportModal";
 import { PublicBugFeedModal } from "@/components/PublicBugFeedModal";
