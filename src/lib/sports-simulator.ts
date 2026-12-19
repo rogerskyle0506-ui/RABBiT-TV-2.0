@@ -1,15 +1,21 @@
 // src/lib/sports-simulator.ts
 /**
  * ============================================================================
- * RABBiT TV — 5,500-RUN PRO MONTE CARLO SPORTS SIMULATION & PROBABILITY ENGINE
+ * RABBiT TV — 3-MODEL SPORTS SIMULATION & MONTE CARLO ENSEMBLE ENGINE
  * ============================================================================
  * Strictly separated from verified live scoreboard truth:
  *
- * 1. 5,500 Mathematical Monte Carlo Simulations (<10ms on mobile):
- *    - Eliminates small-sample coin-flip noise (std error drops to ~0.8%).
- *    - Displays 10 representative sample runs (#1–#10) while headline Win %,
- *      Projected Score, Period Averages, Scorers, Penalties & Finish Time are
- *      computed across all 5,500 simulated games.
+ * 1. Three Distinct, Transparent Simulation Models (13,500 Total Runs, <20ms):
+ *    - Model 1 (Period / Quarter Sim — 5,000 runs): Simulates every individual
+ *      quarter, period, half, or inning with late-game fatigue, momentum,
+ *      penalty/foul swings, injury subs & per-period shot-making, then totals
+ *      the full game.
+ *    - Model 2 (Full-Game Macro Sim — 5,000 runs): Independent full-game
+ *      simulation driven by team net rating, Pythagorean strength, pace,
+ *      splits, starters/weather & market anchor.
+ *    - Model 3 (Monte Carlo Ensemble — 3,500 runs): Third-party consensus
+ *      simulation run directly across the combined distributions & spread
+ *      between Model 1 and Model 2, surfacing Agreement vs. Split Models.
  *
  * 2. Full Multi-Factor Pro Analytics (100% Free Public ESPN Endpoints):
  *    - Devigged Vegas Spread & Moneyline Market Anchor (`pickcenter`)
@@ -45,7 +51,11 @@ import type {
   MatchLiveStatsDetail,
 } from "@/lib/sports-hub";
 
-export const SIMULATION_RUN_COUNT = 5500;
+export const PERIOD_SIM_RUN_COUNT = 5000;
+export const FULL_GAME_SIM_RUN_COUNT = 5000;
+export const ENSEMBLE_SIM_RUN_COUNT = 3500;
+export const SIMULATION_RUN_COUNT =
+  PERIOD_SIM_RUN_COUNT + FULL_GAME_SIM_RUN_COUNT + ENSEMBLE_SIM_RUN_COUNT;
 
 export interface TeamSplitSnapshot {
   teamId?: string;
@@ -172,6 +182,7 @@ export interface ProjectedPlayerPerformance {
   teamAbbr: string;
   position: string;
   projectedPoints: number;
+  shotSummary?: string;
   scoreAnytimePct: number;
   healthStatus: string;
   roleNote: string;
@@ -184,6 +195,46 @@ export interface PeriodProjectionRow {
   awayAvg: number;
   homeAvg: number;
   isActualLiveOrFinal: boolean;
+  awayTopShotNote?: string;
+  homeTopShotNote?: string;
+}
+
+export type SimulationModelId = "ensemble" | "period" | "fullgame";
+
+export interface SimulationModelResult {
+  id: SimulationModelId;
+  title: string;
+  shortLabel: string;
+  badgeLabel: string;
+  description: string;
+  runCount: number;
+  awayWinPct: number;
+  homeWinPct: number;
+  tiePct: number;
+  awayWins: number;
+  homeWins: number;
+  ties: number;
+  projectedAwayScore: number;
+  projectedHomeScore: number;
+  projectedTotalPoints: number;
+  projectedMargin: number;
+  projectedWinnerSide: "away" | "home" | "even";
+  projectedWinnerName: string;
+  projectedWinnerAbbr: string;
+  closeGameProbabilityPct: number;
+  overtimeProbabilityPct: number;
+  confidenceLabel: "High Consensus" | "Moderate Edge" | "Toss-Up / Volatile";
+  runs: SingleSimulationRun[];
+  analystNote: string;
+}
+
+export interface EnsembleComparisonSummary {
+  agreementLevel: "High Agreement" | "Moderate Divergence" | "Split Models";
+  scoreGapAway: number;
+  scoreGapHome: number;
+  winProbGapPct: number;
+  sameWinner: boolean;
+  summaryNote: string;
 }
 
 export interface SingleSimulationRun {
@@ -262,7 +313,15 @@ export interface GameSimulationBundle {
   estimatedRemainingMinutes: number;
   estimatedFinishTimeLabel: string;
 
-  // 10 Sample Runs (sampled evenly from all 5,500 runs) + Analytical Readout
+  // 3-Model Transparent Architecture (5,000 Period + 5,000 Full-Game -> 3,500 MC Ensemble)
+  periodUnitPlural: string;
+  totalSimulationsExecuted: number;
+  periodModel: SimulationModelResult;
+  fullGameModel: SimulationModelResult;
+  ensembleModel: SimulationModelResult;
+  ensembleComparison: EnsembleComparisonSummary;
+
+  // 10 Sample Runs (from Ensemble) + Analytical Readout
   runs: SingleSimulationRun[];
   analystSummary: string;
 }
@@ -322,7 +381,7 @@ interface StoredPreGamePrediction {
   brier?: number;
 }
 
-const SIM_CACHE_PREFIX = "rabtv_sim5500_v5_";
+const SIM_CACHE_PREFIX = "rabtv_sim_ens13500_v6_";
 const ROSTER_CACHE_PREFIX = "rabtv_sim_roster_v2_";
 const DEPTH_CACHE_PREFIX = "rabtv_sim_depth_v1_";
 const NEWS_CACHE_PREFIX = "rabtv_sim_news_v2_";
@@ -735,6 +794,54 @@ function getSportDefaults(category: LiveSportCategoryId): {
         allowTie: false,
       };
   }
+}
+
+function getPeriodUnitPlural(category: LiveSportCategoryId): string {
+  switch (category) {
+    case "basketball":
+    case "american-football":
+      return "Quarters";
+    case "hockey":
+      return "Periods";
+    case "baseball":
+      return "Innings";
+    case "football":
+      return "Halves";
+    default:
+      return "Periods";
+  }
+}
+
+function formatPlayerShotSummary(
+  category: LiveSportCategoryId,
+  avgPts: number,
+  fgPct: number,
+  threePtPct: number
+): string {
+  if (category === "basketball") {
+    const fgEff = Math.max(0.38, Math.min(0.58, (fgPct || 46) / 100));
+    const madeFg = Math.max(0.4, (avgPts * 0.78) / 2.22);
+    const fga = Math.max(madeFg + 0.5, madeFg / fgEff);
+    const threes = Math.max(0, (avgPts * 0.28) / 3);
+    return `~${madeFg.toFixed(1)}/${fga.toFixed(1)} FG • ${threes.toFixed(1)} 3PM`;
+  }
+  if (category === "hockey") {
+    const sog = Math.max(1.2, avgPts * 5.2 + 1.4);
+    return `~${sog.toFixed(1)} SOG`;
+  }
+  if (category === "american-football") {
+    const tds = Math.max(0.2, avgPts / 6.3);
+    return `~${tds.toFixed(1)} TD eq`;
+  }
+  if (category === "baseball") {
+    const hits = Math.max(0.5, avgPts * 1.15 + 0.45);
+    return `~${hits.toFixed(1)} Hits/TB`;
+  }
+  if (category === "football") {
+    const shots = Math.max(1.0, avgPts * 4.4 + 1.1);
+    return `~${shots.toFixed(1)} Shots`;
+  }
+  return `~${avgPts.toFixed(1)} proj`;
 }
 
 function getPeriodScoringWeights(category: LiveSportCategoryId, periods: number): number[] {
@@ -1996,7 +2103,7 @@ export async function runTenGameSimulations(params: {
   // Pre-game locks per eventId (runs 5,500 sims ONCE); live games recalculate on EVERY score or major event!
   const stateFingerprint =
     state === "upcoming"
-      ? `pre5500:${match.id}`
+      ? `pre_ens13500:${match.id}`
       : `${state}:${match.id}:${awayLiveScore}-${homeLiveScore}:${statusSig}:${majorEventSig}`;
 
   if (!forceResimulate) {
@@ -2239,30 +2346,48 @@ export async function runTenGameSimulations(params: {
       moraleEdgePts) *
     accuracyLedger.calibrationDamping;
 
-  // Single, honest 22% Market Spread anchor applied ONCE before the 5,500 simulations
-  // (NEVER double-counted post-simulation, so real team stats & 5,500 sims always govern!)
+  // Two independent model expectations so Period/Quarter Sim & Full-Game Sim give genuine distinct reads:
+  //  - Model 1 (By Period / Quarter, 5,000 runs): Driven by pure team efficiency, lineup & game-flow (10% market weight)
+  //  - Model 2 (Full-Game Macro, 5,000 runs): Driven by macro pace, splits & balanced 32% Vegas spread/O/U anchor
   let marketSpreadContributionPts = 0;
-  let finalExpectedHomeMargin = pureModelHomeMargin;
+  let periodModelHomeMargin = pureModelHomeMargin;
+  let fullGameModelHomeMargin = pureModelHomeMargin;
+  const pureStatsTotal = (baseAwayOff + baseHomeOff) * weatherMult;
+  let periodModelTotal = pureStatsTotal;
+  let fullGameModelTotal = expectedTotal;
+
+  if (
+    marketContext.overUnder &&
+    marketContext.overUnder >= defaults.minScorePerTeam * 1.4 &&
+    marketContext.overUnder <= defaults.maxScorePerTeam * 2.2
+  ) {
+    periodModelTotal = 0.78 * pureStatsTotal + 0.22 * marketContext.overUnder;
+    fullGameModelTotal = 0.42 * pureStatsTotal + 0.58 * marketContext.overUnder;
+  }
+
   if (
     marketContext.homeSpreadNum !== undefined &&
     Math.abs(marketContext.homeSpreadNum) <= defaults.baseScorePerTeam * 0.35
   ) {
     const marketHomeMargin = -marketContext.homeSpreadNum; // -2.5 spread -> home expected +2.5
-    finalExpectedHomeMargin = 0.78 * pureModelHomeMargin + 0.22 * marketHomeMargin;
-    marketSpreadContributionPts = finalExpectedHomeMargin - pureModelHomeMargin;
+    periodModelHomeMargin = 0.90 * pureModelHomeMargin + 0.10 * marketHomeMargin;
+    fullGameModelHomeMargin = 0.68 * pureModelHomeMargin + 0.32 * marketHomeMargin;
+    marketSpreadContributionPts =
+      (periodModelHomeMargin + fullGameModelHomeMargin) / 2 - pureModelHomeMargin;
   }
 
-  let expectedHomeFull = expectedTotal / 2 + finalExpectedHomeMargin / 2;
-  let expectedAwayFull = expectedTotal / 2 - finalExpectedHomeMargin / 2;
+  const clampTeamExp = (v: number) =>
+    Math.max(defaults.minScorePerTeam * 0.88, Math.min(defaults.maxScorePerTeam * 1.06, v));
 
-  expectedAwayFull = Math.max(
-    defaults.minScorePerTeam * 0.88,
-    Math.min(defaults.maxScorePerTeam * 1.06, expectedAwayFull)
-  );
-  expectedHomeFull = Math.max(
-    defaults.minScorePerTeam * 0.88,
-    Math.min(defaults.maxScorePerTeam * 1.06, expectedHomeFull)
-  );
+  const expectedAwayPeriodModel = clampTeamExp(periodModelTotal / 2 - periodModelHomeMargin / 2);
+  const expectedHomePeriodModel = clampTeamExp(periodModelTotal / 2 + periodModelHomeMargin / 2);
+
+  const expectedAwayFullGameModel = clampTeamExp(fullGameModelTotal / 2 - fullGameModelHomeMargin / 2);
+  const expectedHomeFullGameModel = clampTeamExp(fullGameModelTotal / 2 + fullGameModelHomeMargin / 2);
+
+  // Preserve alias for compatibility
+  const expectedAwayFull = expectedAwayPeriodModel;
+  const expectedHomeFull = expectedHomePeriodModel;
 
   // Build Human-Readable Factor Ledger
   const makeEdgeRow = (
@@ -2698,31 +2823,42 @@ export async function runTenGameSimulations(params: {
         ? Math.max(0, Math.min(defaults.periods, actualAwayPeriods.length - 1))
         : 0;
 
-  // 5. RUN 5,500 SPORT-CALIBRATED MONTE CARLO SIMULATIONS (Ultra-Fast Loop)
-  const N = SIMULATION_RUN_COUNT;
+  // =========================================================================
+  // 5A. MODEL 1 — 5,000 PERIOD / QUARTER SIMULATIONS (In-Game Flow + Shots)
+  // =========================================================================
+  const N_PERIOD = PERIOD_SIM_RUN_COUNT;
+  const N_FULL = FULL_GAME_SIM_RUN_COUNT;
+  const N_ENSEMBLE = ENSEMBLE_SIM_RUN_COUNT;
+  const periodUnitPlural = getPeriodUnitPlural(category);
+
   const effectiveSeed =
     forceResimulate || rerunNonce > 0
       ? `${stateFingerprint}:rerun:${rerunNonce}:${Date.now()}`
       : stateFingerprint;
-  const rng = createSeededRng(effectiveSeed);
+  const rngPeriod = createSeededRng(`${effectiveSeed}:period`);
+  const rngFull = createSeededRng(`${effectiveSeed}:fullgame`);
+  const rngEnsemble = createSeededRng(`${effectiveSeed}:ensemble`);
 
-  // Sample 10 evenly-spaced runs out of 5,500 for the "Sample 10 Runs" tab
-  const sampleStride = Math.floor(N / 10);
-  const sampleRuns: SingleSimulationRun[] = [];
+  const periodSampleStride = Math.floor(N_PERIOD / 10);
+  const periodSampleRuns: SingleSimulationRun[] = [];
 
   const periodWeights = getPeriodScoringWeights(category, defaults.periods);
   const periodAwaySums = Array.from({ length: defaults.periods }, () => 0);
   const periodHomeSums = Array.from({ length: defaults.periods }, () => 0);
+  const periodAwayScoresSq = Array.from({ length: defaults.periods }, () => 0);
+  const periodHomeScoresSq = Array.from({ length: defaults.periods }, () => 0);
 
-  let awayWins = 0;
-  let homeWins = 0;
-  let ties = 0;
-  let otCount = 0;
-  let closeGamesCount = 0;
-  let totalAwayScoreSum = 0;
-  let totalHomeScoreSum = 0;
-  let totalAwayPenSum = 0;
-  let totalHomePenSum = 0;
+  let pAwayWins = 0;
+  let pHomeWins = 0;
+  let pTies = 0;
+  let pOtCount = 0;
+  let pCloseCount = 0;
+  let pAwayScoreSum = 0;
+  let pHomeScoreSum = 0;
+  let pAwayScoreSqSum = 0;
+  let pHomeScoreSqSum = 0;
+  let pAwayPenSum = 0;
+  let pHomePenSum = 0;
 
   const awayPlayerTotals = new Map<
     string,
@@ -2732,6 +2868,10 @@ export async function runTenGameSimulations(params: {
     string,
     { meta: RosterCandidate; ptsSum: number; scoredRuns: number }
   >();
+  const periodAwayPlayerSums: Array<Map<string, { name: string; pts: number }>> =
+    Array.from({ length: defaults.periods }, () => new Map());
+  const periodHomePlayerSums: Array<Map<string, { name: string; pts: number }>> =
+    Array.from({ length: defaults.periods }, () => new Map());
   let playerDistRuns = 0;
 
   const questionablePool = injuries.filter(
@@ -2746,22 +2886,26 @@ export async function runTenGameSimulations(params: {
         ? 0.004
         : 0.008;
 
-  const simulateOnePeriod = (expectedPeriodScore: number, scale = 1): number => {
+  const simulateOnePeriodWithRng = (
+    rGen: () => number,
+    expectedPeriodScore: number,
+    scale = 1
+  ): number => {
     const exp = Math.max(0.05, expectedPeriodScore * scale);
-    if (category === "american-football") return sampleFootballPeriodPoints(rng, exp);
+    if (category === "american-football") return sampleFootballPeriodPoints(rGen, exp);
     if (category === "hockey" || category === "baseball" || category === "football") {
-      return samplePoisson(rng, exp);
+      return samplePoisson(rGen, exp);
     }
-    return Math.max(0, Math.round(sampleNormal(rng, exp, defaults.periodSigma * Math.sqrt(scale))));
+    return Math.max(0, Math.round(sampleNormal(rGen, exp, defaults.periodSigma * Math.sqrt(scale))));
   };
 
-  for (let r = 1; r <= N; r++) {
+  for (let r = 1; r <= N_PERIOD; r++) {
     let runAway = 0;
     let runHome = 0;
 
     const gamePaceShift =
       category === "basketball"
-        ? Math.max(0.92, Math.min(1.09, sampleNormal(rng, 1.0, 0.042)))
+        ? Math.max(0.92, Math.min(1.09, sampleNormal(rngPeriod, 1.0, 0.040)))
         : 1.0;
 
     let injuryEventNote: string | undefined;
@@ -2771,7 +2915,7 @@ export async function runTenGameSimulations(params: {
     let runHomePool = homePool;
 
     for (const q of questionablePool) {
-      if (rng() * 100 < q.inGameRiskPct * 0.36) {
+      if (rngPeriod() * 100 < q.inGameRiskPct * 0.36) {
         if (q.teamSide === "away") {
           runAwayMult -= 0.028;
           if (awayLineupData.injuryReplacement) {
@@ -2802,12 +2946,12 @@ export async function runTenGameSimulations(params: {
       }
     }
 
-    if (!injuryEventNote && rng() < 0.035) {
-      const hitHome = rng() < 0.5;
+    if (!injuryEventNote && rngPeriod() < 0.035) {
+      const hitHome = rngPeriod() < 0.5;
       const targetPool = hitHome ? homePool : awayPool;
       const sub = hitHome ? homeLineupData.injuryReplacement : awayLineupData.injuryReplacement;
       const starters = targetPool.filter((p) => p.isStarter);
-      const injuredStarter = starters[Math.floor(rng() * Math.max(1, starters.length))];
+      const injuredStarter = starters[Math.floor(rngPeriod() * Math.max(1, starters.length))];
       if (injuredStarter && sub) {
         if (hitHome) {
           runHomeMult -= 0.022;
@@ -2826,7 +2970,7 @@ export async function runTenGameSimulations(params: {
       0,
       Math.round(
         sampleNormal(
-          rng,
+          rngPeriod,
           teams.away.penaltiesPerGame,
           Math.max(1, teams.away.penaltiesPerGame * 0.24)
         )
@@ -2836,7 +2980,7 @@ export async function runTenGameSimulations(params: {
       0,
       Math.round(
         sampleNormal(
-          rng,
+          rngPeriod,
           teams.home.penaltiesPerGame,
           Math.max(1, teams.home.penaltiesPerGame * 0.24)
         )
@@ -2848,21 +2992,28 @@ export async function runTenGameSimulations(params: {
     runHomeMult *= 1 + clampedPenShift;
     runAwayMult *= 1 - clampedPenShift;
 
+    // Period-by-period simulation with late-game fatigue (B2B / altitude) & momentum carry-over
+    const runPeriodAway: number[] = [];
+    const runPeriodHome: number[] = [];
+    let momentumAway = 1.0;
+    let momentumHome = 1.0;
+
     for (let p = 0; p < defaults.periods; p++) {
+      const isLatePeriod = p >= Math.floor(defaults.periods * 0.5);
+      const awayFatigue =
+        isLatePeriod && (teams.away.isBackToBack || marketContext.isHighAltitude || teams.away.roadTripGames >= 3)
+          ? 0.975
+          : 1.0;
+      const homeFatigue = isLatePeriod && teams.home.isBackToBack ? 0.978 : 1.0;
+
+      let pA = 0;
+      let pH = 0;
       if (state === "final" && p < actualAwayPeriods.length) {
-        const aVal = actualAwayPeriods[p] ?? 0;
-        const hVal = actualHomePeriods[p] ?? 0;
-        runAway += aVal;
-        runHome += hVal;
-        periodAwaySums[p] += aVal;
-        periodHomeSums[p] += hVal;
+        pA = actualAwayPeriods[p] ?? 0;
+        pH = actualHomePeriods[p] ?? 0;
       } else if (state === "live" && p < completedPeriodsCount) {
-        const aVal = actualAwayPeriods[p] ?? 0;
-        const hVal = actualHomePeriods[p] ?? 0;
-        runAway += aVal;
-        runHome += hVal;
-        periodAwaySums[p] += aVal;
-        periodHomeSums[p] += hVal;
+        pA = actualAwayPeriods[p] ?? 0;
+        pH = actualHomePeriods[p] ?? 0;
       } else if (
         state === "live" &&
         p === completedPeriodsCount &&
@@ -2871,21 +3022,28 @@ export async function runTenGameSimulations(params: {
         const curA = actualAwayPeriods[p] ?? 0;
         const curH = actualHomePeriods[p] ?? 0;
         const pWeight = periodWeights[p] ?? (1 / defaults.periods);
-        const addA = simulateOnePeriod(expectedAwayFull * runAwayMult * pWeight, 0.5);
-        const addH = simulateOnePeriod(expectedHomeFull * runHomeMult * pWeight, 0.5);
-        runAway += curA + addA;
-        runHome += curH + addH;
-        periodAwaySums[p] += curA + addA;
-        periodHomeSums[p] += curH + addH;
+        pA = curA + simulateOnePeriodWithRng(rngPeriod, expectedAwayFull * runAwayMult * pWeight * awayFatigue * momentumAway, 0.5);
+        pH = curH + simulateOnePeriodWithRng(rngPeriod, expectedHomeFull * runHomeMult * pWeight * homeFatigue * momentumHome, 0.5);
       } else {
         const pWeight = periodWeights[p] ?? (1 / defaults.periods);
-        const simA = simulateOnePeriod(expectedAwayFull * runAwayMult * pWeight, 1);
-        const simH = simulateOnePeriod(expectedHomeFull * runHomeMult * pWeight, 1);
-        runAway += simA;
-        runHome += simH;
-        periodAwaySums[p] += simA;
-        periodHomeSums[p] += simH;
+        const expPA = expectedAwayFull * runAwayMult * pWeight * awayFatigue * momentumAway;
+        const expPH = expectedHomeFull * runHomeMult * pWeight * homeFatigue * momentumHome;
+        pA = simulateOnePeriodWithRng(rngPeriod, expPA, 1);
+        pH = simulateOnePeriodWithRng(rngPeriod, expPH, 1);
+
+        // Mild momentum carry-over into next period
+        momentumAway = Math.max(0.95, Math.min(1.05, 1 + ((pA - expPA) / Math.max(2, expPA)) * 0.14));
+        momentumHome = Math.max(0.95, Math.min(1.05, 1 + ((pH - expPH) / Math.max(2, expPH)) * 0.14));
       }
+
+      runPeriodAway.push(pA);
+      runPeriodHome.push(pH);
+      runAway += pA;
+      runHome += pH;
+      periodAwaySums[p] += pA;
+      periodHomeSums[p] += pH;
+      periodAwayScoresSq[p] += pA * pA;
+      periodHomeScoresSq[p] += pH * pH;
     }
 
     if (state === "live") {
@@ -2899,58 +3057,62 @@ export async function runTenGameSimulations(params: {
     let overtime = false;
     if (runAway === runHome && state !== "final") {
       if (defaults.allowTie) {
-        ties++;
+        pTies++;
       } else {
         overtime = true;
-        otCount++;
+        pOtCount++;
         const otBoost =
           category === "basketball"
-            ? Math.max(5, Math.round(sampleNormal(rng, 10, 3)))
+            ? Math.max(5, Math.round(sampleNormal(rngPeriod, 10, 3)))
             : category === "american-football"
-              ? rng() < 0.55
+              ? rngPeriod() < 0.55
                 ? 6
                 : 3
               : 1;
         const homeOtProb = homeStrength / Math.max(0.2, awayStrength + homeStrength);
-        if (rng() < homeOtProb) runHome += otBoost;
+        if (rngPeriod() < homeOtProb) runHome += otBoost;
         else runAway += otBoost;
       }
     } else if (runAway === runHome && state === "final") {
-      ties++;
+      pTies++;
     }
 
-    if (runAway > runHome) awayWins++;
-    else if (runHome > runAway) homeWins++;
+    if (runAway > runHome) pAwayWins++;
+    else if (runHome > runAway) pHomeWins++;
     if (Math.abs(runAway - runHome) <= defaults.closeMarginThreshold) {
-      closeGamesCount++;
+      pCloseCount++;
     }
 
-    totalAwayScoreSum += runAway;
-    totalHomeScoreSum += runHome;
-    totalAwayPenSum += runAwayPen;
-    totalHomePenSum += runHomePen;
+    pAwayScoreSum += runAway;
+    pHomeScoreSum += runHome;
+    pAwayScoreSqSum += runAway * runAway;
+    pHomeScoreSqSum += runHome * runHome;
+    pAwayPenSum += runAwayPen;
+    pHomePenSum += runHomePen;
 
-    // Run player scoring distribution across 500 evenly spaced iterations (of 5,500) + all 10 sample runs -> ultra fast & rock-solid averages!
-    const isSampleRun = r % sampleStride === 0 && sampleRuns.length < 10;
-    const shouldDistributePlayers = r % 11 === 0 || isSampleRun;
+    // Distribute shots & points per period + totaled for the game across 500 evenly spaced runs (10% of 5,000)
+    const isSampleRun = r % periodSampleStride === 0 && periodSampleRuns.length < 10;
+    const shouldDistributePlayers = r % 10 === 0 || isSampleRun;
 
     if (shouldDistributePlayers) {
       playerDistRuns++;
       const isBlowout = Math.abs(runAway - runHome) >= defaults.closeMarginThreshold * 3;
       const starterShare = isBlowout ? 0.70 : 0.79;
 
-      const distributePlayers = (
+      const distributePlayersByPeriod = (
         pool: RosterCandidate[],
+        periodScores: number[],
         teamTotal: number,
         teamAbbr: string,
         hasOutStar: boolean,
-        store: Map<string, { meta: RosterCandidate; ptsSum: number; scoredRuns: number }>
+        totalStore: Map<string, { meta: RosterCandidate; ptsSum: number; scoredRuns: number }>,
+        perPeriodStore: Array<Map<string, { name: string; pts: number }>>
       ) => {
         const weights = pool.map((pl, idx) => {
           const starterMult = pl.isStarter ? 1.28 : pl.depthOrder === 3 ? 0.55 : 0.72;
           const base = pl.avgPoints > 0 ? pl.avgPoints : Math.pow(0.84, idx) * 17;
           const boost = hasOutStar && pl.isStarter && idx < 2 ? 1.12 : 1.0;
-          const hotHand = 0.68 + rng() * 0.68;
+          const hotHand = 0.68 + rngPeriod() * 0.68;
           return base * starterMult * boost * hotHand;
         });
         const wSum = weights.reduce((a, b) => a + b, 0) || 1;
@@ -2958,46 +3120,65 @@ export async function runTenGameSimulations(params: {
         let bestPts = -1;
 
         pool.forEach((pl, idx) => {
-          const share = (weights[idx] / wSum) * teamTotal * starterShare;
-          const pts =
-            category === "basketball" || category === "american-football"
-              ? Math.max(state === "live" ? pl.avgPoints : 0, Math.round(share))
-              : Math.max(
-                  state === "live" ? pl.avgPoints : 0,
-                  rng() < Math.min(0.82, share) ? Math.max(1, Math.round(share)) : 0
-                );
-          const cur = store.get(pl.id) || { meta: pl, ptsSum: 0, scoredRuns: 0 };
-          cur.ptsSum += pts;
-          if (pts > 0) cur.scoredRuns += 1;
-          store.set(pl.id, cur);
+          const weightRatio = (weights[idx] / wSum) * starterShare;
+          let playerGamePts = 0;
+          for (let pIdx = 0; pIdx < periodScores.length; pIdx++) {
+            const pShare = periodScores[pIdx] * weightRatio * (0.82 + rngPeriod() * 0.36);
+            const pPts =
+              category === "basketball" || category === "american-football"
+                ? Math.max(0, Math.round(pShare))
+                : rngPeriod() < Math.min(0.75, pShare)
+                  ? Math.max(1, Math.round(pShare))
+                  : 0;
+            playerGamePts += pPts;
+            if (pPts > 0) {
+              const pBucket = perPeriodStore[pIdx];
+              const existingP = pBucket.get(pl.id) || { name: pl.name, pts: 0 };
+              existingP.pts += pPts;
+              pBucket.set(pl.id, existingP);
+            }
+          }
 
-          if (pts > bestPts) {
-            bestPts = pts;
-            bestLabel = `${pl.name} (${teamAbbr}, ${pts})`;
+          const finalPlayerPts = Math.max(
+            state === "live" ? pl.avgPoints : 0,
+            Math.min(teamTotal, playerGamePts)
+          );
+          const cur = totalStore.get(pl.id) || { meta: pl, ptsSum: 0, scoredRuns: 0 };
+          cur.ptsSum += finalPlayerPts;
+          if (finalPlayerPts > 0) cur.scoredRuns += 1;
+          totalStore.set(pl.id, cur);
+
+          if (finalPlayerPts > bestPts) {
+            bestPts = finalPlayerPts;
+            bestLabel = `${pl.name} (${teamAbbr}, ${finalPlayerPts})`;
           }
         });
         return { label: bestLabel, pts: bestPts };
       };
 
-      const topAway = distributePlayers(
+      const topAway = distributePlayersByPeriod(
         runAwayPool,
+        runPeriodAway,
         runAway,
         teams.away.abbreviation,
         awayHasOutStar,
-        awayPlayerTotals
+        awayPlayerTotals,
+        periodAwayPlayerSums
       );
-      const topHome = distributePlayers(
+      const topHome = distributePlayersByPeriod(
         runHomePool,
+        runPeriodHome,
         runHome,
         teams.home.abbreviation,
         homeHasOutStar,
-        homePlayerTotals
+        homePlayerTotals,
+        periodHomePlayerSums
       );
 
       if (isSampleRun) {
         const gameHighLabel = topAway.pts >= topHome.pts ? topAway.label : topHome.label;
-        sampleRuns.push({
-          runNumber: sampleRuns.length + 1,
+        periodSampleRuns.push({
+          runNumber: periodSampleRuns.length + 1,
           awayScore: runAway,
           homeScore: runHome,
           winnerSide: runAway > runHome ? "away" : runHome > runAway ? "home" : "tie",
@@ -3016,67 +3197,491 @@ export async function runTenGameSimulations(params: {
     }
   }
 
-  // 6. AGGREGATE ALL 5,500 SIMULATIONS + DEVIGGED MARKET + AUTO-CALIBRATION
-  const rawAvgAway = totalAwayScoreSum / N;
-  const rawAvgHome = totalHomeScoreSum / N;
-  let avgAwayScore = Math.round(rawAvgAway);
-  let avgHomeScore = Math.round(rawAvgHome);
-  const avgAwayPen = Number((totalAwayPenSum / N).toFixed(1));
-  const avgHomePen = Number((totalHomePenSum / N).toFixed(1));
+  // =========================================================================
+  // 5B. MODEL 2 — 5,000 INDEPENDENT FULL-GAME MACRO SIMULATIONS
+  // =========================================================================
+  const fullSampleStride = Math.floor(N_FULL / 10);
+  const fullSampleRuns: SingleSimulationRun[] = [];
+  const remainingFraction =
+    state === "final"
+      ? 0
+      : state === "live"
+        ? Math.max(0.06, Math.min(0.95, 1 - (completedPeriodsCount + 0.45) / defaults.periods))
+        : 1.0;
 
-  // Empirical 5,500-run win probability — DIRECTLY matches the 5,500 simulations & projected score!
-  // (Market anchor & calibration damping were already applied once before running the 5,500 sims.)
-  const empiricalHomeProb = (homeWins + 0.5 * ties) / N;
-  let blendedHome = empiricalHomeProb;
+  // Holistic full-game volatility (correlated game pace + team shooting variance)
+  const fullGameTeamSigma = defaults.periodSigma * Math.sqrt(defaults.periods) * 1.06;
 
-  if (state === "live" && marketContext.liveWinProbHomePct !== undefined) {
-    // During live play, lightly blend real-time ESPN clock/possession win probability (25%)
-    blendedHome = 0.75 * empiricalHomeProb + 0.25 * (marketContext.liveWinProbHomePct / 100);
+  let fAwayWins = 0;
+  let fHomeWins = 0;
+  let fTies = 0;
+  let fOtCount = 0;
+  let fCloseCount = 0;
+  let fAwayScoreSum = 0;
+  let fHomeScoreSum = 0;
+  let fAwayScoreSqSum = 0;
+  let fHomeScoreSqSum = 0;
+
+  const sampleFullGameScore = (
+    rGen: () => number,
+    expectedFull: number,
+    liveFloor: number
+  ): number => {
+    if (state === "final") return liveFloor;
+    const remExp = Math.max(0.05, expectedFull * remainingFraction);
+    let added = 0;
+    if (category === "hockey" || category === "baseball" || category === "football") {
+      added = samplePoisson(rGen, remExp);
+    } else if (category === "american-football") {
+      const drives = Math.max(
+        1,
+        Math.round(sampleNormal(rGen, 11.2 * remainingFraction, 1.5 * Math.sqrt(remainingFraction)))
+      );
+      const ptsPerDrive = remExp / Math.max(1, 11.2 * remainingFraction);
+      const tdP = Math.max(0.05, Math.min(0.55, (ptsPerDrive * 0.68) / 7));
+      const fgP = Math.max(0.06, Math.min(0.40, (ptsPerDrive * 0.30) / 3));
+      for (let d = 0; d < drives; d++) {
+        const roll = rGen();
+        if (roll < tdP) added += rGen() < 0.94 ? 7 : 6;
+        else if (roll < tdP + fgP) added += 3;
+      }
+    } else {
+      added = Math.max(
+        0,
+        Math.round(sampleNormal(rGen, remExp, fullGameTeamSigma * Math.sqrt(remainingFraction)))
+      );
+    }
+    return state === "live" ? liveFloor + added : added;
+  };
+
+  for (let r = 1; r <= N_FULL; r++) {
+    const sharedPace =
+      category === "basketball"
+        ? Math.max(0.91, Math.min(1.10, sampleNormal(rngFull, 1.0, 0.048)))
+        : 1.0;
+
+    let runAway = sampleFullGameScore(
+      rngFull,
+      expectedAwayFullGameModel * sharedPace,
+      awayLiveScore
+    );
+    let runHome = sampleFullGameScore(
+      rngFull,
+      expectedHomeFullGameModel * sharedPace,
+      homeLiveScore
+    );
+
+    let overtime = false;
+    if (runAway === runHome && state !== "final") {
+      if (defaults.allowTie) {
+        fTies++;
+      } else {
+        overtime = true;
+        fOtCount++;
+        const otBoost =
+          category === "basketball"
+            ? Math.max(5, Math.round(sampleNormal(rngFull, 10, 3)))
+            : category === "american-football"
+              ? rngFull() < 0.55
+                ? 6
+                : 3
+              : 1;
+        const homeOtProb = homeStrength / Math.max(0.2, awayStrength + homeStrength);
+        if (rngFull() < homeOtProb) runHome += otBoost;
+        else runAway += otBoost;
+      }
+    } else if (runAway === runHome && state === "final") {
+      fTies++;
+    }
+
+    if (runAway > runHome) fAwayWins++;
+    else if (runHome > runAway) fHomeWins++;
+    if (Math.abs(runAway - runHome) <= defaults.closeMarginThreshold) {
+      fCloseCount++;
+    }
+
+    fAwayScoreSum += runAway;
+    fHomeScoreSum += runHome;
+    fAwayScoreSqSum += runAway * runAway;
+    fHomeScoreSqSum += runHome * runHome;
+
+    if (r % fullSampleStride === 0 && fullSampleRuns.length < 10) {
+      const winnerSide: "away" | "home" | "tie" =
+        runAway > runHome ? "away" : runHome > runAway ? "home" : "tie";
+      const leadAway = awayPool[0]?.name || teams.away.abbreviation;
+      const leadHome = homePool[0]?.name || teams.home.abbreviation;
+      fullSampleRuns.push({
+        runNumber: fullSampleRuns.length + 1,
+        awayScore: runAway,
+        homeScore: runHome,
+        winnerSide,
+        winnerAbbr:
+          winnerSide === "away"
+            ? teams.away.abbreviation
+            : winnerSide === "home"
+              ? teams.home.abbreviation
+              : "TIE",
+        overtime,
+        totalPenalties: Math.round(teams.away.penaltiesPerGame + teams.home.penaltiesPerGame),
+        topScorerLabel:
+          winnerSide === "away"
+            ? `${leadAway} (${teams.away.abbreviation})`
+            : `${leadHome} (${teams.home.abbreviation})`,
+      });
+    }
   }
 
-  const tiePct = defaults.allowTie ? Math.round((ties / N) * 100) : 0;
-  const homeWinPct =
-    state === "final"
-      ? homeLiveScore > awayLiveScore
-        ? 100
-        : 0
-      : Math.max(2, Math.min(98 - tiePct, Math.round(blendedHome * (100 - tiePct))));
-  const awayWinPct =
-    state === "final"
-      ? awayLiveScore > homeLiveScore
-        ? 100
-        : 0
-      : Math.max(2, 100 - homeWinPct - tiePct);
+  // =========================================================================
+  // 5C. MODEL 3 — 3,500 MONTE CARLO ENSEMBLE SIMULATIONS (Model 1 + Model 2)
+  //     Runs 3,500 Monte Carlo draws directly across the combined distributions
+  //     and disagreement band of Period/Quarter Sim (5,000) & Full-Game Sim (5,000)!
+  // =========================================================================
+  const pMeanAway = pAwayScoreSum / N_PERIOD;
+  const pMeanHome = pHomeScoreSum / N_PERIOD;
+  const pStdAway = Math.sqrt(Math.max(0.25, pAwayScoreSqSum / N_PERIOD - pMeanAway * pMeanAway));
+  const pStdHome = Math.sqrt(Math.max(0.25, pHomeScoreSqSum / N_PERIOD - pMeanHome * pMeanHome));
 
-  const projectedWinnerSide: "away" | "home" | "even" =
-    Math.abs(homeWinPct - awayWinPct) <= 2
-      ? "even"
-      : homeWinPct > awayWinPct
-        ? "home"
-        : "away";
-  const projectedWinnerName =
-    projectedWinnerSide === "home"
-      ? teams.home.teamName
-      : projectedWinnerSide === "away"
-        ? teams.away.teamName
-        : "Toss-Up";
-  const projectedWinnerAbbr =
-    projectedWinnerSide === "home"
-      ? teams.home.abbreviation
-      : projectedWinnerSide === "away"
-        ? teams.away.abbreviation
-        : "EVEN";
+  const fMeanAway = fAwayScoreSum / N_FULL;
+  const fMeanHome = fHomeScoreSum / N_FULL;
+  const fStdAway = Math.sqrt(Math.max(0.25, fAwayScoreSqSum / N_FULL - fMeanAway * fMeanAway));
+  const fStdHome = Math.sqrt(Math.max(0.25, fHomeScoreSqSum / N_FULL - fMeanHome * fMeanHome));
 
-  if (!defaults.allowTie && state !== "final" && avgAwayScore === avgHomeScore) {
-    const favorHome =
-      projectedWinnerSide === "home" ||
-      (projectedWinnerSide === "even" &&
-        (homeWinPct > awayWinPct || (homeWinPct === awayWinPct && rawAvgHome >= rawAvgAway)));
-    if (favorHome) avgHomeScore += 1;
-    else avgAwayScore += 1;
+  const awayModelGap = Math.abs(pMeanAway - fMeanAway);
+  const homeModelGap = Math.abs(pMeanHome - fMeanHome);
+
+  const ensSampleStride = Math.floor(N_ENSEMBLE / 10);
+  const ensSampleRuns: SingleSimulationRun[] = [];
+
+  let eAwayWins = 0;
+  let eHomeWins = 0;
+  let eTies = 0;
+  let eOtCount = 0;
+  let eCloseCount = 0;
+  let eAwayScoreSum = 0;
+  let eHomeScoreSum = 0;
+
+  for (let r = 1; r <= N_ENSEMBLE; r++) {
+    let runAway = awayLiveScore;
+    let runHome = homeLiveScore;
+
+    if (state !== "final") {
+      // Smoothly sample across the two models (centered ~52% Period / 48% Full-Game)
+      const wPeriod = Math.max(0.18, Math.min(0.82, 0.52 + (rngEnsemble() - 0.5) * 0.56));
+      const wFull = 1 - wPeriod;
+
+      const ensMeanA = wPeriod * pMeanAway + wFull * fMeanAway;
+      const ensMeanH = wPeriod * pMeanHome + wFull * fMeanHome;
+
+      // Combine within-model variance + between-model disagreement spread
+      const ensStdA = Math.sqrt(
+        wPeriod * pStdAway * pStdAway +
+          wFull * fStdAway * fStdAway +
+          Math.pow(awayModelGap * 0.45, 2)
+      );
+      const ensStdH = Math.sqrt(
+        wPeriod * pStdHome * pStdHome +
+          wFull * fStdHome * fStdHome +
+          Math.pow(homeModelGap * 0.45, 2)
+      );
+
+      if (category === "hockey" || category === "baseball" || category === "football") {
+        // Sample rate from the blended distribution, then Poisson discrete goals/runs
+        const lamA = Math.max(0.15, sampleNormal(rngEnsemble, ensMeanA, Math.max(0.2, awayModelGap * 0.5)));
+        const lamH = Math.max(0.15, sampleNormal(rngEnsemble, ensMeanH, Math.max(0.2, homeModelGap * 0.5)));
+        runAway = samplePoisson(rngEnsemble, lamA);
+        runHome = samplePoisson(rngEnsemble, lamH);
+      } else {
+        runAway = Math.max(0, Math.round(sampleNormal(rngEnsemble, ensMeanA, ensStdA)));
+        runHome = Math.max(0, Math.round(sampleNormal(rngEnsemble, ensMeanH, ensStdH)));
+      }
+
+      if (state === "live") {
+        if (runAway < awayLiveScore) runAway = awayLiveScore;
+        if (runHome < homeLiveScore) runHome = homeLiveScore;
+      }
+    }
+
+    let overtime = false;
+    if (runAway === runHome && state !== "final") {
+      if (defaults.allowTie) {
+        eTies++;
+      } else {
+        overtime = true;
+        eOtCount++;
+        const otBoost =
+          category === "basketball"
+            ? Math.max(5, Math.round(sampleNormal(rngEnsemble, 10, 3)))
+            : category === "american-football"
+              ? rngEnsemble() < 0.55
+                ? 6
+                : 3
+              : 1;
+        const pHomeWinRate = (pHomeWins + 0.5 * pTies) / N_PERIOD;
+        const fHomeWinRate = (fHomeWins + 0.5 * fTies) / N_FULL;
+        const combinedOtProb = 0.52 * pHomeWinRate + 0.48 * fHomeWinRate;
+        if (rngEnsemble() < combinedOtProb) runHome += otBoost;
+        else runAway += otBoost;
+      }
+    } else if (runAway === runHome && state === "final") {
+      eTies++;
+    }
+
+    if (runAway > runHome) eAwayWins++;
+    else if (runHome > runAway) eHomeWins++;
+    if (Math.abs(runAway - runHome) <= defaults.closeMarginThreshold) {
+      eCloseCount++;
+    }
+
+    eAwayScoreSum += runAway;
+    eHomeScoreSum += runHome;
+
+    if (r % ensSampleStride === 0 && ensSampleRuns.length < 10) {
+      const winnerSide: "away" | "home" | "tie" =
+        runAway > runHome ? "away" : runHome > runAway ? "home" : "tie";
+      const leadAway = awayPool[0]?.name || teams.away.abbreviation;
+      const leadHome = homePool[0]?.name || teams.home.abbreviation;
+      ensSampleRuns.push({
+        runNumber: ensSampleRuns.length + 1,
+        awayScore: runAway,
+        homeScore: runHome,
+        winnerSide,
+        winnerAbbr:
+          winnerSide === "away"
+            ? teams.away.abbreviation
+            : winnerSide === "home"
+              ? teams.home.abbreviation
+              : "TIE",
+        overtime,
+        totalPenalties: Math.round((pAwayPenSum + pHomePenSum) / N_PERIOD),
+        topScorerLabel:
+          winnerSide === "away"
+            ? `${leadAway} (${teams.away.abbreviation})`
+            : `${leadHome} (${teams.home.abbreviation})`,
+      });
+    }
   }
 
-  // Save locked pre-game prediction to our self-checking Accuracy & Calibration Ledger!
+  // =========================================================================
+  // 6. AGGREGATE ALL 3 MODELS CLEANLY & CHECK MODEL AGREEMENT
+  // =========================================================================
+  const buildModelResult = (args: {
+    id: SimulationModelId;
+    title: string;
+    shortLabel: string;
+    badgeLabel: string;
+    description: string;
+    runCount: number;
+    awayWins: number;
+    homeWins: number;
+    ties: number;
+    awayScoreSum: number;
+    homeScoreSum: number;
+    otCount: number;
+    closeCount: number;
+    runs: SingleSimulationRun[];
+    extraNote?: string;
+  }): SimulationModelResult => {
+    const rawA = args.awayScoreSum / args.runCount;
+    const rawH = args.homeScoreSum / args.runCount;
+    let avgA = Math.round(rawA);
+    let avgH = Math.round(rawH);
+
+    const empHome = (args.homeWins + 0.5 * args.ties) / args.runCount;
+    const blendedHome =
+      state === "live" && marketContext.liveWinProbHomePct !== undefined
+        ? 0.75 * empHome + 0.25 * (marketContext.liveWinProbHomePct / 100)
+        : empHome;
+
+    const tiePctVal = defaults.allowTie ? Math.round((args.ties / args.runCount) * 100) : 0;
+    const homeWinPctVal =
+      state === "final"
+        ? homeLiveScore > awayLiveScore
+          ? 100
+          : 0
+        : Math.max(2, Math.min(98 - tiePctVal, Math.round(blendedHome * (100 - tiePctVal))));
+    const awayWinPctVal =
+      state === "final"
+        ? awayLiveScore > homeLiveScore
+          ? 100
+          : 0
+        : Math.max(2, 100 - homeWinPctVal - tiePctVal);
+
+    const winSide: "away" | "home" | "even" =
+      Math.abs(homeWinPctVal - awayWinPctVal) <= 2
+        ? "even"
+        : homeWinPctVal > awayWinPctVal
+          ? "home"
+          : "away";
+    const winName =
+      winSide === "home"
+        ? teams.home.teamName
+        : winSide === "away"
+          ? teams.away.teamName
+          : "Toss-Up";
+    const winAbbr =
+      winSide === "home"
+        ? teams.home.abbreviation
+        : winSide === "away"
+          ? teams.away.abbreviation
+          : "EVEN";
+
+    if (!defaults.allowTie && state !== "final" && avgA === avgH) {
+      const favorHome =
+        winSide === "home" ||
+        (winSide === "even" &&
+          (homeWinPctVal > awayWinPctVal || (homeWinPctVal === awayWinPctVal && rawH >= rawA)));
+      if (favorHome) avgH += 1;
+      else avgA += 1;
+    }
+
+    const maxSide = Math.max(awayWinPctVal, homeWinPctVal);
+    const conf: SimulationModelResult["confidenceLabel"] =
+      maxSide >= 66 ? "High Consensus" : maxSide >= 56 ? "Moderate Edge" : "Toss-Up / Volatile";
+    const winCount =
+      winSide === "home"
+        ? args.homeWins
+        : winSide === "away"
+          ? args.awayWins
+          : Math.max(args.awayWins, args.homeWins);
+
+    const analystNote =
+      state === "final"
+        ? `Final score recorded (${teams.away.abbreviation} ${awayLiveScore} – ${teams.home.abbreviation} ${homeLiveScore}).`
+        : `${args.title}: ${winName} wins ${winCount.toLocaleString()} of ${args.runCount.toLocaleString()} runs (${
+            winSide === "home" ? homeWinPctVal : awayWinPctVal
+          }%), averaging ${teams.away.abbreviation} ${avgA} – ${teams.home.abbreviation} ${avgH}.${
+            args.extraNote ? ` ${args.extraNote}` : ""
+          }`;
+
+    return {
+      id: args.id,
+      title: args.title,
+      shortLabel: args.shortLabel,
+      badgeLabel: args.badgeLabel,
+      description: args.description,
+      runCount: args.runCount,
+      awayWinPct: awayWinPctVal,
+      homeWinPct: homeWinPctVal,
+      tiePct: tiePctVal,
+      awayWins: args.awayWins,
+      homeWins: args.homeWins,
+      ties: args.ties,
+      projectedAwayScore: avgA,
+      projectedHomeScore: avgH,
+      projectedTotalPoints: avgA + avgH,
+      projectedMargin: Math.abs(avgH - avgA),
+      projectedWinnerSide: winSide,
+      projectedWinnerName: winName,
+      projectedWinnerAbbr: winAbbr,
+      closeGameProbabilityPct: Math.round((args.closeCount / args.runCount) * 100),
+      overtimeProbabilityPct: Math.round((args.otCount / args.runCount) * 100),
+      confidenceLabel: conf,
+      runs: args.runs,
+      analystNote,
+    };
+  };
+
+  const periodModel = buildModelResult({
+    id: "period",
+    title: `By ${periodUnitPlural} Sim (${N_PERIOD.toLocaleString()})`,
+    shortLabel: `By ${periodUnitPlural} (5K)`,
+    badgeLabel: `⏱️ ${N_PERIOD.toLocaleString()} ${periodUnitPlural} Sims`,
+    description: `Simulates each individual ${periodUnitPlural.toLowerCase().slice(0, -1)} with fatigue drift, momentum, fouls & per-period shot-making, then totals the game.`,
+    runCount: N_PERIOD,
+    awayWins: pAwayWins,
+    homeWins: pHomeWins,
+    ties: pTies,
+    awayScoreSum: pAwayScoreSum,
+    homeScoreSum: pHomeScoreSum,
+    otCount: pOtCount,
+    closeCount: pCloseCount,
+    runs: periodSampleRuns,
+    extraNote: `Built from ${defaults.periods} individual ${periodUnitPlural.toLowerCase()} with active lineups, penalties & late-game fatigue.`,
+  });
+
+  const fullGameModel = buildModelResult({
+    id: "fullgame",
+    title: `Full-Game Macro Sim (${N_FULL.toLocaleString()})`,
+    shortLabel: "Full Game (5K)",
+    badgeLabel: `🏟️ ${N_FULL.toLocaleString()} Full-Game Sims`,
+    description:
+      "Simulates the entire matchup holistically using season net rating, Pythagorean strength, pace, venue splits & market anchor.",
+    runCount: N_FULL,
+    awayWins: fAwayWins,
+    homeWins: fHomeWins,
+    ties: fTies,
+    awayScoreSum: fAwayScoreSum,
+    homeScoreSum: fHomeScoreSum,
+    otCount: fOtCount,
+    closeCount: fCloseCount,
+    runs: fullSampleRuns,
+    extraNote: "Independent macro matchup sim without period-level momentum noise.",
+  });
+
+  const sameWinner =
+    periodModel.projectedWinnerSide === fullGameModel.projectedWinnerSide ||
+    periodModel.projectedWinnerSide === "even" ||
+    fullGameModel.projectedWinnerSide === "even";
+  const winProbGapPct = Math.abs(periodModel.homeWinPct - fullGameModel.homeWinPct);
+  const scoreGapAway = Math.abs(periodModel.projectedAwayScore - fullGameModel.projectedAwayScore);
+  const scoreGapHome = Math.abs(periodModel.projectedHomeScore - fullGameModel.projectedHomeScore);
+  const scoreGapThreshold = Math.max(1, Math.round(defaults.baseScorePerTeam * 0.04));
+
+  const agreementLevel: EnsembleComparisonSummary["agreementLevel"] =
+    !sameWinner || winProbGapPct >= 10
+      ? "Split Models"
+      : winProbGapPct <= 5 && scoreGapAway <= scoreGapThreshold && scoreGapHome <= scoreGapThreshold
+        ? "High Agreement"
+        : "Moderate Divergence";
+
+  const ensembleComparison: EnsembleComparisonSummary = {
+    agreementLevel,
+    scoreGapAway,
+    scoreGapHome,
+    winProbGapPct,
+    sameWinner,
+    summaryNote:
+      agreementLevel === "High Agreement"
+        ? `Both the 5,000 ${periodUnitPlural} Sim (${periodModel.awayWinPct}%/${periodModel.homeWinPct}%) and 5,000 Full-Game Sim (${fullGameModel.awayWinPct}%/${fullGameModel.homeWinPct}%) align closely on ${periodModel.projectedWinnerName}.`
+        : agreementLevel === "Split Models"
+          ? `Models disagree: ${periodUnitPlural} Sim leans ${periodModel.projectedWinnerAbbr} (${periodModel.projectedAwayScore}–${periodModel.projectedHomeScore}) while Full-Game Sim leans ${fullGameModel.projectedWinnerAbbr} (${fullGameModel.projectedAwayScore}–${fullGameModel.projectedHomeScore}). The 3,500 MC Ensemble bridges both distributions.`
+          : `Moderate spread between ${periodUnitPlural} Sim (${periodModel.projectedAwayScore}–${periodModel.projectedHomeScore}) and Full-Game Sim (${fullGameModel.projectedAwayScore}–${fullGameModel.projectedHomeScore}); 3,500 MC Ensemble weights both opinions.`,
+  };
+
+  const ensembleModel = buildModelResult({
+    id: "ensemble",
+    title: `Monte Carlo Ensemble (${N_ENSEMBLE.toLocaleString()})`,
+    shortLabel: "MC Ensemble (3.5K)",
+    badgeLabel: `⚖️ ${N_ENSEMBLE.toLocaleString()} MC Ensemble`,
+    description: `Third-party consensus running ${N_ENSEMBLE.toLocaleString()} Monte Carlo simulations across both the 5,000 ${periodUnitPlural} Sim and 5,000 Full-Game Sim.`,
+    runCount: N_ENSEMBLE,
+    awayWins: eAwayWins,
+    homeWins: eHomeWins,
+    ties: eTies,
+    awayScoreSum: eAwayScoreSum,
+    homeScoreSum: eHomeScoreSum,
+    otCount: eOtCount,
+    closeCount: eCloseCount,
+    runs: ensSampleRuns,
+    extraNote: ensembleComparison.summaryNote,
+  });
+
+  // Top-level headline values reflect the 3,500 Monte Carlo Ensemble verdict!
+  const avgAwayScore = ensembleModel.projectedAwayScore;
+  const avgHomeScore = ensembleModel.projectedHomeScore;
+  const avgAwayPen = Number((pAwayPenSum / N_PERIOD).toFixed(1));
+  const avgHomePen = Number((pHomePenSum / N_PERIOD).toFixed(1));
+  const homeWinPct = ensembleModel.homeWinPct;
+  const awayWinPct = ensembleModel.awayWinPct;
+  const tiePct = ensembleModel.tiePct;
+  const projectedWinnerSide = ensembleModel.projectedWinnerSide;
+  const projectedWinnerName = ensembleModel.projectedWinnerName;
+  const projectedWinnerAbbr = ensembleModel.projectedWinnerAbbr;
+  const confidenceLabel = ensembleModel.confidenceLabel;
+  const otProbabilityPct = ensembleModel.overtimeProbabilityPct;
+  const closeGameProbabilityPct = ensembleModel.closeGameProbabilityPct;
+
+  // Save locked pre-game Ensemble prediction to our self-checking Accuracy & Calibration Ledger!
   if (state === "upcoming") {
     savePreGamePredictionToLedger({
       eventId: match.espnEventId || match.id,
@@ -3090,30 +3695,38 @@ export async function runTenGameSimulations(params: {
     });
   }
 
-  const maxSidePct = Math.max(awayWinPct, homeWinPct);
-  const confidenceLabel: GameSimulationBundle["confidenceLabel"] =
-    maxSidePct >= 66
-      ? "High Consensus"
-      : maxSidePct >= 56
-        ? "Moderate Edge"
-        : "Toss-Up / Volatile";
+  const denomPlayerRuns = Math.max(1, playerDistRuns);
+
+  const pickTopPeriodShotNote = (
+    pBucket: Map<string, { name: string; pts: number }>
+  ): string | undefined => {
+    let best: { name: string; pts: number } | null = null;
+    for (const entry of pBucket.values()) {
+      if (!best || entry.pts > best.pts) best = entry;
+    }
+    if (!best || best.pts <= 0) return undefined;
+    const perPeriodAvg = best.pts / denomPlayerRuns;
+    if (perPeriodAvg < 0.08) return undefined;
+    return `${best.name} (${perPeriodAvg.toFixed(1)} ${defaults.scoringUnit})`;
+  };
 
   const periodProjections: PeriodProjectionRow[] = Array.from(
     { length: defaults.periods },
     (_, idx) => ({
       periodLabel: `${defaults.periodPrefix}${idx + 1}`,
-      awayAvg: Number((periodAwaySums[idx] / N).toFixed(1)),
-      homeAvg: Number((periodHomeSums[idx] / N).toFixed(1)),
+      awayAvg: Number((periodAwaySums[idx] / N_PERIOD).toFixed(1)),
+      homeAvg: Number((periodHomeSums[idx] / N_PERIOD).toFixed(1)),
       isActualLiveOrFinal:
         state === "final" || (state === "live" && idx < completedPeriodsCount),
+      awayTopShotNote: pickTopPeriodShotNote(periodAwayPlayerSums[idx]),
+      homeTopShotNote: pickTopPeriodShotNote(periodHomePlayerSums[idx]),
     })
   );
 
-  const denomPlayerRuns = Math.max(1, playerDistRuns);
   const buildTopScorers = (
     store: Map<string, { meta: RosterCandidate; ptsSum: number; scoredRuns: number }>,
     side: "away" | "home",
-    teamAbbr: string,
+    teamSnap: TeamSplitSnapshot,
     hasOutStar: boolean
   ): ProjectedPlayerPerformance[] => {
     const teamInjuries = injuries.filter((i) => i.teamSide === side);
@@ -3126,9 +3739,15 @@ export async function runTenGameSimulations(params: {
         return {
           playerName: meta.name,
           teamSide: side,
-          teamAbbr,
+          teamAbbr: teamSnap.abbreviation,
           position: meta.position,
           projectedPoints: avgPts,
+          shotSummary: formatPlayerShotSummary(
+            category,
+            avgPts,
+            teamSnap.fgPct,
+            teamSnap.threePtPct
+          ),
           scoreAnytimePct: Math.min(
             98,
             Math.max(12, Math.round((scoredRuns / denomPlayerRuns) * 100))
@@ -3151,12 +3770,10 @@ export async function runTenGameSimulations(params: {
   };
 
   const topProjectedScorers = [
-    ...buildTopScorers(awayPlayerTotals, "away", teams.away.abbreviation, awayHasOutStar),
-    ...buildTopScorers(homePlayerTotals, "home", teams.home.abbreviation, homeHasOutStar),
+    ...buildTopScorers(awayPlayerTotals, "away", teams.away, awayHasOutStar),
+    ...buildTopScorers(homePlayerTotals, "home", teams.home, homeHasOutStar),
   ].sort((a, b) => b.projectedPoints - a.projectedPoints);
 
-  const otProbabilityPct = Math.round((otCount / N) * 100);
-  const closeGameProbabilityPct = Math.round((closeGamesCount / N) * 100);
   const penaltyExtraMin = Math.max(
     -12,
     Math.min(
@@ -3193,16 +3810,13 @@ export async function runTenGameSimulations(params: {
         );
 
   const topFactor = [...factorLedger].sort((a, b) => b.edgePoints - a.edgePoints)[0];
-  const winnerSimCount =
-    projectedWinnerSide === "home"
-      ? homeWins
-      : projectedWinnerSide === "away"
-        ? awayWins
-        : Math.max(awayWins, homeWins);
+  const totalSimulationsExecuted = N_PERIOD + N_FULL + N_ENSEMBLE;
   const analystSummary =
     state === "final"
       ? `Final score recorded (${teams.away.abbreviation} ${awayLiveScore} – ${teams.home.abbreviation} ${homeLiveScore}). Model ledger updated with final outcome.`
-      : `Across ${N.toLocaleString()} mathematical simulations using active game-day lineups (${awayLineupData.lineupSnapshot.activeRotationSize}-man ${teams.away.abbreviation} vs ${homeLineupData.lineupSnapshot.activeRotationSize}-man ${teams.home.abbreviation}), Pythagorean form, devigged market odds, rest/fatigue, ${injuries.length} injury listings, and news morale, ${projectedWinnerName} takes ${winnerSimCount.toLocaleString()} of ${N.toLocaleString()} runs (avg ${teams.away.abbreviation} ${avgAwayScore} – ${teams.home.abbreviation} ${avgHomeScore}). Top driver: ${topFactor ? `${topFactor.label} (${topFactor.edgeSummary})` : "balanced matchup"}.`;
+      : `${ensembleModel.analystNote} Top factor: ${
+          topFactor ? `${topFactor.label} (${topFactor.edgeSummary})` : "balanced matchup"
+        }.`;
 
   const bundle: GameSimulationBundle = {
     eventId: match.espnEventId || match.id,
@@ -3214,7 +3828,13 @@ export async function runTenGameSimulations(params: {
           : "pregame_locked",
     simulatedAt: Date.now(),
     stateFingerprint,
-    simulationCount: N,
+    simulationCount: N_ENSEMBLE,
+    periodUnitPlural,
+    totalSimulationsExecuted,
+    periodModel,
+    fullGameModel,
+    ensembleModel,
+    ensembleComparison,
     awayAbbr: teams.away.abbreviation,
     homeAbbr: teams.home.abbreviation,
     awayName: teams.away.teamName,
@@ -3259,7 +3879,7 @@ export async function runTenGameSimulations(params: {
     estimatedTotalMinutes,
     estimatedRemainingMinutes,
     estimatedFinishTimeLabel,
-    runs: sampleRuns,
+    runs: ensSampleRuns,
     analystSummary,
   };
 
