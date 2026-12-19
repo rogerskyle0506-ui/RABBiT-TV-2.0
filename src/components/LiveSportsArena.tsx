@@ -886,7 +886,7 @@ export function LiveSportsArena({
               />
               <span className="lsa-img-btn-scrim" aria-hidden="true" />
               <span className="relative z-10 whitespace-nowrap">
-                🎲 Predictions (5,500 Sims)
+                🎲 Predictions (3-Model)
               </span>
             </button>
 
@@ -1053,7 +1053,7 @@ export function LiveSportsArena({
               {mode === "games"
                 ? `${activeSportMeta.icon} ${activeSportMeta.label} — Today's Slate`
                 : mode === "predictions"
-                  ? `🎲 ${activeSportMeta.label} — 5,500-Sim Game Predictions`
+                  ? `🎲 ${activeSportMeta.label} — 3-Model Ensemble Predictions`
                   : `📡 24/7 Sports Channels (${filteredPublicChannels.length})`}
             </h3>
           </div>
@@ -1108,7 +1108,7 @@ export function LiveSportsArena({
           )}
         </div>
 
-        {/* MODE P: STANDALONE 5,500-SIM GAME PREDICTIONS HUB */}
+        {/* MODE P: STANDALONE 3-MODEL ENSEMBLE PREDICTIONS HUB */}
         {mode === "predictions" ? (
           <div className="relative z-10">
             <SportsPredictionsHub
@@ -1379,7 +1379,7 @@ export function LiveSportsArena({
                         className={`lsa-pill rounded-xl px-3 ${
                           largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
                         } font-black cursor-pointer shrink-0`}
-                        title="Open 5,500-Sim Win Probability & Score Prediction"
+                        title="Open 3-Model Ensemble Win Probability & Score Prediction"
                       >
                         🎲 Predict
                       </button>
@@ -1956,7 +1956,7 @@ export function LiveSportsArena({
                         >
                           <div className="min-w-0 text-left">
                             <p className="text-xs font-black" style={{ color: "var(--rtv-text-accent)" }}>
-                              🎲 5,500-Sim Matchup Prediction Ready
+                              🎲 3-Model Prediction Ready (13,500 Sims)
                             </p>
                             <p className="text-[11px]" style={{ color: "var(--rtv-text-muted)" }}>
                               View win odds, period projections, active lineups &amp; injury impact in the Predictions tab.
@@ -1975,7 +1975,7 @@ export function LiveSportsArena({
                   </div>
                 )}
 
-                {/* TAB 2: DEDICATED 5,500-SIMULATION PREDICTIONS & WIN PROBABILITY */}
+                {/* TAB 2: DEDICATED 3-MODEL ENSEMBLE PREDICTIONS & WIN PROBABILITY */}
                 {centerTab === "predict" && (
                   <div className="flex-1 min-h-0 overflow-y-auto pr-1">
                     <SportsSimulationPanel
