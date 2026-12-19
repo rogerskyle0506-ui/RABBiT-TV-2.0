@@ -322,7 +322,7 @@ interface StoredPreGamePrediction {
   brier?: number;
 }
 
-const SIM_CACHE_PREFIX = "rabtv_sim5500_v4_";
+const SIM_CACHE_PREFIX = "rabtv_sim5500_v5_";
 const ROSTER_CACHE_PREFIX = "rabtv_sim_roster_v2_";
 const DEPTH_CACHE_PREFIX = "rabtv_sim_depth_v1_";
 const NEWS_CACHE_PREFIX = "rabtv_sim_news_v2_";
@@ -735,6 +735,30 @@ function getSportDefaults(category: LiveSportCategoryId): {
         allowTie: false,
       };
   }
+}
+
+function getPeriodScoringWeights(category: LiveSportCategoryId, periods: number): number[] {
+  if (category === "basketball" && periods === 4) {
+    // NBA: Q1/Q3 opening & halftime bursts slightly outscore tighter Q2/Q4 half-court stretches
+    return [0.258, 0.246, 0.254, 0.242];
+  }
+  if (category === "hockey" && periods === 3) {
+    // NHL: P2 long-change & P3 late push/empty-netters outscore P1
+    return [0.305, 0.340, 0.355];
+  }
+  if (category === "american-football" && periods === 4) {
+    // NFL: Q2 & Q4 two-minute drills produce the highest scoring shares
+    return [0.215, 0.285, 0.230, 0.270];
+  }
+  if (category === "baseball" && periods === 9) {
+    // MLB: 1st inning top-of-order peak, slight taper by 9th
+    return [0.135, 0.105, 0.115, 0.115, 0.112, 0.110, 0.108, 0.105, 0.095];
+  }
+  if (category === "football" && periods === 2) {
+    // Soccer: 2nd half scores noticeably more due to fatigue & open play
+    return [0.455, 0.545];
+  }
+  return Array.from({ length: Math.max(1, periods) }, () => 1 / Math.max(1, periods));
 }
 
 function parseWinPctFromRecord(rec?: string): number {
@@ -2148,9 +2172,13 @@ export async function runTenGameSimulations(params: {
     specialEfficiencyEdge = Math.max(-0.55, Math.min(0.55, (homePpEdge - awayPpEdge) + shotEdge));
   }
 
-  const efficiencyEdge = baseHomeOff - baseAwayOff + specialEfficiencyEdge;
+  // Full Net Rating Differential (PF-PA gap) + Four Factors / Special Teams
+  const rawNetRatingDiff =
+    (teams.home.ppg - teams.home.pointsAgainst) -
+    (teams.away.ppg - teams.away.pointsAgainst);
+  const efficiencyEdge = rawNetRatingDiff * 0.72 + specialEfficiencyEdge;
   const venueHomeEdge =
-    defaults.homeEdgePoints * (marketContext.isHighAltitude ? 1.32 : 1.0);
+    defaults.homeEdgePoints * (marketContext.isHighAltitude ? 1.25 : 1.0);
 
   // Starting Goalie (NHL) / Starting Pitcher (MLB) Edge
   const homeStarterDelta = marketContext.homeProbableStarter?.impactDelta || 0;
@@ -2173,9 +2201,9 @@ export async function runTenGameSimulations(params: {
       ? Math.max(-1, Math.min(1, -awayForm.h2hAvgMargin / Math.max(1, defaults.baseScorePerTeam * 0.12)))
       : 0;
   const formAndH2hEdgePts =
-    (formDelta * 0.18 + h2hNudge * 0.014) * defaults.baseScorePerTeam;
+    (formDelta * 0.16 + h2hNudge * 0.014) * defaults.baseScorePerTeam;
 
-  // Realistic Injury Impact
+  // Realistic Injury Impact (applied to margin so replacement players don't falsely crush the game total!)
   const awayInjSev = injuries
     .filter((i) => i.teamSide === "away")
     .reduce((s, i) => s + i.impactWeight, 0);
@@ -2190,46 +2218,42 @@ export async function runTenGameSimulations(params: {
   const moraleEdgePts =
     (homeMorale.moraleScore - awayMorale.moraleScore) * 0.0035 * defaults.baseScorePerTeam;
 
-  // Combine into expected full-game scores
+  // Combine into expected total scoring pace & pure model margin (BEFORE optional market anchor)
   const weatherMult = marketContext.weather?.scoringMultiplier ?? 1.0;
-
-  let expectedAwayFull =
-    (baseAwayOff * (1 - awayInjPct) * (1 + awayMorale.moraleScore * 0.003) -
-      (venueHomeEdge + restEdgePts + formAndH2hEdgePts + specialEfficiencyEdge) * 0.45 -
-      homeStarterDelta) *
-    weatherMult;
-
-  let expectedHomeFull =
-    (baseHomeOff * (1 - homeInjPct) * (1 + homeMorale.moraleScore * 0.003) +
-      (venueHomeEdge + restEdgePts + formAndH2hEdgePts + specialEfficiencyEdge) * 0.55 -
-      awayStarterDelta) *
-    weatherMult;
-
-  // Market Over/Under Total Calibration (50% blend with official O/U)
+  let expectedTotal = (baseAwayOff + baseHomeOff) * weatherMult;
   if (
     marketContext.overUnder &&
     marketContext.overUnder >= defaults.minScorePerTeam * 1.4 &&
     marketContext.overUnder <= defaults.maxScorePerTeam * 2.2
   ) {
-    const curTotal = Math.max(1, expectedAwayFull + expectedHomeFull);
-    const calibratedTotal = 0.50 * curTotal + 0.50 * marketContext.overUnder;
-    const scale = calibratedTotal / curTotal;
-    expectedAwayFull *= scale;
-    expectedHomeFull *= scale;
+    expectedTotal = 0.55 * expectedTotal + 0.45 * marketContext.overUnder;
   }
 
-  // Market Spread Margin Anchor (40% blend with Vegas Spread if available!)
+  const pureModelHomeMargin =
+    (efficiencyEdge +
+      venueHomeEdge +
+      probableStarterEdgePts +
+      restEdgePts +
+      formAndH2hEdgePts +
+      injuryEdgePts +
+      moraleEdgePts) *
+    accuracyLedger.calibrationDamping;
+
+  // Single, honest 22% Market Spread anchor applied ONCE before the 5,500 simulations
+  // (NEVER double-counted post-simulation, so real team stats & 5,500 sims always govern!)
+  let marketSpreadContributionPts = 0;
+  let finalExpectedHomeMargin = pureModelHomeMargin;
   if (
     marketContext.homeSpreadNum !== undefined &&
     Math.abs(marketContext.homeSpreadNum) <= defaults.baseScorePerTeam * 0.35
   ) {
     const marketHomeMargin = -marketContext.homeSpreadNum; // -2.5 spread -> home expected +2.5
-    const modelHomeMargin = expectedHomeFull - expectedAwayFull;
-    const blendedMargin = 0.60 * modelHomeMargin + 0.40 * marketHomeMargin;
-    const avgPair = (expectedHomeFull + expectedAwayFull) / 2;
-    expectedHomeFull = avgPair + blendedMargin / 2;
-    expectedAwayFull = avgPair - blendedMargin / 2;
+    finalExpectedHomeMargin = 0.78 * pureModelHomeMargin + 0.22 * marketHomeMargin;
+    marketSpreadContributionPts = finalExpectedHomeMargin - pureModelHomeMargin;
   }
+
+  let expectedHomeFull = expectedTotal / 2 + finalExpectedHomeMargin / 2;
+  let expectedAwayFull = expectedTotal / 2 - finalExpectedHomeMargin / 2;
 
   expectedAwayFull = Math.max(
     defaults.minScorePerTeam * 0.88,
@@ -2320,7 +2344,7 @@ export async function runTenGameSimulations(params: {
             marketContext.homeMoneyLine
               ? `ML ${marketContext.homeMoneyLine > 0 ? `+${marketContext.homeMoneyLine}` : marketContext.homeMoneyLine} (${marketContext.deviggedHomeProbPct ?? 50}%)`
               : marketContext.spreadLabel || "Even",
-            marketContext.homeSpreadNum !== undefined ? -marketContext.homeSpreadNum : 0
+            marketSpreadContributionPts
           ),
         ]
       : []),
@@ -2686,6 +2710,7 @@ export async function runTenGameSimulations(params: {
   const sampleStride = Math.floor(N / 10);
   const sampleRuns: SingleSimulationRun[] = [];
 
+  const periodWeights = getPeriodScoringWeights(category, defaults.periods);
   const periodAwaySums = Array.from({ length: defaults.periods }, () => 0);
   const periodHomeSums = Array.from({ length: defaults.periods }, () => 0);
 
@@ -2845,15 +2870,17 @@ export async function runTenGameSimulations(params: {
       ) {
         const curA = actualAwayPeriods[p] ?? 0;
         const curH = actualHomePeriods[p] ?? 0;
-        const addA = simulateOnePeriod((expectedAwayFull * runAwayMult) / defaults.periods, 0.5);
-        const addH = simulateOnePeriod((expectedHomeFull * runHomeMult) / defaults.periods, 0.5);
+        const pWeight = periodWeights[p] ?? (1 / defaults.periods);
+        const addA = simulateOnePeriod(expectedAwayFull * runAwayMult * pWeight, 0.5);
+        const addH = simulateOnePeriod(expectedHomeFull * runHomeMult * pWeight, 0.5);
         runAway += curA + addA;
         runHome += curH + addH;
         periodAwaySums[p] += curA + addA;
         periodHomeSums[p] += curH + addH;
       } else {
-        const simA = simulateOnePeriod((expectedAwayFull * runAwayMult) / defaults.periods, 1);
-        const simH = simulateOnePeriod((expectedHomeFull * runHomeMult) / defaults.periods, 1);
+        const pWeight = periodWeights[p] ?? (1 / defaults.periods);
+        const simA = simulateOnePeriod(expectedAwayFull * runAwayMult * pWeight, 1);
+        const simH = simulateOnePeriod(expectedHomeFull * runHomeMult * pWeight, 1);
         runAway += simA;
         runHome += simH;
         periodAwaySums[p] += simA;
@@ -2997,23 +3024,15 @@ export async function runTenGameSimulations(params: {
   const avgAwayPen = Number((totalAwayPenSum / N).toFixed(1));
   const avgHomePen = Number((totalHomePenSum / N).toFixed(1));
 
-  // Empirical 5,500-run win probability
+  // Empirical 5,500-run win probability — DIRECTLY matches the 5,500 simulations & projected score!
+  // (Market anchor & calibration damping were already applied once before running the 5,500 sims.)
   const empiricalHomeProb = (homeWins + 0.5 * ties) / N;
   let blendedHome = empiricalHomeProb;
 
   if (state === "live" && marketContext.liveWinProbHomePct !== undefined) {
-    blendedHome = 0.55 * empiricalHomeProb + 0.45 * (marketContext.liveWinProbHomePct / 100);
-  } else if (state === "upcoming") {
-    if (marketContext.deviggedHomeProbPct !== undefined) {
-      // Blend 58% 5,500-sim engine + 42% devigged Vegas moneyline!
-      blendedHome = 0.58 * empiricalHomeProb + 0.42 * (marketContext.deviggedHomeProbPct / 100);
-    } else if (marketContext.espnPredictorHomePct !== undefined) {
-      blendedHome = 0.72 * empiricalHomeProb + 0.28 * (marketContext.espnPredictorHomePct / 100);
-    }
+    // During live play, lightly blend real-time ESPN clock/possession win probability (25%)
+    blendedHome = 0.75 * empiricalHomeProb + 0.25 * (marketContext.liveWinProbHomePct / 100);
   }
-
-  // Apply automatic self-calibration damping from our accuracy ledger
-  blendedHome = 0.5 + (blendedHome - 0.5) * accuracyLedger.calibrationDamping;
 
   const tiePct = defaults.allowTie ? Math.round((ties / N) * 100) : 0;
   const homeWinPct =
@@ -3174,7 +3193,12 @@ export async function runTenGameSimulations(params: {
         );
 
   const topFactor = [...factorLedger].sort((a, b) => b.edgePoints - a.edgePoints)[0];
-  const winnerSimCount = Math.max(awayWins, homeWins);
+  const winnerSimCount =
+    projectedWinnerSide === "home"
+      ? homeWins
+      : projectedWinnerSide === "away"
+        ? awayWins
+        : Math.max(awayWins, homeWins);
   const analystSummary =
     state === "final"
       ? `Final score recorded (${teams.away.abbreviation} ${awayLiveScore} – ${teams.home.abbreviation} ${homeLiveScore}). Model ledger updated with final outcome.`
