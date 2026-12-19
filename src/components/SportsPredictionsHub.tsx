@@ -131,7 +131,7 @@ export const SportsPredictionsHub = memo(function SportsPredictionsHub({
 
     void pullDetail(false);
 
-    // Live games auto-refresh every 25s (45s on low-RAM sticks) so 10-sim probabilities update live!
+    // Live games auto-refresh every 25s (45s on low-RAM sticks) so 5,500-sim probabilities update live!
     const isLowRam = getHardwareLimits().effectiveMode === "low";
     const intervalMs = selectedMatch.isLive ? (isLowRam ? 45_000 : 25_000) : 0;
     const timer =
@@ -177,7 +177,7 @@ export const SportsPredictionsHub = memo(function SportsPredictionsHub({
 
   return (
     <section
-      aria-label="Game Predictions and 10-Simulation Hub"
+      aria-label="Game Predictions and 5,500-Simulation Hub"
       data-theme={appTheme}
       className="rabtv-sim-root w-full space-y-4 text-left"
     >
@@ -190,10 +190,10 @@ export const SportsPredictionsHub = memo(function SportsPredictionsHub({
             🎲 RABBiT TV Game Predictions
           </span>
           <h2 className="text-lg sm:text-2xl font-black text-white leading-tight">
-            10-Simulation Matchup Predictor
+            5,500-Simulation Matchup Predictor
           </h2>
           <p className="text-xs sm:text-sm text-zinc-300 leading-snug">
-            Tap any game below to see 10 simulated outcomes, projected score, top scorers, injury risk &amp; finish time — no tracking required.
+            Tap any game below to see 5,500 simulated outcomes, projected score, top scorers, injury risk &amp; finish time — no tracking required.
           </p>
         </div>
 
@@ -314,7 +314,7 @@ export const SportsPredictionsHub = memo(function SportsPredictionsHub({
 
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10 text-[10.5px] font-bold">
                   <span className={isSel ? accentText : "text-zinc-400"}>
-                    {isSel ? "✓ Viewing 10-Sim Prediction" : "Tap for 10-Sim Prediction →"}
+                    {isSel ? "✓ Viewing 5,500-Sim Prediction" : "Tap for 5,500-Sim Prediction →"}
                   </span>
                 </div>
               </button>
@@ -323,7 +323,7 @@ export const SportsPredictionsHub = memo(function SportsPredictionsHub({
         </div>
       )}
 
-      {/* SELECTED GAME: LIVE SCOREBOARD TRUTH ABOVE + 10-SIMULATION PANEL STRICTLY BELOW */}
+      {/* SELECTED GAME: LIVE SCOREBOARD TRUTH ABOVE + 5,500-SIMULATION PANEL STRICTLY BELOW */}
       {selectedMatch && (
         <div ref={simSectionRef} className="rabtv-sim-card p-4 sm:p-5 space-y-4">
           {/* Verified Live / Pre-Game Match Header (Strictly Above Simulation) */}
@@ -376,7 +376,7 @@ export const SportsPredictionsHub = memo(function SportsPredictionsHub({
             )}
           </div>
 
-          {/* Strictly Separated 10-Simulation Projection & Probability Panel */}
+          {/* Strictly Separated 5,500-Simulation Projection & Probability Panel */}
           <SportsSimulationPanel
             match={selectedMatch}
             liveDetail={liveDetail}
