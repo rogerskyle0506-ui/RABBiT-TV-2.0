@@ -42,7 +42,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
     const isManualRerun = manualNonce > 0;
     setLoading(true);
     if (isManualRerun) {
-      setRerunToast("🎲 Running 3,500 fresh game simulations…");
+      setRerunToast("🎲 Running 5,500 fresh game simulations…");
     }
 
     const minSpinDelay = isManualRerun
@@ -65,7 +65,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
         if (isManualRerun) {
           const ts = formatAppTime(Date.now(), getClockFormat());
           setRerunToast(
-            `✓ Fresh 3,500-Sim Batch #${manualNonce + 1} complete at ${ts} (${res.awayAbbr} ${res.projectedAwayScore} – ${res.homeAbbr} ${res.projectedHomeScore})`
+            `✓ Fresh 5,500-Sim Batch #${manualNonce + 1} complete at ${ts} (${res.awayAbbr} ${res.projectedAwayScore} – ${res.homeAbbr} ${res.projectedHomeScore})`
           );
         }
       })
@@ -118,7 +118,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
 
   return (
     <section
-      aria-label="10-Simulation Win Probability and Game Projection"
+      aria-label="5,500-Simulation Win Probability and Game Projection"
       data-theme={appTheme}
       className={`rabtv-sim-root mt-6 pt-5 border-t-2 border-dashed ${borderTone} space-y-4 text-left`}
     >
@@ -129,7 +129,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             <span
               className={`text-[11px] font-black uppercase tracking-wider ${accentText}`}
             >
-              🎲 3,500-Sim Projection &amp; Probability
+              🎲 5,500-Sim Projection &amp; Probability
             </span>
             {bundle && (
               <span
@@ -150,7 +150,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             )}
           </div>
           <p className="text-[11px] text-zinc-400 leading-snug">
-            Separated from live scoreboard truth above — averaged across 3,500 Monte Carlo simulations (updates automatically on scores &amp; major plays).
+            Separated from live scoreboard truth above — averaged across 5,500 Monte Carlo simulations (updates automatically on scores &amp; major plays).
           </p>
         </div>
 
@@ -161,7 +161,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
           className="self-start sm:self-center shrink-0 rounded-xl border border-white/25 bg-white/12 hover:bg-white/22 px-3.5 py-2 text-xs font-black text-white cursor-pointer disabled:opacity-60 transition inline-flex items-center gap-1.5"
         >
           <span className={loading ? "inline-block animate-spin" : ""}>↻</span>
-          <span>{loading ? "Simulating 3,500x…" : "Re-Run 3,500 Sims"}</span>
+          <span>{loading ? "Simulating 5,500x…" : "Re-Run 5,500 Sims"}</span>
         </button>
       </div>
 
@@ -182,7 +182,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
       {loading && !bundle ? (
         <div className="rabtv-sim-card p-6 text-center space-y-2 animate-pulse">
           <p className={`text-xs font-black uppercase tracking-wider ${accentText}`}>
-            Running 3,500 Mathematical Game Simulations…
+            Running 5,500 Mathematical Game Simulations…
           </p>
           <p className="text-xs text-zinc-400 leading-relaxed">
             Checking season efficiency, home/away splits, rest days, rosters, injury reports &amp; team news morale
@@ -209,7 +209,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
 
                 <div className="min-w-0 text-center space-y-0.5">
                   <span className="block text-[10px] font-black uppercase tracking-wider text-zinc-400">
-                    3,500-Sim Avg
+                    5,500-Sim Avg
                   </span>
                   <span className="block text-lg sm:text-2xl font-black text-white tabular-nums leading-tight">
                     {bundle.projectedAwayScore} – {bundle.projectedHomeScore}
@@ -712,7 +712,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             <div className="rabtv-sim-card p-4 space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
-                  🎲 10 Sample Runs (Out of 3,500 Simulated)
+                  🎲 10 Sample Runs (Out of 5,500 Simulated)
                 </h4>
                 <span className="text-[11px] text-zinc-400">
                   Averaged into {bundle.awayAbbr} {bundle.projectedAwayScore} –{" "}
