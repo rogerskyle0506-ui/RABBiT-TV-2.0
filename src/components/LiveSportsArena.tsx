@@ -1949,12 +1949,27 @@ export function LiveSportsArena({
                           )}
                         </div>
 
-                        {/* Strictly Separated 5,500-Sim Projection & Win Probability Below Live Stats */}
-                        <SportsSimulationPanel
-                          match={activeMatch}
-                          liveDetail={statsDetail}
-                          appTheme={appTheme}
-                        />
+                        {/* Clean 1-Tap Handoff to the Dedicated Predictions Tab (Zero Duplicate Panel in Box Score) */}
+                        <div
+                          className="lsa-tray p-3.5 flex flex-wrap items-center justify-between gap-2"
+                          style={{ borderColor: "var(--rtv-border-accent)" }}
+                        >
+                          <div className="min-w-0 text-left">
+                            <p className="text-xs font-black" style={{ color: "var(--rtv-text-accent)" }}>
+                              🎲 5,500-Sim Matchup Prediction Ready
+                            </p>
+                            <p className="text-[11px]" style={{ color: "var(--rtv-text-muted)" }}>
+                              View win odds, period projections, active lineups &amp; injury impact in the Predictions tab.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setCenterTab("predict")}
+                            className="lsa-pill lsa-pill--active rounded-xl px-3.5 py-2 text-xs font-black cursor-pointer shrink-0"
+                          >
+                            🎲 Open Predictions →
+                          </button>
+                        </div>
                       </>
                     )}
                   </div>
