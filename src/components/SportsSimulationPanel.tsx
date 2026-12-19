@@ -8,6 +8,8 @@ import type {
 import {
   runTenGameSimulations,
   type GameSimulationBundle,
+  type SimulationModelId,
+  type SimulationModelResult,
 } from "@/lib/sports-simulator";
 
 export interface SportsSimulationPanelProps {
@@ -25,6 +27,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
 }: SportsSimulationPanelProps) {
   const [bundle, setBundle] = useState<GameSimulationBundle | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [activeModel, setActiveModel] = useState<SimulationModelId>("ensemble");
   const [activeSubTab, setActiveSubTab] = useState<SimSubTab>("breakdown");
   const [manualNonce, setManualNonce] = useState<number>(0);
   const [rerunToast, setRerunToast] = useState<string | null>(null);
@@ -42,7 +45,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
     const isManualRerun = manualNonce > 0;
     setLoading(true);
     if (isManualRerun) {
-      setRerunToast("🎲 Running 5,500 fresh game simulations…");
+      setRerunToast("🎲 Running 5,000 Period + 5,000 Full Game + 3,500 MC Ensemble…");
     }
 
     const minSpinDelay = isManualRerun
@@ -65,7 +68,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
         if (isManualRerun) {
           const ts = formatAppTime(Date.now(), getClockFormat());
           setRerunToast(
-            `✓ Fresh 5,500-Sim Batch #${manualNonce + 1} complete at ${ts} (${res.awayAbbr} ${res.projectedAwayScore} – ${res.homeAbbr} ${res.projectedHomeScore})`
+            `✓ 13,500-Sim Ensemble Batch #${manualNonce + 1} complete at ${ts} (${res.awayAbbr} ${res.projectedAwayScore} – ${res.homeAbbr} ${res.projectedHomeScore})`
           );
         }
       })
@@ -116,20 +119,57 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
               ? "border-sky-500/35"
               : "border-violet-500/35";
 
+  // Safe fallback if reading a legacy pre-v6 cached object
+  const activeView: SimulationModelResult | null = bundle
+    ? activeModel === "period" && bundle.periodModel
+      ? bundle.periodModel
+      : activeModel === "fullgame" && bundle.fullGameModel
+        ? bundle.fullGameModel
+        : bundle.ensembleModel || {
+            id: "ensemble",
+            title: "Monte Carlo Ensemble (3,500)",
+            shortLabel: "MC Ensemble (3.5K)",
+            badgeLabel: "⚖️ 3,500 MC Ensemble",
+            description: "Combined consensus simulation across period & full-game models.",
+            runCount: bundle.simulationCount || 3500,
+            awayWinPct: bundle.awayWinPct,
+            homeWinPct: bundle.homeWinPct,
+            tiePct: bundle.tiePct,
+            awayWins: 0,
+            homeWins: 0,
+            ties: 0,
+            projectedAwayScore: bundle.projectedAwayScore,
+            projectedHomeScore: bundle.projectedHomeScore,
+            projectedTotalPoints: bundle.projectedTotalPoints,
+            projectedMargin: bundle.projectedMargin,
+            projectedWinnerSide: bundle.projectedWinnerSide,
+            projectedWinnerName: bundle.projectedWinnerName,
+            projectedWinnerAbbr: bundle.projectedWinnerAbbr,
+            closeGameProbabilityPct: bundle.closeGameProbabilityPct,
+            overtimeProbabilityPct: bundle.overtimeProbabilityPct,
+            confidenceLabel: bundle.confidenceLabel,
+            runs: bundle.runs,
+            analystNote: bundle.analystSummary,
+          }
+    : null;
+
+  const periodUnitPlural = bundle?.periodUnitPlural || "Periods";
+  const agreement = bundle?.ensembleComparison;
+
   return (
     <section
-      aria-label="5,500-Simulation Win Probability and Game Projection"
+      aria-label="3-Model Sports Simulation and Monte Carlo Ensemble Projection"
       data-theme={appTheme}
-      className={`rabtv-sim-root mt-6 pt-5 border-t-2 border-dashed ${borderTone} space-y-4 text-left`}
+      className={`rabtv-sim-root mt-4 pt-4 border-t-2 border-dashed ${borderTone} space-y-4 text-left`}
     >
-      {/* STRICT SEPARATION BANNER: Live Truth Above vs. Simulation Model Below */}
+      {/* HEADER BANNER: 5,000 Period + 5,000 Full Game -> 3,500 Monte Carlo Ensemble */}
       <div className="rabtv-sim-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center flex-wrap gap-2">
             <span
               className={`text-[11px] font-black uppercase tracking-wider ${accentText}`}
             >
-              🎲 5,500-Sim Projection &amp; Probability
+              🎲 3-Model Sim Engine (13,500 Runs)
             </span>
             {bundle && (
               <span
@@ -150,7 +190,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             )}
           </div>
           <p className="text-[11px] text-zinc-400 leading-snug">
-            Separated from live scoreboard truth above — averaged across 5,500 Monte Carlo simulations (updates automatically on scores &amp; major plays).
+            5,000 {periodUnitPlural} Sims + 5,000 Full-Game Sims → 3,500 Monte Carlo Ensemble Sims combining both. Pick any simulation below.
           </p>
         </div>
 
@@ -161,7 +201,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
           className="self-start sm:self-center shrink-0 rounded-xl border border-white/25 bg-white/12 hover:bg-white/22 px-3.5 py-2 text-xs font-black text-white cursor-pointer disabled:opacity-60 transition inline-flex items-center gap-1.5"
         >
           <span className={loading ? "inline-block animate-spin" : ""}>↻</span>
-          <span>{loading ? "Simulating 5,500x…" : "Re-Run 5,500 Sims"}</span>
+          <span>{loading ? "Simulating 13.5K…" : "Re-Run All 3 Sims"}</span>
         </button>
       </div>
 
@@ -182,17 +222,135 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
       {loading && !bundle ? (
         <div className="rabtv-sim-card p-6 text-center space-y-2 animate-pulse">
           <p className={`text-xs font-black uppercase tracking-wider ${accentText}`}>
-            Running 5,500 Mathematical Game Simulations…
+            Running 5,000 {periodUnitPlural} + 5,000 Full-Game + 3,500 MC Ensemble…
           </p>
           <p className="text-xs text-zinc-400 leading-relaxed">
-            Checking season efficiency, home/away splits, rest days, rosters, injury reports &amp; team news morale
+            Checking season efficiency, home/away splits, rest days, active lineups, injury reports &amp; team news morale
           </p>
         </div>
-      ) : bundle ? (
+      ) : bundle && activeView ? (
         <div className="space-y-4">
-          {/* 1. ALWAYS-VISIBLE HERO CONSENSUS CARD (Spacious, Uncrowded on 360px Phones!) */}
+          {/* 3-SECTION MODEL SELECTOR + SIDE-BY-SIDE COMPARISON STRIP */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap px-0.5">
+              <span className="text-[10.5px] font-black uppercase tracking-wider text-zinc-300">
+                Select Which Simulation To View
+              </span>
+              {agreement && (
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase border whitespace-nowrap ${
+                    agreement.agreementLevel === "High Agreement"
+                      ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
+                      : agreement.agreementLevel === "Split Models"
+                        ? "bg-amber-500/25 border-amber-400/60 text-amber-200"
+                        : "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
+                  }`}
+                >
+                  {agreement.agreementLevel === "High Agreement"
+                    ? "✓ Models Agree"
+                    : agreement.agreementLevel === "Split Models"
+                      ? "⚠ Split Models"
+                      : "⚡ Moderate Spread"}
+                </span>
+              )}
+            </div>
+
+            <div
+              className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+              role="tablist"
+              aria-label="Choose Simulation Model"
+            >
+              {(
+                [
+                  bundle.ensembleModel,
+                  bundle.periodModel,
+                  bundle.fullGameModel,
+                ].filter(Boolean) as SimulationModelResult[]
+              ).map((m) => {
+                const isSelected = activeView.id === m.id;
+                const icon =
+                  m.id === "ensemble" ? "⚖️" : m.id === "period" ? "⏱️" : "🏟️";
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => setActiveModel(m.id)}
+                    className={`w-full rounded-2xl border p-3 text-left transition cursor-pointer space-y-1.5 ${
+                      isSelected
+                        ? "rabtv-sim-subtab-btn--active ring-1 ring-white/30"
+                        : "border-white/15 bg-black/75 hover:border-white/40"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-black text-white truncate">
+                        {icon} {m.shortLabel}
+                      </span>
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-black tabular-nums shrink-0 ${
+                          isSelected
+                            ? "bg-white/20 text-white"
+                            : "bg-white/8 text-zinc-300"
+                        }`}
+                      >
+                        {m.runCount.toLocaleString()}
+                      </span>
+                    </div>
+
+                    <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                      <span className="text-sm sm:text-base font-black text-white">
+                        {bundle.awayAbbr} {m.projectedAwayScore} – {bundle.homeAbbr}{" "}
+                        {m.projectedHomeScore}
+                      </span>
+                      <span
+                        className={`text-[11px] font-black shrink-0 ${
+                          m.projectedWinnerSide === "away"
+                            ? "text-amber-300"
+                            : m.projectedWinnerSide === "home"
+                              ? "text-rose-300"
+                              : "text-zinc-300"
+                        }`}
+                      >
+                        {m.projectedWinnerSide === "home"
+                          ? `${bundle.homeAbbr} ${m.homeWinPct}%`
+                          : m.projectedWinnerSide === "away"
+                            ? `${bundle.awayAbbr} ${m.awayWinPct}%`
+                            : "50 / 50"}
+                      </span>
+                    </div>
+
+                    <p className="text-[10px] text-zinc-400 leading-snug line-clamp-1">
+                      {m.id === "ensemble"
+                        ? "Third-party consensus off both models"
+                        : m.id === "period"
+                          ? `Simulated ${periodUnitPlural.toLowerCase()} by ${periodUnitPlural.toLowerCase().slice(0, -1)} + shots`
+                          : "Holistic full-game macro matchup"}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 1. ACTIVE SIMULATION HERO CARD (Clearly Labeled Which Model You Are Viewing!) */}
           <div className="rabtv-sim-card p-4 sm:p-5 space-y-4">
-            {/* Win Probabilities + Averaged Final Score (Zero Overlap Even With Long NHL Records!) */}
+            {/* Active Model Banner */}
+            <div className="flex items-center justify-between gap-2 flex-wrap pb-2.5 border-b border-white/12">
+              <div className="min-w-0 space-y-0.5">
+                <span className={`block text-xs font-black uppercase tracking-wider ${accentText}`}>
+                  Viewing: {activeView.badgeLabel}
+                </span>
+                <p className="text-[11px] text-zinc-400 leading-snug">
+                  {activeView.description}
+                </p>
+              </div>
+              <span className="rounded-full border border-white/15 bg-white/8 px-2.5 py-0.5 text-[10px] font-extrabold text-zinc-200 whitespace-nowrap">
+                {activeView.runCount.toLocaleString()} Runs
+              </span>
+            </div>
+
+            {/* Win Probabilities + Averaged Final Score */}
             <div className="space-y-2.5">
               <div className="grid grid-cols-3 items-start gap-2">
                 <div className="min-w-0 text-left space-y-0.5">
@@ -200,7 +358,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                     {bundle.awayAbbr} Win
                   </span>
                   <span className="block text-xl sm:text-2xl font-black text-amber-300 tabular-nums leading-none">
-                    {bundle.awayWinPct}%
+                    {activeView.awayWinPct}%
                   </span>
                   <span className="block text-[10px] text-zinc-400 truncate">
                     {bundle.awaySnapshot.overallRecord.split(",")[0]}
@@ -209,10 +367,10 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
 
                 <div className="min-w-0 text-center space-y-0.5">
                   <span className="block text-[10px] font-black uppercase tracking-wider text-zinc-400">
-                    5,500-Sim Avg
+                    {activeView.shortLabel} Avg
                   </span>
                   <span className="block text-lg sm:text-2xl font-black text-white tabular-nums leading-tight">
-                    {bundle.projectedAwayScore} – {bundle.projectedHomeScore}
+                    {activeView.projectedAwayScore} – {activeView.projectedHomeScore}
                   </span>
                 </div>
 
@@ -221,7 +379,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                     {bundle.homeAbbr} Win
                   </span>
                   <span className="block text-xl sm:text-2xl font-black text-rose-300 tabular-nums leading-none">
-                    {bundle.homeWinPct}%
+                    {activeView.homeWinPct}%
                   </span>
                   <span className="block text-[10px] text-zinc-400 truncate">
                     {bundle.homeSnapshot.overallRecord.split(",")[0]}
@@ -231,7 +389,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
 
               <div className="flex items-center justify-center flex-wrap gap-1.5">
                 <span className="inline-block rounded-full border border-white/15 bg-white/8 px-3 py-0.5 text-[10px] font-extrabold text-zinc-200 whitespace-nowrap">
-                  {bundle.confidenceLabel} • Avg Total {bundle.projectedTotalPoints}
+                  {activeView.confidenceLabel} • Avg Total {activeView.projectedTotalPoints}
                 </span>
                 {bundle.marketContext.weather && (
                   <span className="inline-block rounded-full border border-cyan-400/35 bg-cyan-950/50 px-2.5 py-0.5 text-[10px] font-bold text-cyan-200 whitespace-nowrap">
@@ -251,23 +409,23 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
               <div className="h-3 w-full rounded-full bg-zinc-900 overflow-hidden flex border border-white/15">
                 <div
                   className="h-full bg-gradient-to-r from-amber-500 to-orange-400 transition-all duration-500"
-                  style={{ width: `${bundle.awayWinPct}%` }}
+                  style={{ width: `${activeView.awayWinPct}%` }}
                 />
-                {bundle.tiePct > 0 && (
+                {activeView.tiePct > 0 && (
                   <div
                     className="h-full bg-zinc-500 transition-all duration-500"
-                    style={{ width: `${bundle.tiePct}%` }}
+                    style={{ width: `${activeView.tiePct}%` }}
                   />
                 )}
                 <div
                   className="h-full bg-gradient-to-r from-rose-500 to-red-500 transition-all duration-500"
-                  style={{ width: `${bundle.homeWinPct}%` }}
+                  style={{ width: `${activeView.homeWinPct}%` }}
                 />
               </div>
               <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-300 flex-wrap">
                 <span>
                   Projected Winner:{" "}
-                  <strong className={accentText}>{bundle.projectedWinnerName}</strong>
+                  <strong className={accentText}>{activeView.projectedWinnerName}</strong>
                 </span>
                 {bundle.marketContext.spreadLabel && (
                   <span className="text-[10.5px] text-zinc-400">
@@ -280,7 +438,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
               </div>
             </div>
 
-            {/* 4 Clean Key Telemetry Cards (2x2 on Portrait, 4-col on sm+) */}
+            {/* 4 Clean Key Telemetry Cards */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="rounded-xl border border-white/10 bg-white/5 p-2.5 space-y-0.5 min-w-0">
                 <span className="block text-[10px] font-bold uppercase text-zinc-400">
@@ -315,23 +473,23 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                   🔥 Close / OT
                 </span>
                 <span className="block text-xs sm:text-sm font-black text-amber-200 tabular-nums">
-                  {bundle.closeGameProbabilityPct}% / {bundle.overtimeProbabilityPct}%
+                  {activeView.closeGameProbabilityPct}% / {activeView.overtimeProbabilityPct}%
                 </span>
               </div>
             </div>
 
-            {/* Analyst Synthesis Readout */}
+            {/* Active Simulation Readout */}
             <p className="text-xs sm:text-[13px] text-zinc-200 leading-relaxed rounded-xl border border-white/10 bg-black/55 px-3.5 py-2.5">
-              {bundle.analystSummary}
+              {activeView.analystNote}
             </p>
           </div>
 
-          {/* 2. CLEAN ORGANIZED SUB-TABS (Zero Bunching, Zero Truncated Labels!) */}
+          {/* 2. CLEAN ORGANIZED DETAIL SUB-TABS */}
           <div className="rabtv-sim-subtabs" role="tablist" aria-label="Simulation Details">
             {(
               [
-                { id: "breakdown", label: "📊 Breakdown" },
-                { id: "scorers", label: `🎯 Lineup & Scorers` },
+                { id: "breakdown", label: `📊 ${periodUnitPlural} & Factors` },
+                { id: "scorers", label: "🎯 Shots & Scorers" },
                 { id: "health", label: `🩺 Health (${bundle.injuries.length})` },
                 { id: "runs", label: "🎲 10 Sample Runs" },
               ] as Array<{ id: SimSubTab; label: string }>
@@ -351,17 +509,20 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             ))}
           </div>
 
-          {/* SUB-TAB 1: PERIOD-BY-PERIOD PROJECTION + MULTI-FACTOR EDGE LEDGER */}
+          {/* SUB-TAB 1: PERIOD-BY-PERIOD PROJECTION + PER-PERIOD SHOT LEADERS + FACTOR LEDGER */}
           {activeSubTab === "breakdown" && (
             <div className="space-y-4">
-              {/* Period Scoring Table */}
-              <div className="rabtv-sim-card p-4 space-y-2.5">
+              {/* Period Scoring Table (From the 5,000 Period/Quarter Sim) */}
+              <div className="rabtv-sim-card p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
-                    📊 Projected Scoring Per Round / Period
+                    ⏱️ 5,000-Run Scoring By {periodUnitPlural}
                   </h4>
                   <span className="text-[10px] text-zinc-400">
-                    Total Avg: {bundle.projectedTotalPoints}
+                    {periodUnitPlural} Total:{" "}
+                    {bundle.periodModel
+                      ? `${bundle.periodModel.projectedAwayScore}–${bundle.periodModel.projectedHomeScore} (${bundle.periodModel.projectedTotalPoints})`
+                      : bundle.projectedTotalPoints}
                   </span>
                 </div>
                 <div className="rabtv-sim-table-scroll">
@@ -375,7 +536,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                             {p.isActualLiveOrFinal ? " ✓" : ""}
                           </th>
                         ))}
-                        <th className="py-2 pl-3 text-right font-black text-white">AVG</th>
+                        <th className="py-2 pl-3 text-right font-black text-white">TOTAL</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/10 tabular-nums">
@@ -392,7 +553,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                           </td>
                         ))}
                         <td className="py-2 pl-3 text-right font-black text-white">
-                          {bundle.projectedAwayScore}
+                          {bundle.periodModel?.projectedAwayScore ?? bundle.projectedAwayScore}
                         </td>
                       </tr>
                       <tr>
@@ -408,19 +569,47 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                           </td>
                         ))}
                         <td className="py-2 pl-3 text-right font-black text-white">
-                          {bundle.projectedHomeScore}
+                          {bundle.periodModel?.projectedHomeScore ?? bundle.projectedHomeScore}
                         </td>
                       </tr>
                     </tbody>
                   </table>
                 </div>
+
+                {/* Per-Period Projected Top Shot-Makers */}
+                {bundle.periodProjections.some(
+                  (p) => p.awayTopShotNote || p.homeTopShotNote
+                ) && (
+                  <div className="pt-2 border-t border-white/10 space-y-1.5">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-zinc-400">
+                      🎯 Projected Lead Scorer Per {periodUnitPlural.slice(0, -1)}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {bundle.periodProjections.map((p) => (
+                        <div
+                          key={`shots-${p.periodLabel}`}
+                          className="rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 text-[10.5px] flex items-center justify-between gap-2"
+                        >
+                          <span className="font-black text-zinc-300 shrink-0">
+                            {p.periodLabel}:
+                          </span>
+                          <span className="truncate text-zinc-200">
+                            <span className="text-amber-300">{p.awayTopShotNote || "—"}</span>
+                            <span className="text-zinc-500 mx-1.5">|</span>
+                            <span className="text-rose-300">{p.homeTopShotNote || "—"}</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Multi-Factor Edge Ledger */}
               <div className="rabtv-sim-card p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
-                    ⚖️ Why The Model Leans This Way
+                    ⚖️ Why The Models Lean This Way
                   </h4>
                   {bundle.marketContext.headToHeadSummary && (
                     <span className="text-[10.5px] font-bold text-zinc-300">
@@ -473,10 +662,9 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             </div>
           )}
 
-          {/* SUB-TAB 2: ACTIVE GAME-DAY LINEUP & PROJECTED TOP SCORERS */}
+          {/* SUB-TAB 2: ACTIVE GAME-DAY LINEUP & WHO MADE WHAT SHOTS / SCORERS */}
           {activeSubTab === "scorers" && (
             <div className="space-y-4">
-              {/* Active Game-Day Starting Lineups (Proves we simulate ONLY active starters + rotation!) */}
               <div className="rabtv-sim-card p-4 space-y-3">
                 <div className="space-y-0.5">
                   <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
@@ -533,14 +721,14 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                 </div>
               </div>
 
-              {/* Projected Top Scorers */}
+              {/* Projected Top Scorers + Shot Totals */}
               <div className="rabtv-sim-card p-4 space-y-3">
                 <div className="space-y-0.5">
                   <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
-                    🎯 Top Projected Scorers &amp; Scoring Odds
+                    🎯 Projected Scorers &amp; Shot Breakdown (Totaled Across {periodUnitPlural})
                   </h4>
                   <p className="text-[11px] text-zinc-400">
-                    Excludes Out/IR players and shifts usage onto active starters when a teammate is out.
+                    Excludes Out/IR players and shifts shot volume onto active starters when a teammate is out.
                   </p>
                 </div>
 
@@ -564,6 +752,11 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                           </span>
                           <span className="text-zinc-400">• {pl.roleNote}</span>
                         </div>
+                        {pl.shotSummary && (
+                          <p className="text-[10.5px] font-bold text-cyan-200">
+                            {pl.shotSummary}
+                          </p>
+                        )}
                         <div className="flex items-center flex-wrap gap-1.5 text-[10px]">
                           <span
                             className={`rounded-md px-1.5 py-0.5 font-bold ${
@@ -593,7 +786,7 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
 
                       <div className="text-right shrink-0 tabular-nums space-y-0.5">
                         <span className={`block text-sm font-black ${accentText}`}>
-                          {pl.projectedPoints}
+                          {pl.projectedPoints} {bundle.scoringUnit}
                         </span>
                         <span className="block text-[10px] font-bold text-zinc-300 whitespace-nowrap">
                           {pl.scoreAnytimePct}% anytime
@@ -609,7 +802,6 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
           {/* SUB-TAB 3: HEALTH / INJURIES & OFF-COURT NEWS MORALE */}
           {activeSubTab === "health" && (
             <div className="space-y-4">
-              {/* Injury Report */}
               <div className="rabtv-sim-card p-4 space-y-3">
                 <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
                   🩺 Official Injury Report &amp; Availability Risk ({bundle.injuries.length})
@@ -651,7 +843,6 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
                 )}
               </div>
 
-              {/* Team News, Rest Fatigue & Morale Sentiment */}
               <div className="rabtv-sim-card p-4 space-y-3">
                 <div className="space-y-0.5">
                   <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
@@ -707,23 +898,23 @@ export const SportsSimulationPanel = memo(function SportsSimulationPanel({
             </div>
           )}
 
-          {/* SUB-TAB 4: ALL 10 INDIVIDUAL SIMULATION RUNS (#1 – #10) */}
+          {/* SUB-TAB 4: 10 SAMPLE RUNS FROM THE CURRENTLY SELECTED SIMULATION MODEL */}
           {activeSubTab === "runs" && (
             <div className="rabtv-sim-card p-4 space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h4 className="text-xs font-black uppercase tracking-wider text-zinc-200">
-                  🎲 10 Sample Runs (Out of 5,500 Simulated)
+                  🎲 10 Sample Runs — {activeView.title}
                 </h4>
                 <span className="text-[11px] text-zinc-400">
-                  Averaged into {bundle.awayAbbr} {bundle.projectedAwayScore} –{" "}
-                  {bundle.homeAbbr} {bundle.projectedHomeScore}
+                  Averaged into {bundle.awayAbbr} {activeView.projectedAwayScore} –{" "}
+                  {bundle.homeAbbr} {activeView.projectedHomeScore}
                 </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {bundle.runs.map((run) => (
+                {activeView.runs.map((run) => (
                   <div
-                    key={run.runNumber}
+                    key={`${activeView.id}-run-${run.runNumber}`}
                     className="rounded-xl border border-white/10 bg-white/5 p-3 flex items-start justify-between gap-2.5"
                   >
                     <div className="min-w-0 space-y-1">
