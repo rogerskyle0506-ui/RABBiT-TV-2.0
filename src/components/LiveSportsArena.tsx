@@ -65,6 +65,8 @@ import {
   removeTrackedSport,
   triggerOpenSportsTrackerModal,
 } from "@/lib/sports-tracker-engine";
+import { SportsSimulationPanel } from "@/components/SportsSimulationPanel";
+import { SportsPredictionsHub } from "@/components/SportsPredictionsHub";
 
 const IMG_TOP_TRAY =
   "https://raw.githubusercontent.com/rogerskyle0506-ui/RABBiT-TV-2.0/refs/heads/main/assets/rabbit-tv-livetv-top-tray-bg.jpg";
@@ -457,7 +459,7 @@ export interface LiveSportsArenaProps {
 }
 
 type ScheduleFilter = "all" | "live" | "upcoming" | "final" | "streams";
-type GameCenterTab = "stats" | "plays" | "watch";
+type GameCenterTab = "stats" | "predict" | "plays" | "watch";
 type PlayFilterMode = "all" | "score" | "shot" | "penalty";
 
 function formatMatchTime(match: LiveSportMatch, clockFmt: "12h" | "24h"): string {
@@ -514,7 +516,7 @@ export function LiveSportsArena({
   const [largeButtons, setLargeButtons] = useState(() => getLargeButtons());
   const [reducedMotion, setReducedMotion] = useState(() => getReducedMotion());
 
-  const [mode, setMode] = useState<"games" | "channels">("games");
+  const [mode, setMode] = useState<"games" | "predictions" | "channels">("games");
   const [sport, setSport] = useState<LiveSportCategoryId>(initialSport);
   const [sportPickerOpen, setSportPickerOpen] = useState<boolean>(false);
   const [scheduleFilter, setScheduleFilter] = useState<ScheduleFilter>("all");
@@ -871,6 +873,25 @@ export function LiveSportsArena({
 
             <button
               type="button"
+              onClick={() => setMode("predictions")}
+              className="lsa-img-btn rounded-xl px-4 py-2 text-xs font-black cursor-pointer"
+              style={{ color: "var(--rtv-text-on-accent)" }}
+            >
+              <span
+                className="lsa-img-btn-art"
+                aria-hidden="true"
+                style={{
+                  backgroundImage: `url(${mode === "predictions" ? IMG_PILL_ACTIVE : IMG_PILL_INACTIVE})`,
+                }}
+              />
+              <span className="lsa-img-btn-scrim" aria-hidden="true" />
+              <span className="relative z-10 whitespace-nowrap">
+                🎲 Predictions (5,500 Sims)
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setMode("channels")}
               className="lsa-img-btn rounded-xl px-4 py-2 text-xs font-black cursor-pointer"
               style={{ color: "var(--rtv-text-on-accent)" }}
@@ -910,18 +931,20 @@ export function LiveSportsArena({
                 {autoRefresh ? "● Auto-Sync ON" : "⏸ Auto-Sync OFF"}
               </button>
             )}
-            <button
-              type="button"
-              disabled={loadingMatches || loadingChannels}
-              onClick={() =>
-                mode === "games"
-                  ? void loadMatches(true, false)
-                  : void loadPublicChannels(true)
-              }
-              className="lsa-pill rounded-xl px-3 py-1.5 text-[11px] font-extrabold cursor-pointer disabled:opacity-45"
-            >
-              {loadingMatches || loadingChannels ? "↻ Syncing…" : "↻ Refresh"}
-            </button>
+            {mode !== "predictions" && (
+              <button
+                type="button"
+                disabled={loadingMatches || loadingChannels}
+                onClick={() =>
+                  mode === "games"
+                    ? void loadMatches(true, false)
+                    : void loadPublicChannels(true)
+                }
+                className="lsa-pill rounded-xl px-3 py-1.5 text-[11px] font-extrabold cursor-pointer disabled:opacity-45"
+              >
+                {loadingMatches || loadingChannels ? "↻ Syncing…" : "↻ Refresh"}
+              </button>
+            )}
           </div>
         </div>
 
@@ -967,6 +990,7 @@ export function LiveSportsArena({
         </div>
 
         {/* Row C: Search Input */}
+        {mode !== "predictions" && (
         <div className="relative z-10 flex items-center gap-2">
           <input
             type="search"
@@ -992,6 +1016,7 @@ export function LiveSportsArena({
             </button>
           )}
         </div>
+        )}
       </div>
 
       {/* 2. MAIN SPORTS CATALOG VAULT (Custom Rabbit-Skull Plate + Low-RAM Fallback) */}
@@ -1027,7 +1052,9 @@ export function LiveSportsArena({
             <h3 className="relative z-10 text-base sm:text-xl font-black tracking-tight truncate">
               {mode === "games"
                 ? `${activeSportMeta.icon} ${activeSportMeta.label} — Today's Slate`
-                : `📡 24/7 Sports Channels (${filteredPublicChannels.length})`}
+                : mode === "predictions"
+                  ? `🎲 ${activeSportMeta.label} — 5,500-Sim Game Predictions`
+                  : `📡 24/7 Sports Channels (${filteredPublicChannels.length})`}
             </h3>
           </div>
 
@@ -1081,8 +1108,20 @@ export function LiveSportsArena({
           )}
         </div>
 
-        {/* MODE A: LIVE & TODAY'S SCOREBOARD GAMES */}
-        {mode === "games" ? (
+        {/* MODE P: STANDALONE 5,500-SIM GAME PREDICTIONS HUB */}
+        {mode === "predictions" ? (
+          <div className="relative z-10">
+            <SportsPredictionsHub
+              appTheme={appTheme}
+              initialSport={sport}
+              onOpenMatchInArena={(matchObj) => {
+                setMode("games");
+                handleOpenMatch(matchObj, "watch");
+              }}
+            />
+          </div>
+        ) : /* MODE A: LIVE & TODAY'S SCOREBOARD GAMES */
+        mode === "games" ? (
           loadingMatches ? (
             <div className="relative z-10 grid grid-cols-1 md:grid-cols-2 gap-3">
               {Array.from({ length: 6 }).map((_, i) => (
@@ -1331,7 +1370,18 @@ export function LiveSportsArena({
                           largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
                         } font-black cursor-pointer flex-1`}
                       >
-                        📊 Box Score & Plays
+                        📊 Box Score
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleOpenMatch(m, "predict")}
+                        className={`lsa-pill rounded-xl px-3 ${
+                          largeButtons ? "py-2.5 text-xs" : "py-2 text-[11px]"
+                        } font-black cursor-pointer shrink-0`}
+                        title="Open 5,500-Sim Win Probability & Score Prediction"
+                      >
+                        🎲 Predict
                       </button>
 
                       <button
@@ -1624,14 +1674,15 @@ export function LiveSportsArena({
                   </div>
                 </div>
 
-                {/* 3 Primary Game Center Tabs */}
-                <div className="grid grid-cols-3 gap-1.5 shrink-0">
+                {/* 4 Primary Game Center Tabs (2x2 on Portrait Phones — Zero Truncated Labels!) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 shrink-0">
                   {(
                     [
-                      { id: "stats" as GameCenterTab, label: "📊 Box Score & Stats" },
+                      { id: "stats" as GameCenterTab, label: "📊 Box Score" },
+                      { id: "predict" as GameCenterTab, label: "🎲 Predictions" },
                       {
                         id: "plays" as GameCenterTab,
-                        label: `⏱️ Play-by-Play (${statsDetail?.plays.length || 0})`,
+                        label: `⏱️ Plays (${statsDetail?.plays.length || 0})`,
                       },
                       {
                         id: "watch" as GameCenterTab,
@@ -1645,7 +1696,7 @@ export function LiveSportsArena({
                       onClick={() => setCenterTab(t.id)}
                       className={`lsa-pill ${
                         centerTab === t.id ? "lsa-pill--active" : ""
-                      } rounded-xl py-2 px-2 text-[10.5px] sm:text-xs font-black cursor-pointer truncate`}
+                      } rounded-xl py-2 px-2 text-[11px] sm:text-xs font-black cursor-pointer truncate`}
                     >
                       {t.label}
                     </button>
@@ -1897,12 +1948,30 @@ export function LiveSportsArena({
                             </p>
                           )}
                         </div>
+
+                        {/* Strictly Separated 5,500-Sim Projection & Win Probability Below Live Stats */}
+                        <SportsSimulationPanel
+                          match={activeMatch}
+                          liveDetail={statsDetail}
+                          appTheme={appTheme}
+                        />
                       </>
                     )}
                   </div>
                 )}
 
-                {/* TAB 2: TIMESTAMPED PLAY-BY-PLAY, GOALS & SHOT LOG */}
+                {/* TAB 2: DEDICATED 5,500-SIMULATION PREDICTIONS & WIN PROBABILITY */}
+                {centerTab === "predict" && (
+                  <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+                    <SportsSimulationPanel
+                      match={activeMatch}
+                      liveDetail={statsDetail}
+                      appTheme={appTheme}
+                    />
+                  </div>
+                )}
+
+                {/* TAB 3: TIMESTAMPED PLAY-BY-PLAY, GOALS & SHOT LOG */}
                 {centerTab === "plays" && (
                   <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
                     <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
