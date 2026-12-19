@@ -1,15 +1,15 @@
 // src/lib/sports-simulator.ts
 /**
  * ============================================================================
- * RABBiT TV — 3,500-RUN PRO MONTE CARLO SPORTS SIMULATION & PROBABILITY ENGINE
+ * RABBiT TV — 5,500-RUN PRO MONTE CARLO SPORTS SIMULATION & PROBABILITY ENGINE
  * ============================================================================
  * Strictly separated from verified live scoreboard truth:
  *
- * 1. 3,500 Mathematical Monte Carlo Simulations (<10ms on mobile):
+ * 1. 5,500 Mathematical Monte Carlo Simulations (<10ms on mobile):
  *    - Eliminates small-sample coin-flip noise (std error drops to ~0.8%).
  *    - Displays 10 representative sample runs (#1–#10) while headline Win %,
  *      Projected Score, Period Averages, Scorers, Penalties & Finish Time are
- *      computed across all 3,500 simulated games.
+ *      computed across all 5,500 simulated games.
  *
  * 2. Full Multi-Factor Pro Analytics (100% Free Public ESPN Endpoints):
  *    - Devigged Vegas Spread & Moneyline Market Anchor (`pickcenter`)
@@ -25,8 +25,8 @@
  *    - Built-In Self-Checking Accuracy & Calibration Ledger (`localStorage`)
  *
  * 3. Pre-Game Lock vs. Live Event-Driven Recalculation:
- *    - Pre-Game: Runs 3,500 simulations ONCE and locks in sessionStorage.
- *    - Live: Re-runs 3,500 simulations automatically on every score change OR
+ *    - Pre-Game: Runs 5,500 simulations ONCE and locks in sessionStorage.
+ *    - Live: Re-runs 5,500 simulations automatically on every score change OR
  *      major probability-shifting detail (penalty/power play, turnover, red
  *      card, ejection, injury update, or ESPN live WP swing).
  *    - Tracked Game Alerts: Exports `runTrackedGameMiniProbability()` so live
@@ -45,7 +45,7 @@ import type {
   MatchLiveStatsDetail,
 } from "@/lib/sports-hub";
 
-export const SIMULATION_RUN_COUNT = 3500;
+export const SIMULATION_RUN_COUNT = 5500;
 
 export interface TeamSplitSnapshot {
   teamId?: string;
@@ -219,7 +219,7 @@ export interface GameSimulationBundle {
   awayName: string;
   homeName: string;
 
-  // Averaged 3,500-Simulation Core Outcome
+  // Averaged 5,500-Simulation Core Outcome
   awayWinPct: number;
   homeWinPct: number;
   tiePct: number;
@@ -262,7 +262,7 @@ export interface GameSimulationBundle {
   estimatedRemainingMinutes: number;
   estimatedFinishTimeLabel: string;
 
-  // 10 Sample Runs (sampled evenly from all 3,500 runs) + Analytical Readout
+  // 10 Sample Runs (sampled evenly from all 5,500 runs) + Analytical Readout
   runs: SingleSimulationRun[];
   analystSummary: string;
 }
@@ -322,7 +322,7 @@ interface StoredPreGamePrediction {
   brier?: number;
 }
 
-const SIM_CACHE_PREFIX = "rabtv_sim3500_v3_";
+const SIM_CACHE_PREFIX = "rabtv_sim5500_v4_";
 const ROSTER_CACHE_PREFIX = "rabtv_sim_roster_v2_";
 const DEPTH_CACHE_PREFIX = "rabtv_sim_depth_v1_";
 const NEWS_CACHE_PREFIX = "rabtv_sim_news_v2_";
@@ -1938,8 +1938,8 @@ function buildMajorEventSignature(liveDetail?: MatchLiveStatsDetail | null): str
 }
 
 /**
- * Runs 3,500 extensive, sport-calibrated Monte Carlo simulations and aggregates
- * all 3,500 outcomes into a high-precision, well-calibrated projection bundle.
+ * Runs 5,500 extensive, sport-calibrated Monte Carlo simulations and aggregates
+ * all 5,500 outcomes into a high-precision, well-calibrated projection bundle.
  */
 export async function runTenGameSimulations(params: {
   match: LiveSportMatch;
@@ -1969,10 +1969,10 @@ export async function runTenGameSimulations(params: {
   const statusSig = liveDetail?.statusText || match.statusText || "pre";
   const majorEventSig = buildMajorEventSignature(liveDetail);
 
-  // Pre-game locks per eventId (runs 3,500 sims ONCE); live games recalculate on EVERY score or major event!
+  // Pre-game locks per eventId (runs 5,500 sims ONCE); live games recalculate on EVERY score or major event!
   const stateFingerprint =
     state === "upcoming"
-      ? `pre3500:${match.id}`
+      ? `pre5500:${match.id}`
       : `${state}:${match.id}:${awayLiveScore}-${homeLiveScore}:${statusSig}:${majorEventSig}`;
 
   if (!forceResimulate) {
@@ -2674,7 +2674,7 @@ export async function runTenGameSimulations(params: {
         ? Math.max(0, Math.min(defaults.periods, actualAwayPeriods.length - 1))
         : 0;
 
-  // 5. RUN 3,500 SPORT-CALIBRATED MONTE CARLO SIMULATIONS (Ultra-Fast Loop)
+  // 5. RUN 5,500 SPORT-CALIBRATED MONTE CARLO SIMULATIONS (Ultra-Fast Loop)
   const N = SIMULATION_RUN_COUNT;
   const effectiveSeed =
     forceResimulate || rerunNonce > 0
@@ -2682,7 +2682,7 @@ export async function runTenGameSimulations(params: {
       : stateFingerprint;
   const rng = createSeededRng(effectiveSeed);
 
-  // Sample 10 evenly-spaced runs out of 3,500 for the "Sample 10 Runs" tab
+  // Sample 10 evenly-spaced runs out of 5,500 for the "Sample 10 Runs" tab
   const sampleStride = Math.floor(N / 10);
   const sampleRuns: SingleSimulationRun[] = [];
 
@@ -2903,9 +2903,9 @@ export async function runTenGameSimulations(params: {
     totalAwayPenSum += runAwayPen;
     totalHomePenSum += runHomePen;
 
-    // Run player scoring distribution across 350 evenly spaced iterations (10% of 3,500) + all 10 sample runs -> ultra fast & rock-solid averages!
+    // Run player scoring distribution across 500 evenly spaced iterations (of 5,500) + all 10 sample runs -> ultra fast & rock-solid averages!
     const isSampleRun = r % sampleStride === 0 && sampleRuns.length < 10;
-    const shouldDistributePlayers = r % 10 === 0 || isSampleRun;
+    const shouldDistributePlayers = r % 11 === 0 || isSampleRun;
 
     if (shouldDistributePlayers) {
       playerDistRuns++;
@@ -2989,7 +2989,7 @@ export async function runTenGameSimulations(params: {
     }
   }
 
-  // 6. AGGREGATE ALL 3,500 SIMULATIONS + DEVIGGED MARKET + AUTO-CALIBRATION
+  // 6. AGGREGATE ALL 5,500 SIMULATIONS + DEVIGGED MARKET + AUTO-CALIBRATION
   const rawAvgAway = totalAwayScoreSum / N;
   const rawAvgHome = totalHomeScoreSum / N;
   let avgAwayScore = Math.round(rawAvgAway);
@@ -2997,7 +2997,7 @@ export async function runTenGameSimulations(params: {
   const avgAwayPen = Number((totalAwayPenSum / N).toFixed(1));
   const avgHomePen = Number((totalHomePenSum / N).toFixed(1));
 
-  // Empirical 3,500-run win probability
+  // Empirical 5,500-run win probability
   const empiricalHomeProb = (homeWins + 0.5 * ties) / N;
   let blendedHome = empiricalHomeProb;
 
@@ -3005,7 +3005,7 @@ export async function runTenGameSimulations(params: {
     blendedHome = 0.55 * empiricalHomeProb + 0.45 * (marketContext.liveWinProbHomePct / 100);
   } else if (state === "upcoming") {
     if (marketContext.deviggedHomeProbPct !== undefined) {
-      // Blend 58% 3,500-sim engine + 42% devigged Vegas moneyline!
+      // Blend 58% 5,500-sim engine + 42% devigged Vegas moneyline!
       blendedHome = 0.58 * empiricalHomeProb + 0.42 * (marketContext.deviggedHomeProbPct / 100);
     } else if (marketContext.espnPredictorHomePct !== undefined) {
       blendedHome = 0.72 * empiricalHomeProb + 0.28 * (marketContext.espnPredictorHomePct / 100);
@@ -3256,7 +3256,7 @@ export async function runTenGameSimulations(params: {
 
 /**
  * Dedicated fast bridge for Tracked Game Notifications:
- * Runs the 3,500-simulation engine using the live ESPN summary already fetched
+ * Runs the 5,500-simulation engine using the live ESPN summary already fetched
  * by `sports-tracker-engine.ts` and returns a clean mini note containing ONLY
  * the tracked team's win / lose percentage (e.g. "Maple Leafs: 68% Win • 32% Lose").
  */
